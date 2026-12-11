@@ -8,7 +8,7 @@
 | 002 | [Panta 切换至 kit 的平台库](task/002-panta-integration.md) | planned | 001 |
 | 003 | [建立 yuki-xtask 工程工具库](task/003-yuki-xtask.md) | in-progress | 001 |
 | 004 | [Panta 接入 yuki-xtask](task/004-panta-xtask-integration.md) | planned | 002、003 |
-| 005 | [统一 Windows 依赖版本](task/005-windows-dependency-alignment.md) | in-progress | 001 |
+| 005 | [统一 Windows 依赖版本](task/005-windows-dependency-alignment.md) | done | 001 |
 
 ## 状态
 
