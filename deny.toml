@@ -20,6 +20,11 @@ allow = [
 
 [bans]
 multiple-versions = "warn"
+# Windows 绑定保持单一版本，避免把两个版本带入下游工作区。
+deny = [
+    { crate = "windows-sys", deny-multiple-versions = true },
+    { crate = "windows-link", deny-multiple-versions = true },
+]
 wildcards = "deny"
 allow-wildcard-paths = true
 
