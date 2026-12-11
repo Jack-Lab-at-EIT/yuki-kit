@@ -4,13 +4,17 @@
 //! - 子进程执行、诊断与超时清理（[`command`]）；
 //! - 工作区路径与 `.toolchain/` 缓存环境解析（[`paths`]）；
 //! - `cargo metadata` 元数据解析（[`metadata`]）；
+//! - C/C++ 编译数据库读写（[`compile_database`]）；
 //! - 数据驱动的 workspace 分层与外部依赖红线检查（[`layering`]）；
 //! - 锁定工具的互斥锁、原子暂存与按需安装（[`tools`]）；
 //! - Miri、依赖审计与 85% 行覆盖率基线统计（[`diagnostics`]）；
 //! - 变更路径与反向依赖闭包的增量验证规划（[`test_scope`]）；
 //! - 本机 Rust Git hooks 编译与安装（[`hooks`]）。
 
+#[cfg(any(feature = "llvm", feature = "qt"))]
+pub mod assets;
 pub mod command;
+pub mod compile_database;
 pub mod diagnostics;
 pub mod hooks;
 pub mod layering;

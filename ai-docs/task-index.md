@@ -1,14 +1,20 @@
 # 任务索引
 
-当前在 kit 实施工作区、平台库和工程工具。Panta 接入排在 kit 验证之后。
+Panta 已接入平台库及工程工具。下表记录 kit 的实施和验收。
 
 | 编号 | 任务 | 状态 | 依赖 |
 | --- | --- | --- | --- |
-| 001 | [建立工作区并迁入平台库](task/001-workspace-and-platform.md) | in-progress | 无 |
-| 002 | [Panta 切换至 kit 的平台库](task/002-panta-integration.md) | planned | 001 |
-| 003 | [建立 yuki-xtask 工程工具库](task/003-yuki-xtask.md) | in-progress | 001 |
-| 004 | [Panta 接入 yuki-xtask](task/004-panta-xtask-integration.md) | planned | 002、003 |
+| 001 | [建立工作区并迁入平台库](task/001-workspace-and-platform.md) | done | 无 |
+| 002 | [Panta 切换至 kit 的平台库](task/002-panta-integration.md) | done | 001 |
+| 003 | [建立 yuki-xtask 工程工具库](task/003-yuki-xtask.md) | done | 001 |
+| 004 | [Panta 接入 yuki-xtask](task/004-panta-xtask-integration.md) | done | 002、003 |
 | 005 | [统一 Windows 依赖版本](task/005-windows-dependency-alignment.md) | done | 001 |
+| 006 | [共享命令执行与诊断](task/006-command-execution-context.md) | done | 003 |
+| 007 | [可复用的工具安装事务](task/007-tool-install-transaction.md) | done | 003 |
+| 008 | [编译数据库与有界后台执行器](task/008-compile-database-and-executor.md) | done | 001、003 |
+| 009 | [可选 LLVM 与 Qt 制品供给](task/009-optional-native-tool-assets.md) | in-progress | 007 |
+| 010 | [对齐通用工程规范](task/010-port-engineering-standards.md) | done | 001 |
+| 011 | [依赖版本与性能复核](task/011-dependency-and-performance-review.md) | done | 005、006、007、008 |
 
 ## 状态
 

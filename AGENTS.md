@@ -12,13 +12,13 @@
 
 ## 工作约定
 
-只阅读当前任务涉及的架构与规范。替换实现时清理旧代码、调用和配置。兼容例外须在任务登记原因、验证和退出条件。
+只阅读当前任务涉及的架构与规范。替换实现时按[代码生命周期](ai-docs/standards/code-lifecycle.md)清理旧代码、调用和配置。兼容例外须在任务登记原因、验证和退出条件。
 
 - 实施前创建或更新一个任务文件，使用 `ai-docs/task/NNN-kebab-case.md` 并同步索引。任务范围变化先更新任务。长期契约写入架构，工程规则写入规范，实际结果记入任务。
 - `yuki-*` 提供可独立构建和维护的 Rust API。依赖从产品仓指向 kit，产品领域、应用编排、构建策略和 UI 适配由各产品维护。新增 crate 或跨层依赖时，先核对[分层与依赖](ai-docs/standards/layering.md)。
-- 修改接口时保留已用到的行为契约，覆盖失败路径。系统差异集中在平台实现，解释性注释使用中文，类型、命令、路径保留原拼写。
+- 修改接口时保留已用到的行为契约，覆盖失败路径。系统差异集中在平台实现。新增代码遵循[注释规范](ai-docs/standards/comments.md)、[Rust](ai-docs/standards/rust.md)和[测试规范](ai-docs/standards/testing.md)。文件、产物与文档分别遵循[仓库文件规范](ai-docs/standards/repository-hygiene.md)和[文档规范](ai-docs/standards/documentation.md)。
 - 只运行当前仓库实际存在的验证入口。根据变更范围检查格式、依赖、行为和目标平台，按[验证与评审](ai-docs/standards/validation-and-review.md)记录结果。
-- GitHub 仓库、PR 和 Actions 使用已认证的 `gh` CLI。提交、推送、合并和改写共享历史须有当前会话的明确授权。有授权时按[仓库与提交](ai-docs/standards/repository.md)操作。
+- GitHub 仓库、PR 和 Actions 使用已认证的 `gh` CLI。提交、推送、合并和改写共享历史须有当前会话的明确授权。有授权时按[提交规范](ai-docs/standards/commits.md)操作。
 
 ## 构建与评审
 

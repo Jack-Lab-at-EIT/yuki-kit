@@ -13,6 +13,10 @@ default-run = "xtask"
 name = "kit-git-hook"
 path = "../../.githooks/hooks.rs"
 
+[features]
+llvm = ["yuki-xtask/llvm"]
+qt = ["yuki-xtask/qt"]
+
 [dependencies]
 yuki-xtask = { path = "../yuki-xtask" }
 

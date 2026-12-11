@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 #[cfg(all(feature = "crash-reporting", any(unix, windows)))]
 #[allow(unsafe_code)]
 pub mod crash;
+pub mod execution;
 pub mod filesystem;
 pub mod host;
 pub mod process;
