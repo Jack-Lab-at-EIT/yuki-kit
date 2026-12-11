@@ -1,0 +1,71 @@
+# 每两周（每月 1 日与 15 日）三平台全量质量检查与 Miri 动态诊断。
+name: Scheduled diagnostics
+
+on:
+  schedule:
+    # 错峰执行，对应北京时间每月 2 日与 16 日 01:33。
+    - cron: "33 17 1,15 * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_HOME: ${{ github.workspace }}/.toolchain/cargo
+  RUSTUP_HOME: ${{ github.workspace }}/.toolchain/rustup
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  quality:
+    name: Full quality (${{ matrix.runner }})
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, windows-2025, macos-26]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/project-toolchain
+        with:
+          components: "rustfmt,clippy"
+
+      - uses: ./.github/actions/rust-deps-cache
+        with:
+          profile: nightly
+
+      - name: Run full workspace quality checks
+        shell: bash
+        run: cargo quality
+
+      - if: success()
+        uses: ./.github/actions/rust-deps-cache
+        with:
+          profile: nightly
+          mode: save
+          save-downloads: "true"
+
+  diagnostics:
+    name: Miri and dependency audit (ubuntu-24.04)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/project-toolchain
+
+      - name: Run Miri on pure Rust workspace crates
+        shell: bash
+        run: cargo ub-check
+
+      - name: Run RustSec and license dependency audit
+        shell: bash
+        run: cargo dependency-audit

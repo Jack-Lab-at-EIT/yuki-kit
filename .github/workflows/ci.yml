@@ -1,0 +1,114 @@
+# PR 与主分支推送门禁：格式、分层依赖检查、Clippy、Git hooks、依赖审计、三平台测试与 Miri。
+# 纯 Markdown 与根目录 LICENSE 变更直接跳过。
+name: CI
+
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - "**/*.md"
+      - "LICENSE"
+  pull_request:
+    paths-ignore:
+      - "**/*.md"
+      - "LICENSE"
+
+permissions:
+  contents: read
+
+env:
+  CARGO_HOME: ${{ github.workspace }}/.toolchain/cargo
+  RUSTUP_HOME: ${{ github.workspace }}/.toolchain/rustup
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  format-and-lint:
+    name: Format, layering, clippy and audit (ubuntu-24.04)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/project-toolchain
+        with:
+          components: "rustfmt,clippy"
+
+      - uses: ./.github/actions/rust-deps-cache
+        with:
+          profile: ci-lint
+
+      - name: Check Rust formatting
+        shell: bash
+        run: cargo format --check
+
+      - name: Check workspace layering and Clippy
+        shell: bash
+        run: cargo lint --check
+
+      - name: Verify native Git hooks build
+        shell: bash
+        run: cargo hooks check
+
+      - name: Check RustSec advisories, licenses and dependency policy
+        shell: bash
+        run: cargo dependency-audit
+
+      - if: success()
+        uses: ./.github/actions/rust-deps-cache
+        with:
+          profile: ci-lint
+          mode: save
+          save-downloads: "true"
+
+  test:
+    name: Workspace tests (${{ matrix.runner }})
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, windows-2025, macos-26]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/project-toolchain
+
+      - uses: ./.github/actions/rust-deps-cache
+        with:
+          profile: ci-test
+
+      - name: Run workspace unit and doc tests
+        shell: bash
+        run: |
+          cargo test --locked --workspace
+          cargo test --locked -p yuki-platform --all-features
+          cargo test --locked -p yuki-xtask --all-features
+
+      - if: success()
+        uses: ./.github/actions/rust-deps-cache
+        with:
+          profile: ci-test
+          mode: save
+          save-downloads: "true"
+
+  miri:
+    name: Miri UB check (ubuntu-24.04)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/project-toolchain
+
+      - name: Run Miri on pure Rust workspace crates
+        shell: bash
+        run: cargo ub-check
