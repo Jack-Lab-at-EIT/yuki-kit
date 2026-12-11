@@ -6,6 +6,11 @@ on:
     # 错峰执行，对应北京时间每月 2 日与 16 日 01:33。
     - cron: "33 17 1,15 * *"
   workflow_dispatch:
+    inputs:
+      native-assets:
+        description: Validate the pinned LLVM and Qt distributions
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -20,6 +25,7 @@ concurrency:
 
 jobs:
   quality:
+    if: github.event_name != 'workflow_dispatch' || !inputs.native-assets
     name: Full quality (${{ matrix.runner }})
     strategy:
       fail-fast: false
@@ -52,6 +58,7 @@ jobs:
           save-downloads: "true"
 
   diagnostics:
+    if: github.event_name != 'workflow_dispatch' || !inputs.native-assets
     name: Miri and dependency audit (ubuntu-24.04)
     runs-on: ubuntu-24.04
     timeout-minutes: 45
@@ -69,3 +76,85 @@ jobs:
       - name: Run RustSec and license dependency audit
         shell: bash
         run: cargo dependency-audit
+
+  native-assets:
+    if: github.event_name == 'workflow_dispatch' && inputs.native-assets
+    name: Native assets (${{ matrix.runner }})
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, windows-2025, macos-26]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/project-toolchain
+
+      - name: Install Linux Qt build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgl-dev libegl-dev libxkbcommon-dev
+
+      - name: Install cold and verify warm cache
+        shell: bash
+        run: |
+          cargo build --locked -p xtask --features llvm,qt
+          args=()
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            args=(--extractor "C:/Program Files/7-Zip/7z.exe")
+          fi
+          time llvm="$(cargo run --locked -q -p xtask --features llvm,qt -- assets llvm "${args[@]}")"
+          time qt="$(cargo run --locked -q -p xtask --features llvm,qt -- assets qt)"
+          time llvm_cached="$(cargo run --locked -q -p xtask --features llvm,qt -- assets llvm)"
+          time qt_cached="$(cargo run --locked -q -p xtask --features llvm,qt -- assets qt)"
+          test "$llvm" = "$llvm_cached"
+          test "$qt" = "$qt_cached"
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            llvm="$(cygpath -u "$llvm")"
+            qt="$(cygpath -u "$qt")"
+          fi
+          du -sk "$llvm" "$qt"
+          echo "LLVM_ROOT=$llvm" >> "$GITHUB_ENV"
+          echo "QT_ROOT=$qt" >> "$GITHUB_ENV"
+
+      - name: Compile with LLVM and link with Qt
+        shell: bash
+        run: |
+          mkdir native-smoke
+          cat > native-smoke/main.cpp <<'CPP'
+          #include <QCoreApplication>
+          int main(int argc, char **argv) { QCoreApplication app(argc, argv); return 0; }
+          CPP
+          cat > native-smoke/llvm.cpp <<'CPP'
+          int main() { return 0; }
+          CPP
+          cat > native-smoke/CMakeLists.txt <<'CMAKE'
+          cmake_minimum_required(VERSION 3.24)
+          project(native_smoke LANGUAGES CXX)
+          set(CMAKE_CXX_STANDARD 20)
+          find_package(Qt6 6.12.1 EXACT REQUIRED COMPONENTS Core Qml Quick Svg StateMachine)
+          add_executable(qt-smoke main.cpp)
+          target_link_libraries(qt-smoke PRIVATE Qt6::Core Qt6::Qml Qt6::Quick Qt6::Svg Qt6::StateMachine)
+          CMAKE
+          args=()
+          qt_prefix="$QT_ROOT"
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            time "$LLVM_ROOT/bin/clang-cl.exe" -fsyntax-only -- native-smoke/llvm.cpp
+            qt_prefix="$(cygpath -m "$QT_ROOT")"
+            vswhere="/c/Program Files (x86)/Microsoft Visual Studio/Installer/vswhere.exe"
+            vs_version="$("$vswhere" -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationVersion | tr -d '\r')"
+            case "${vs_version%%.*}" in
+              17) args=(-G "Visual Studio 17 2022" -A x64) ;;
+              18) args=(-G "Visual Studio 18 2026" -A x64) ;;
+              *) echo "Unsupported Visual Studio version: $vs_version" >&2; exit 1 ;;
+            esac
+          else
+            time "$LLVM_ROOT/bin/clang++" -fsyntax-only native-smoke/llvm.cpp
+            args=(-DCMAKE_CXX_COMPILER="$LLVM_ROOT/bin/clang++")
+          fi
+          time cmake -S native-smoke -B native-smoke/build "-DCMAKE_PREFIX_PATH=$qt_prefix" "${args[@]}"
+          time cmake --build native-smoke/build --config Release

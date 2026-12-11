@@ -1,19 +1,19 @@
 # 架构总览
 
-`yuki-kit` 承接能独立构建、测试和演进的 Rust 基础库。Panta 是首个计划消费者。工作区提供平台原语、共享工程工具和仓库自己的检查入口。验证及接入进度见[任务索引](../task-index.md)。
+`yuki-kit` 承接能独立构建、测试和演进的 Rust 基础库。Panta 是首个消费者。工作区提供平台原语、共享工程工具和仓库自己的检查入口。验证及接入进度见[任务索引](../task-index.md)。
 
 ```mermaid
 flowchart LR
     P["Panta · 构建、应用、文件交换、桥接、启动和验证"] --> Y["yuki-platform"]
     Y --> S["Rust 标准库与按目标启用的系统绑定"]
-    T["panta-tests · 质量入口"] --> X["yuki-xtask"]
+    T["panta-xtask · 质量入口"] --> X["yuki-xtask"]
     T --> B["panta-build · Panta 原生构建支持"]
 ```
 
 | 专题 | 决策 |
 | --- | --- |
 | [平台原语](platform.md) | 首批整体迁入现有 `yuki-platform`，随 crate 迁移测试并保持调用契约 |
-| [工程工具库](xtask.md) | 在 kit 建立 `yuki-xtask`，由 `panta-tests` 复用 Cargo 元数据与依赖图 |
+| [工程工具库](xtask.md) | 在 kit 建立 `yuki-xtask`，由 `panta-xtask` 复用 Cargo 元数据与依赖图 |
 | [Panta 接入](consumer-integration.md) | kit 先确立可消费的基线，Panta 再按固定 Git 提交接入并移除仓内副本 |
 | [分层与依赖](../standards/layering.md) | 新成员按消费者、维护周期和编译边界准入 |
 

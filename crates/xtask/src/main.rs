@@ -100,6 +100,8 @@ fn dispatch() -> Result {
             reject_extra_args("coverage", &args[1..])?;
             diagnostics::coverage(&project, COVERAGE_BASELINE_PCT)
         }
+        #[cfg(any(feature = "llvm", feature = "qt"))]
+        Some("assets") => install_assets(&project, &args[1..]),
         Some("dependency-audit") => {
             reject_extra_args("dependency-audit", &args[1..])?;
             diagnostics::dependency_audit(&project, "deny.toml")
@@ -121,6 +123,28 @@ fn dispatch() -> Result {
         },
         _ => Err(usage().into()),
     }
+}
+
+#[cfg(any(feature = "llvm", feature = "qt"))]
+fn install_assets(project: &Project, arguments: &[String]) -> Result {
+    use std::path::Path;
+
+    let (name, extractor) = match arguments {
+        [name] => (name.as_str(), None),
+        [name, flag, extractor] if flag == "--extractor" => {
+            (name.as_str(), Some(Path::new(extractor)))
+        }
+        _ => return Err("用法：xtask assets <llvm|qt> [--extractor <路径>]".into()),
+    };
+    let root = match name {
+        #[cfg(feature = "llvm")]
+        "llvm" => yuki_xtask::assets::llvm::install(project, extractor)?,
+        #[cfg(feature = "qt")]
+        "qt" => yuki_xtask::assets::qt::install(project, extractor)?,
+        other => return Err(format!("制品 {other:?} 未启用；请启用对应 Cargo feature").into()),
+    };
+    println!("{}", root.display());
+    Ok(())
 }
 
 fn run_miri(project: &Project) -> Result {
@@ -150,7 +174,8 @@ fn usage() -> &'static str {
      - cargo dependency-audit\n\
      - cargo test-plan [--base <ref>]\n\
      - cargo verify-changed [--base <ref>]\n\
-     - cargo hooks <install|check>"
+     - cargo hooks <install|check>\n\
+     - cargo run --locked -p xtask --features <llvm|qt> -- assets <llvm|qt> [--extractor <路径>]"
 }
 
 fn reject_extra_args(name: &str, args: &[String]) -> Result {

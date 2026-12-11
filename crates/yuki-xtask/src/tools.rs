@@ -1,12 +1,13 @@
 //! 管理锁定开发工具的互斥锁、原子暂存与按需安装。
 
 use std::fs::{self, File, OpenOptions};
-use std::io;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use yuki_platform::host::{HOST_ARCH, HOST_OS_NAME, executable_name};
+use yuki_platform::is_windows_device_name;
 
 use crate::paths::Project;
 use crate::{Result, command};
@@ -30,7 +31,127 @@ pub const LLVM_COV: CargoTool = CargoTool {
 
 const LOCK_TIMEOUT: Duration = Duration::from_secs(120);
 const INSTALL_TIMEOUT: Duration = Duration::from_secs(900);
+const COMPLETE_MARKER: &str = ".complete";
 static NEXT_STAGING_ID: AtomicU64 = AtomicU64::new(0);
+
+/// 安装并缓存一个由调用者构建的工具目录。
+///
+/// `name` 与 `identity` 使用小写 ASCII 字母、数字、点、下划线或连字符，且必须以
+/// 字母或数字开头。这个规范形式可避免大小写不敏感文件系统上的缓存路径别名。
+/// 缓存位于 `cache_root/installations/tools/name/identity`，完成标记写入 `.complete`；标记内容为
+/// `identity`。锁位于 `cache_root/installations/locks`。调用者负责选择稳定的工具名和制品标识，
+/// 并在闭包中完成下载、校验与解包。该工具的缓存目录由本 API 独占管理，其他代码
+/// 不应修改已发布内容。完成的缓存无需取锁；若安装被打断，重试同一制品时持锁
+/// 清理其暂存目录。标记表示闭包成功完成，使用者可以另行校验已缓存文件。
+///
+/// # Errors
+/// 名称或制品标识不是可移植的单一路径组件、获取锁超时、安装失败或发布失败时返回错误。
+pub fn install_directory_in(
+    cache_root: &Path,
+    name: &str,
+    identity: &str,
+    install: impl FnOnce(&Path) -> Result,
+) -> Result<PathBuf> {
+    install_directory_checked_in(cache_root, name, identity, |_| true, install)
+}
+
+pub(crate) fn install_directory_checked_in(
+    cache_root: &Path,
+    name: &str,
+    identity: &str,
+    valid: impl Fn(&Path) -> bool,
+    install: impl FnOnce(&Path) -> Result,
+) -> Result<PathBuf> {
+    validate_cache_component("工具名", name)?;
+    validate_cache_component("制品标识", identity)?;
+
+    let installations = cache_root.join("installations");
+    let tools_dir = installations.join("tools");
+    let parent = tools_dir.join(name);
+    let destination = parent.join(identity);
+    if completed_install(&destination, identity)? && valid(&destination) {
+        return Ok(destination);
+    }
+    let _lock = install_lock_in(&installations.join("locks"), name)?;
+    if completed_install(&destination, identity)? && valid(&destination) {
+        return Ok(destination);
+    }
+
+    fs::create_dir_all(&parent)?;
+    let staging_path = parent.join(format!(".{identity}.staging"));
+    remove_unpublished_path(&staging_path)?;
+    fs::create_dir(&staging_path)?;
+    let staging = Staging { path: staging_path };
+    install(staging.path())?;
+    if !valid(staging.path()) {
+        return Err(format!("安装结果缺少必需文件：{name} {identity}").into());
+    }
+    let marker_path = staging.path().join(COMPLETE_MARKER);
+    let mut marker_file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(marker_path)?;
+    marker_file.write_all(identity.as_bytes())?;
+    marker_file.sync_all()?;
+    drop(marker_file);
+
+    remove_unpublished_path(&destination)?;
+    fs::rename(staging.path(), &destination)?;
+    Ok(destination)
+}
+
+fn validate_cache_component(label: &str, value: &str) -> Result {
+    let valid_chars = value.bytes().all(|byte| {
+        byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'-' | b'_' | b'.')
+    });
+    let starts_alphanumeric = value
+        .as_bytes()
+        .first()
+        .is_some_and(u8::is_ascii_alphanumeric);
+    if !starts_alphanumeric || value.ends_with('.') || !valid_chars || is_windows_device_name(value)
+    {
+        return Err(format!("{label}不是可移植的单一路径组件：{value:?}").into());
+    }
+    Ok(())
+}
+
+fn completed_install(destination: &Path, identity: &str) -> Result<bool> {
+    match fs::symlink_metadata(destination) {
+        Ok(metadata) if !metadata.is_dir() => return Ok(false),
+        Ok(_) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error.into()),
+    }
+    let marker = destination.join(COMPLETE_MARKER);
+    match fs::symlink_metadata(&marker) {
+        Ok(metadata) if !metadata.is_file() => return Ok(false),
+        Ok(_) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error.into()),
+    }
+    let contents = match fs::read(marker) {
+        Ok(contents) => contents,
+        // 另一进程可能刚移除未完成目录，命中检查应等待锁后复查。
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error.into()),
+    };
+    if contents == identity.as_bytes() {
+        return Ok(true);
+    }
+    if contents.eq_ignore_ascii_case(identity.as_bytes()) {
+        return Err(format!("缓存标记与请求标识 {identity:?} 仅大小写不同，拒绝覆盖").into());
+    }
+    Ok(false)
+}
+
+fn remove_unpublished_path(path: &Path) -> io::Result<()> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.is_dir() => fs::remove_dir_all(path),
+        Ok(_) => fs::remove_file(path),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error),
+    }
+}
 
 /// 可通过 `cargo install --locked` 安装的锁定外部工具规格。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -208,6 +329,177 @@ impl Staging {
 impl Drop for Staging {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.path);
+    }
+}
+
+#[cfg(all(test, not(miri)))]
+mod directory_install_tests {
+    use std::fs;
+    use std::io;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, mpsc};
+    use std::time::Duration;
+
+    use super::{Staging, install_directory_in, install_lock_in};
+    use crate::Result;
+
+    fn fixture() -> Result<Staging> {
+        Ok(Staging::create(
+            &std::env::temp_dir(),
+            "yuki-xtask-directory-cache",
+        )?)
+    }
+
+    #[test]
+    fn caches_completed_install_and_retries_after_failure() -> Result {
+        let fixture = fixture()?;
+        let cache_root = fixture.path().join("cache");
+        let cargo_cache = cache_root.join("tools/solver/v1");
+        fs::create_dir_all(&cargo_cache)?;
+        fs::write(cargo_cache.join("payload"), "cargo-tool")?;
+        let calls = AtomicUsize::new(0);
+        let installed = install_directory_in(&cache_root, "solver", "v1", |path| {
+            calls.fetch_add(1, Ordering::SeqCst);
+            fs::write(path.join("payload"), "ready")?;
+            Ok(())
+        })?;
+        assert_eq!(fs::read(installed.join("payload"))?, b"ready");
+        assert_eq!(fs::read(installed.join(".complete"))?, b"v1");
+        assert_eq!(fs::read(cargo_cache.join("payload"))?, b"cargo-tool");
+
+        let cached = install_directory_in(&cache_root, "solver", "v1", |_| {
+            calls.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        })?;
+        assert_eq!(cached, installed);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+        let failed = install_directory_in(&cache_root, "solver", "v2", |path| {
+            fs::write(path.join("partial"), "not published")?;
+            Err("deliberate installer failure".into())
+        });
+        assert!(failed.is_err());
+        assert!(!cache_root.join("installations/tools/solver/v2").exists());
+        assert_eq!(fs::read(installed.join("payload"))?, b"ready");
+
+        let retried = install_directory_in(&cache_root, "solver", "v2", |path| {
+            fs::write(path.join("payload"), "retried")?;
+            Ok(())
+        })?;
+        assert_eq!(fs::read(retried.join("payload"))?, b"retried");
+        Ok(())
+    }
+
+    #[test]
+    fn completed_cache_hit_does_not_wait_for_installation_lock() -> Result {
+        let fixture = fixture()?;
+        let cache_root = fixture.path().join("warm-cache");
+        let expected = install_directory_in(&cache_root, "solver", "v1", |_| Ok(()))?;
+        let lock = install_lock_in(&cache_root.join("installations/locks"), "solver")?;
+        let (completed, result) = mpsc::channel();
+        let handle = std::thread::spawn(move || {
+            let cached = install_directory_in(&cache_root, "solver", "v1", |_| {
+                Err("完成的缓存应直接复用".into())
+            });
+            let _ = completed.send(cached.map_err(|error| error.to_string()));
+        });
+        let before_unlock = result.recv_timeout(Duration::from_secs(2));
+        drop(lock);
+        handle
+            .join()
+            .map_err(|_| io::Error::other("缓存读取线程异常退出"))?;
+        assert_eq!(before_unlock??, expected);
+        Ok(())
+    }
+
+    #[test]
+    fn concurrent_installers_recheck_cache_under_lock() -> Result {
+        let fixture = fixture()?;
+        let cache_root = fixture.path().join("concurrent-cache");
+        let incomplete = cache_root.join("installations/tools/solver/v1");
+        fs::create_dir_all(&incomplete)?;
+        fs::write(incomplete.join(".complete"), "incomplete")?;
+        let calls = Arc::new(AtomicUsize::new(0));
+        let mut workers = Vec::new();
+        for _ in 0..2 {
+            let cache_root = cache_root.clone();
+            let calls = Arc::clone(&calls);
+            workers.push(std::thread::spawn(move || {
+                install_directory_in(&cache_root, "solver", "v1", |path| {
+                    calls.fetch_add(1, Ordering::SeqCst);
+                    std::thread::sleep(Duration::from_millis(40));
+                    fs::write(path.join("payload"), "ready")?;
+                    Ok(())
+                })
+                .map_err(|error| error.to_string())
+            }));
+        }
+        let first = workers
+            .remove(0)
+            .join()
+            .map_err(|_| io::Error::other("first installer thread panicked"))??;
+        let second = workers
+            .remove(0)
+            .join()
+            .map_err(|_| io::Error::other("second installer thread panicked"))??;
+        assert_eq!(first, second);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn recovers_incomplete_destination_and_owned_staging_only() -> Result {
+        let fixture = fixture()?;
+        let cache_root = fixture.path().join("recovery-cache");
+        let parent = cache_root.join("installations/tools/solver");
+        fs::create_dir_all(parent.join("v1"))?;
+        fs::write(parent.join("v1/partial"), "stale")?;
+        let stale = parent.join(".v1.staging");
+        let unrelated = parent.join(".v2.staging");
+        fs::create_dir(&stale)?;
+        fs::create_dir(&unrelated)?;
+
+        let installed = install_directory_in(&cache_root, "solver", "v1", |path| {
+            fs::write(path.join("payload"), "complete")?;
+            Ok(())
+        })?;
+        assert!(!stale.exists());
+        assert!(unrelated.is_dir());
+        assert!(!installed.join("partial").exists());
+        assert_eq!(fs::read(installed.join("payload"))?, b"complete");
+        Ok(())
+    }
+
+    #[test]
+    fn rejects_nonportable_or_escaping_components() -> Result {
+        let fixture = fixture()?;
+        let cache_root = fixture.path().join("invalid-cache");
+        for (name, identity) in [
+            ("../escape", "v1"),
+            ("solver", "../escape"),
+            ("CON", "v1"),
+            ("solver", "bad/name"),
+            ("Solver", "v1"),
+            ("solver", ".complete"),
+        ] {
+            assert!(install_directory_in(&cache_root, name, identity, |_| Ok(())).is_err());
+        }
+        assert!(!cache_root.exists());
+        Ok(())
+    }
+
+    #[test]
+    fn refuses_case_aliased_completed_cache() -> Result {
+        let fixture = fixture()?;
+        let cache_root = fixture.path().join("case-alias-cache");
+        let destination = cache_root.join("installations/tools/solver/v1");
+        fs::create_dir_all(&destination)?;
+        fs::write(destination.join(".complete"), "V1")?;
+        fs::write(destination.join("payload"), "keep")?;
+
+        assert!(install_directory_in(&cache_root, "solver", "v1", |_| Ok(())).is_err());
+        assert_eq!(fs::read(destination.join("payload"))?, b"keep");
+        Ok(())
     }
 }
 
