@@ -12,7 +12,7 @@ Panta 已接入平台库及工程工具。下表记录 kit 的实施和验收。
 | 006 | [共享命令执行与诊断](task/006-command-execution-context.md) | done | 003 |
 | 007 | [可复用的工具安装事务](task/007-tool-install-transaction.md) | done | 003 |
 | 008 | [编译数据库与有界后台执行器](task/008-compile-database-and-executor.md) | done | 001、003 |
-| 009 | [可选 LLVM 与 Qt 制品供给](task/009-optional-native-tool-assets.md) | in-progress | 007 |
+| 009 | [可选 LLVM 与 Qt 制品供给](task/009-optional-native-tool-assets.md) | done | 007 |
 | 010 | [对齐通用工程规范](task/010-port-engineering-standards.md) | done | 001 |
 | 011 | [依赖版本与性能复核](task/011-dependency-and-performance-review.md) | done | 005、006、007、008 |
 

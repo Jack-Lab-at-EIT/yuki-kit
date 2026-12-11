@@ -1,6 +1,6 @@
 # 009 · 可选 LLVM 与 Qt 制品供给
 
-- 状态：in-progress
+- 状态：done
 - 依赖：007
 - 创建 / 更新：2026-12-11 / 2026-12-11
 
@@ -24,4 +24,19 @@
 
 - macOS arm64 下载并校验两个正式预设。LLVM clang++ 22.1.7 完成 C++20 语法检查，Qt 6.12.1 配置、编译、链接并运行最小 CMake 程序，覆盖 Core、Qml、Quick、Svg、StateMachine，`qmlformat --version` 返回 6.12.1。热安装入口分别约 0.77 秒和 0.64 秒，含 Cargo 启动。已安装树分别约 7.4 GiB 和 1.7 GiB。
 - 单元夹具覆盖损坏制品、缓存命中、缺失载荷修复、锁内复查与并发安装。独立复核核对 LLVM 三份归档、Qt 十六份归档与 Panta 的摘要完全一致。
-- 三宿主正式制品验收由 Scheduled diagnostics 的 `native-assets` 开关触发。常规 PR、主分支与定期诊断维持原有 Rust 检查范围；实际宿主运行结果在验收后登记。
+- 三宿主正式制品验收由 Scheduled diagnostics 的 `native-assets` 开关触发。常规 PR、主分支与定期诊断维持原有 Rust 检查范围；实际宿主运行结果见下节。
+
+### 正式制品观测
+
+下表取自 GitHub 托管运行器的单次取样。传输含 SHA-256 校验，热命中含 Cargo 启动，Qt 数值为该宿主所需归档合计。
+
+| 宿主 | 制品 | 下载（字节） | 传输与校验（秒） | 解包（秒） | 安装树（GiB） | 热命中（秒） |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| macOS arm64 | LLVM | 1,479,825,388 | 63.25 | 115.36 | 7.59 | 0.175 |
+| macOS arm64 | Qt | 250,215,225 | 17.36 | 20.82 | 1.70 | 0.078 |
+| Linux x64 | LLVM | 1,938,496,864 | 27.96 | 94.36 | 11.32 | 0.037 |
+| Linux x64 | Qt | 217,493,987 | 9.41 | 11.31 | 1.65 | 0.037 |
+| Windows x64 | LLVM | 455,582,838 | 11.73 | 22.64 | 2.83 | 0.127 |
+| Windows x64 | Qt | 269,316,704 | 13.90 | 30.09 | 2.38 | 0.127 |
+
+首轮矩阵中 macOS 和 Linux 的 LLVM 语法检查与 Qt 最小链接均通过，Windows 的安装、缓存命中与 LLVM 语法检查通过。Windows Qt 首轮因 Visual Studio 生成器不匹配运行器而停止于配置。修复后 Windows 的冷安装、热命中、LLVM 语法检查与 Qt 最小链接全部通过。macOS 与 Linux 的制品入口及构建命令在此修复中未变化。 [首轮矩阵](https://github.com/Jack-Lab-at-EIT/yuki-kit/actions/runs/48811528083) · [生成器修复复验](https://github.com/Jack-Lab-at-EIT/yuki-kit/actions/runs/48812556708)
