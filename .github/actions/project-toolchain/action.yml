@@ -1,0 +1,52 @@
+# 按 rust-toolchain.toml 恢复 Cargo 下载缓存并安装最小 Rust 工具链，按需追加 rustup 组件。
+name: Restore project Cargo downloads and install Rust
+description: 恢复共享 Cargo 下载缓存并安装 rust-toolchain.toml 锁定的 Rust 工具链
+inputs:
+  components:
+    description: 逗号分隔的附加 rustup 组件（如 "rustfmt,clippy"）
+    required: false
+    default: ""
+  restore-downloads:
+    description: 是否恢复共享 Cargo 下载缓存
+    required: false
+    default: "true"
+runs:
+  using: composite
+  steps:
+    - name: Restore trusted Cargo downloads
+      if: ${{ inputs.restore-downloads == 'true' }}
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: |
+          .toolchain/cargo/registry/index
+          .toolchain/cargo/registry/cache
+          .toolchain/cargo/git/db
+          .toolchain/cargo/git/checkouts
+        key: kit-cargo-downloads-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'crates/*/Cargo.toml') }}
+        restore-keys: |
+          kit-cargo-downloads-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-
+
+    - name: Install pinned Rust
+      shell: bash
+      env:
+        COMPONENTS: ${{ inputs.components }}
+      run: |
+        set -euo pipefail
+        channel="$(awk -F'"' '/^channel[[:space:]]*=/{print $2; exit}' rust-toolchain.toml)"
+        if [[ -z "$channel" ]]; then
+          echo "Failed to read toolchain channel from rust-toolchain.toml" >&2
+          exit 1
+        fi
+        args=(--profile minimal --no-self-update)
+        if [[ -n "$COMPONENTS" ]]; then
+          IFS=',' read -ra items <<< "$COMPONENTS"
+          for item in "${items[@]}"; do
+            [[ -n "$item" ]] || continue
+            args+=(--component "$item")
+          done
+        fi
+        rustup toolchain install "$channel" "${args[@]}"
+
+    - name: Record the Rust host triple
+      shell: bash
+      run: rustc --version --verbose

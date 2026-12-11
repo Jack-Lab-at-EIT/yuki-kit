@@ -1,0 +1,78 @@
+# 恢复或保存 Cargo 第三方依赖编译产物；仅在 main 的受信触发保存，并在上传前清理一方构建产物。
+name: Cache Rust dependencies
+description: 按 profile 恢复或保存 target/debug 第三方依赖缓存及可选 Cargo 下载缓存
+inputs:
+  profile:
+    description: 缓存隔离键（如 ci-lint、ci-test、nightly）
+    required: true
+  mode:
+    description: restore 或 save
+    required: false
+    default: restore
+  save-downloads:
+    description: 在 save 模式下同时保存共享 Cargo 下载缓存
+    required: false
+    default: "false"
+runs:
+  using: composite
+  steps:
+    - name: Validate cache inputs
+      if: ${{ (inputs.mode != 'restore' && inputs.mode != 'save') || (inputs.save-downloads != 'true' && inputs.save-downloads != 'false') }}
+      shell: bash
+      env:
+        MODE: ${{ inputs.mode }}
+        SAVE_DOWNLOADS: ${{ inputs.save-downloads }}
+      run: |
+        printf 'Invalid rust-deps-cache inputs: mode=%s save-downloads=%s\n' "$MODE" "$SAVE_DOWNLOADS" >&2
+        exit 1
+
+    - name: Restore dependency compilation cache
+      if: ${{ inputs.mode == 'restore' }}
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: |
+          target/debug/.fingerprint
+          target/debug/build
+          target/debug/deps
+        key: kit-deps-v1-${{ runner.os }}-${{ runner.arch }}-${{ inputs.profile }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.toml', 'crates/*/Cargo.toml', 'Cargo.lock', '.cargo/config.toml') }}
+
+    - name: Remove workspace artifacts before publishing dependency cache
+      id: prepare
+      if: ${{ inputs.mode == 'save' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
+      continue-on-error: true
+      shell: bash
+      run: |
+        set -euo pipefail
+        packages="$(cargo metadata --no-deps --format-version 1 | jq -er '.packages[].name')"
+        package_args=()
+        while IFS= read -r package; do
+          package="${package%$'\r'}"
+          [[ -n "$package" ]] || continue
+          package_args+=(--package "$package")
+        done <<< "$packages"
+        if (( ${#package_args[@]} > 0 )); then
+          cargo clean --offline "${package_args[@]}"
+        fi
+
+    - name: Save dependency compilation cache on main
+      if: ${{ inputs.mode == 'save' && steps.prepare.outcome == 'success' }}
+      continue-on-error: true
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: |
+          target/debug/.fingerprint
+          target/debug/build
+          target/debug/deps
+        key: kit-deps-v1-${{ runner.os }}-${{ runner.arch }}-${{ inputs.profile }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.toml', 'crates/*/Cargo.toml', 'Cargo.lock', '.cargo/config.toml') }}
+
+    - name: Save Cargo downloads on main
+      if: ${{ inputs.mode == 'save' && inputs.save-downloads == 'true' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
+      continue-on-error: true
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: |
+          .toolchain/cargo/registry/index
+          .toolchain/cargo/registry/cache
+          .toolchain/cargo/git/db
+          .toolchain/cargo/git/checkouts
+        key: kit-cargo-downloads-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'crates/*/Cargo.toml') }}

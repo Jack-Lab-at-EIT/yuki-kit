@@ -1,0 +1,27 @@
+[package]
+name = "yuki-platform"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+license = "Apache-2.0"
+description = "Cross-platform host, filesystem, and process primitives"
+publish = false
+
+[features]
+default = []
+file-publication = ["dep:rustix", "dep:windows-sys"]
+crash-reporting = ["dep:libc"]
+sdk-discovery = ["dep:cc"]
+
+[target.'cfg(unix)'.dependencies]
+libc = { version = "0.2", optional = true }
+
+[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
+rustix = { version = "1.1.6", features = ["fs"], optional = true }
+
+[target.'cfg(windows)'.dependencies]
+cc = { version = "1.4.6", optional = true }
+windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem"], optional = true }
+
+[lints.rust]
+unsafe_code = "deny"

@@ -1,0 +1,10 @@
+[alias]
+format = "run --locked --quiet --package xtask -- format"
+lint = "run --locked --quiet --package xtask -- lint"
+quality = "run --locked --quiet --package xtask -- quality"
+ub-check = "run --locked --quiet --package xtask -- ub-check"
+coverage = "run --locked --quiet --package xtask -- coverage"
+dependency-audit = "run --locked --quiet --package xtask -- dependency-audit"
+test-plan = "run --locked --quiet --package xtask -- test-plan"
+verify-changed = "run --locked --quiet --package xtask -- verify-changed"
+hooks = "run --locked --quiet --package xtask -- hooks"

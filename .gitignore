@@ -1,0 +1,4 @@
+.brooks-lint-history.json
+.toolchain/
+target/
+.DS_Store
