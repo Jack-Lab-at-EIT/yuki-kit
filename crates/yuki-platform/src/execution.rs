@@ -8,6 +8,9 @@ use std::collections::VecDeque;
 use std::io;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
+
+const WORKER_IDLE_TIMEOUT: Duration = Duration::from_millis(100);
 
 type Work = Box<dyn FnOnce() + Send + 'static>;
 type PanicPayload = Box<dyn Any + Send + 'static>;
@@ -21,6 +24,7 @@ struct Job {
 struct State {
     queue: VecDeque<Job>,
     workers: usize,
+    idle_workers: usize,
     outstanding: usize,
     closed: bool,
 }
@@ -30,7 +34,8 @@ struct Shared {
     workers: usize,
     capacity: usize,
     state: Mutex<State>,
-    idle: Condvar,
+    work_available: Condvar,
+    drained: Condvar,
 }
 
 impl Shared {
@@ -65,8 +70,8 @@ impl Drop for WorkerMarker {
 
 /// 一个有界、非阻塞准入的后台执行器。
 ///
-/// 空闲 worker 在队列清空后退出，不保留已结束线程的句柄。调用方应在宿主退出时调用
-/// [`close_and_wait`](Self::close_and_wait) 收尾已接受的工作。
+/// 空闲 worker 短暂等待新作业，持续空闲后自动退出。调用方可用
+/// [`close_and_wait`](Self::close_and_wait) 立即唤醒空闲 worker，并等待已接受作业完成。
 pub struct Executor {
     shared: Arc<Shared>,
 }
@@ -110,7 +115,8 @@ impl Executor {
                 workers,
                 capacity,
                 state: Mutex::new(State::default()),
-                idle: Condvar::new(),
+                work_available: Condvar::new(),
+                drained: Condvar::new(),
             }),
         })
     }
@@ -162,7 +168,7 @@ impl Executor {
 
         state.queue.push_back(job);
         state.outstanding += 1;
-        if state.workers < self.shared.workers {
+        if state.queue.len() > state.idle_workers && state.workers < self.shared.workers {
             let shared = Arc::clone(&self.shared);
             state.workers += 1;
             if let Err(error) = start(shared) {
@@ -174,6 +180,9 @@ impl Executor {
                 drop(unstarted);
                 return Err(error);
             }
+        }
+        if state.idle_workers != 0 {
+            self.shared.work_available.notify_one();
         }
         Ok(())
     }
@@ -191,10 +200,11 @@ impl Executor {
             ));
         }
         state.closed = true;
+        self.shared.work_available.notify_all();
         while state.outstanding != 0 || state.workers != 0 {
             state = self
                 .shared
-                .idle
+                .drained
                 .wait(state)
                 .unwrap_or_else(PoisonError::into_inner);
         }
@@ -206,7 +216,7 @@ fn start_worker(shared: Arc<Shared>) -> io::Result<()> {
     let name = shared.name.clone();
     std::thread::Builder::new()
         .name(name)
-        .spawn(move || run_worker(shared))
+        .spawn(move || run_worker(shared, WORKER_IDLE_TIMEOUT))
         .map(drop)
 }
 
@@ -228,19 +238,30 @@ fn discard_caught_panic(result: Result<(), PanicPayload>) {
     }
 }
 
-fn run_worker(shared: Arc<Shared>) {
+fn run_worker(shared: Arc<Shared>, idle_timeout: Duration) {
     let _marker = WorkerMarker::enter(&shared);
     loop {
         let job = {
             let mut state = shared.lock();
-            match state.queue.pop_front() {
-                Some(job) => job,
-                None => {
-                    state.workers -= 1;
-                    shared.idle.notify_all();
-                    return;
-                }
+            if state.queue.is_empty() && !state.closed {
+                state.idle_workers += 1;
+                let (resumed, _) = shared
+                    .work_available
+                    .wait_timeout_while(state, idle_timeout, |state| {
+                        state.queue.is_empty() && !state.closed
+                    })
+                    .unwrap_or_else(PoisonError::into_inner);
+                state = resumed;
+                state.idle_workers -= 1;
             }
+            let Some(job) = state.queue.pop_front() else {
+                state.workers -= 1;
+                if state.workers == 0 {
+                    shared.drained.notify_all();
+                }
+                return;
+            };
+            job
         };
         // 作业和失败回调都在锁外运行；panic 回执本身也不会杀掉 worker。
         let Job { work, failed } = job;
@@ -260,7 +281,6 @@ fn run_worker(shared: Arc<Shared>) {
         }
         let mut state = shared.lock();
         state.outstanding -= 1;
-        shared.idle.notify_all();
     }
 }
 
@@ -272,6 +292,94 @@ mod tests {
     use std::time::Duration;
 
     fn no_op() {}
+
+    #[test]
+    fn idle_worker_takes_new_job_before_spawning_and_wakes_on_close()
+    -> Result<(), Box<dyn std::error::Error>> {
+        fn start_long_lived(shared: Arc<super::Shared>) -> io::Result<()> {
+            std::thread::Builder::new()
+                .spawn(move || super::run_worker(shared, Duration::from_secs(60)))
+                .map(drop)
+        }
+
+        let executor = Arc::new(Executor::new("reuse-test", 2, 3)?);
+        let (first, first_done) = mpsc::channel();
+        executor.submit_job(
+            super::Job {
+                work: Box::new(move || {
+                    let _ = first.send(std::thread::current().id());
+                }),
+                failed: None,
+            },
+            start_long_lived,
+        )?;
+        let limit = Duration::from_secs(2);
+        let first_worker = first_done.recv_timeout(limit)?;
+        let waiting_since = std::time::Instant::now();
+        while executor.shared.lock().idle_workers == 0 {
+            assert!(waiting_since.elapsed() < limit, "worker did not park");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let (second, second_done) = mpsc::channel();
+        executor.submit(move || {
+            let _ = second.send(std::thread::current().id());
+        })?;
+        assert_eq!(second_done.recv_timeout(limit)?, first_worker);
+
+        let mut releases = Vec::new();
+        let (started, workers) = mpsc::channel();
+        for _ in 0..2 {
+            let (release, gate) = mpsc::channel::<()>();
+            releases.push(release);
+            let started = started.clone();
+            executor.submit(move || {
+                let _ = started.send(std::thread::current().id());
+                let _ = gate.recv();
+            })?;
+        }
+        let first_busy = workers.recv_timeout(limit)?;
+        let second_busy = workers.recv_timeout(limit)?;
+        assert_ne!(first_busy, second_busy);
+        assert!(first_busy == first_worker || second_busy == first_worker);
+
+        let (closed, close_done) = mpsc::channel();
+        for _ in 0..2 {
+            let executor = Arc::clone(&executor);
+            let closed = closed.clone();
+            std::thread::spawn(move || {
+                let _ = closed.send(executor.close_and_wait());
+            });
+        }
+        drop(releases);
+        close_done.recv_timeout(limit)??;
+        close_done.recv_timeout(limit)??;
+        Ok(())
+    }
+
+    #[test]
+    fn idle_workers_expire_and_new_work_restarts_them() -> Result<(), Box<dyn std::error::Error>> {
+        let executor = Executor::new("idle-expiry-test", 1, 1)?;
+        executor.submit(no_op)?;
+        let (state, _) = executor
+            .shared
+            .drained
+            .wait_timeout_while(executor.shared.lock(), Duration::from_secs(2), |state| {
+                state.workers != 0
+            })
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        assert_eq!(state.workers, 0);
+        assert_eq!(state.idle_workers, 0);
+        assert_eq!(state.outstanding, 0);
+        drop(state);
+
+        let (finished, done) = mpsc::channel();
+        executor.submit(move || {
+            let _ = finished.send(());
+        })?;
+        done.recv_timeout(Duration::from_secs(2))?;
+        executor.close_and_wait()?;
+        Ok(())
+    }
 
     #[test]
     fn rejects_zero_limits() {
