@@ -15,6 +15,7 @@ Panta 已接入平台库及工程工具。下表记录 kit 的实施和验收。
 | 009 | [可选 LLVM 与 Qt 制品供给](task/009-optional-native-tool-assets.md) | done | 007 |
 | 010 | [对齐通用工程规范](task/010-port-engineering-standards.md) | done | 001 |
 | 011 | [依赖版本与性能复核](task/011-dependency-and-performance-review.md) | done | 005、006、007、008 |
+| 012 | [有界执行器短时空闲复用](task/012-executor-idle-reuse.md) | done | 008、011 |
 
 ## 状态
 
