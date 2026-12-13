@@ -62,9 +62,14 @@ pub fn tet_quality_with_threads(
     } else {
         fill_samples_in_parallel(points, cells, threads.get(), &mut dihedrals, &mut ratios)?;
     }
+    Ok(summarize(&mut dihedrals, &mut ratios))
+}
+
+// 两组非空样本按同一单元顺序排列，分位数选择会重排样本，须先记录最差编号。
+fn summarize(dihedrals: &mut [f64], ratios: &mut [f64]) -> TetQuality {
     let mut worst_dihedral_element = 0;
     let mut worst_radius_ratio_element = 0;
-    for index in 1..len {
+    for index in 1..dihedrals.len() {
         if dihedrals[index] < dihedrals[worst_dihedral_element] {
             worst_dihedral_element = index;
         }
@@ -72,12 +77,12 @@ pub fn tet_quality_with_threads(
             worst_radius_ratio_element = index;
         }
     }
-    Ok(TetQuality {
-        min_dihedral_degrees: distribution(&mut dihedrals),
-        radius_ratio: distribution(&mut ratios),
+    TetQuality {
+        min_dihedral_degrees: distribution(dihedrals),
+        radius_ratio: distribution(ratios),
         worst_dihedral_element,
         worst_radius_ratio_element,
-    })
+    }
 }
 
 fn fill_samples_in_parallel(
