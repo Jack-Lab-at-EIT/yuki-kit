@@ -19,7 +19,7 @@ Panta 已接入平台库及工程工具。下表记录 kit 的实施和验收。
 | 013 | [统一评审流程、优化共享库与盘点 Panta](task/013-kit-review-and-reuse.md) | done | 012 |
 | 014 | [实现 cae-mesh 与 Panta 通用原语](task/014-cae-mesh-and-shared-primitives.md) | done | 013 |
 | 015 | [优化 CI 与每周诊断](task/015-weekly-diagnostics.md) | done | 014 |
-| 016 | [体检修复与网格性能优化](task/016-health-cleanup.md) | in-progress | 015 |
+| 016 | [体检修复与网格性能优化](task/016-health-cleanup.md) | done | 015 |
 
 ## 状态
 
