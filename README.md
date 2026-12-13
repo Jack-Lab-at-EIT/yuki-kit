@@ -18,4 +18,4 @@ cargo quality
 
 `cargo verify-changed` 检查本地变更涉及的 Rust 包和消费者。`cargo quality` 执行工作区格式、分层、Clippy、测试及 hooks 编译检查。默认工作区验证用锁定的 Rust 工具链和 Cargo 依赖。
 
-[协作指南](AGENTS.md) · [架构](ai-docs/architecture/README.md) · [任务进度](ai-docs/task-index.md)
+[协作指南](AGENTS.md) · [架构](ai-docs/architecture/README.md) · [性能基准](ai-docs/benchmark/README.md) · [任务进度](ai-docs/task-index.md)

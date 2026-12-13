@@ -328,6 +328,22 @@ mod tests {
     }
 
     #[test]
+    fn exact_and_elastic_permits_release_capacity_sequentially() -> Result<(), BudgetError> {
+        let budget = ComputeBudget::new(4);
+        let exact = budget.reserve(2, 2, || false)?;
+        let elastic = budget.reserve(1, 3, || false)?;
+        assert_eq!(exact.amount(), 2);
+        assert_eq!(elastic.amount(), 2);
+
+        assert_eq!(lock(&budget.inner.state).available, Some(0));
+        drop(exact);
+        assert_eq!(lock(&budget.inner.state).available, Some(2));
+        drop(elastic);
+        assert_eq!(lock(&budget.inner.state).available, Some(4));
+        Ok(())
+    }
+
+    #[test]
     fn panicking_cancel_callback_removes_waiter() -> Result<(), Box<dyn Error>> {
         let budget = ComputeBudget::new(1);
         let occupied = budget.reserve(1, 1, || false)?;

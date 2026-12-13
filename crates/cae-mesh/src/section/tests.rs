@@ -268,3 +268,53 @@ fn extreme_aspect_ratio_keeps_the_cut_across_positive_permutations() -> Result<(
     );
     Ok(())
 }
+
+#[test]
+fn shared_nodes_use_the_smaller_span_in_both_cell_orders() -> Result<(), MeshError> {
+    // 在 z=0 的端点截取。共享底面略高于平面，只有长单元的容差会把底面吸附到平面。
+    let points = [
+        [0., 0., 1e-10],
+        [1., 0., 1e-10],
+        [0., 1., 1e-10],
+        [0., 0., 1e6],
+        [0., 0., 0.],
+    ];
+    let long = [0, 1, 2, 3];
+    let short = [0, 2, 1, 4];
+    for cells in [[long, short], [short, long]] {
+        let cut = section_tet_mesh(&points, &cells, [0., 0., 1.], 0., || false)?;
+        assert!(cut.triangles.is_empty() && cut.points.is_empty());
+    }
+    Ok(())
+}
+
+#[test]
+fn cancellation_during_node_projection_returns_no_partial_cut() {
+    let (mut points, cells) = fixture(false);
+    points.resize(8193, points[0]);
+    // 求投影范围和计算距离两次扫描的第二块。
+    for cancel_at in [3, 6] {
+        let polls = std::cell::Cell::new(0);
+        let result = section_tet_mesh(&points, &cells, [0., 0., 1.], 0.5, || {
+            polls.set(polls.get() + 1);
+            polls.get() == cancel_at
+        });
+        assert_eq!(result, Err(MeshError::Cancelled));
+    }
+}
+
+#[test]
+fn tagged_oblique_cut_matches_plain_cells_across_bitmap_words() -> Result<(), MeshError> {
+    let (mut points, cells) = fixture(false);
+    let normal = [1., 1., 0.];
+    let expected = section_tet_mesh(&points, &cells, normal, 0.5, || false)?;
+    // 共享几何分别跨过位图首字、整字边界和最后一个不完整字。
+    for start in [62, 64, 127] {
+        points.resize(start, points[0]);
+        points.extend_from_within(0..4);
+        let tagged = [(42, cells[0].map(|node| node + start as u32))];
+        let cut = section_tet_mesh_by(&points, &tagged, normal, 0.5, || false, |t| t.1)?;
+        assert_eq!(cut, expected);
+    }
+    Ok(())
+}
