@@ -163,6 +163,12 @@ mod tests {
                 canonicalize_within(&canonical_root, &root.join("escape")),
                 Err(ContainmentError::NotContained(_))
             ));
+            std::os::unix::fs::symlink(&outside, root.join("linked-dir"))?;
+            let actual = outside.join("outside").canonicalize()?;
+            assert!(matches!(
+                canonicalize_within(&canonical_root, &root.join("linked-dir/outside")),
+                Err(ContainmentError::NotContained(path)) if path == actual
+            ));
         }
         #[cfg(windows)]
         {

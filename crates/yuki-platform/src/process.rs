@@ -53,6 +53,7 @@ pub fn exec_or_wait(command: &mut Command) -> io::Result<ExitStatus> {
 
 /// 在给定时间内等待子进程；超时返回 `TimedOut`。
 ///
+/// 子进程标准输入固定为空，即使调用方已配置输入源。
 /// Unix 尝试清理独立进程组，Windows 调用 taskkill 清理进程树。若父进程在清理前
 /// 已退出，Windows 可能无法定位仍存活的后代。主动脱离进程组
 /// 或进程树的后代由调用方管理。以截止时间前轮询到的退出状态为准，超时后发起清理。
@@ -228,6 +229,14 @@ mod tests {
     fn process_fixture() {
         match std::env::var("YUKI_PROCESS_FIXTURE").as_deref() {
             Ok("sleep") => thread::sleep(Duration::from_secs(10)),
+            Ok("stdin") => {
+                use std::io::Read as _;
+                // 专用退出码也能识别测试过滤器拼错、子进程未执行夹具的情况。
+                if matches!(io::stdin().read(&mut [0]), Ok(0)) {
+                    std::process::exit(17);
+                }
+                std::process::exit(24);
+            }
             Ok("success") => {}
             Ok("failure") => std::process::exit(23),
             Err(std::env::VarError::NotPresent) => {}
@@ -243,6 +252,24 @@ mod tests {
             .env("YUKI_PROCESS_FIXTURE", mode)
             .stdout(Stdio::null());
         Ok(command)
+    }
+
+    #[cfg(not(miri))]
+    #[test]
+    fn progress_runner_disconnects_configured_stdin() -> io::Result<()> {
+        let mut command = fixture("stdin")?;
+        // 使用有内容的文件，避免 CI 自身的空输入掩盖错误。
+        let input = std::fs::File::open(concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml"))?;
+        assert!(input.metadata()?.len() > 0);
+        command.stdin(input);
+        let status = run_with_progress(
+            &mut command,
+            Duration::from_secs(5),
+            Duration::from_secs(30),
+            |_, _| {},
+        )?;
+        assert_eq!(status.code(), Some(17));
+        Ok(())
     }
 
     #[cfg(not(miri))]
@@ -275,14 +302,18 @@ mod tests {
         cleanup?;
         // Unix 上未回收的僵尸进程仍有 PID，必须在下一次 try_wait 之前验证。
         #[cfg(unix)]
-        {
-            let status = Command::new("/bin/kill")
-                .args(["-0", &child.id().to_string()])
-                .stderr(Stdio::null())
-                .status()?;
-            assert!(!status.success());
-        }
+        assert_reaped(child.id())?;
         check_after_failed_kill(&mut child, io::ErrorKind::NotFound.into())
+    }
+
+    #[cfg(all(unix, not(miri)))]
+    fn assert_reaped(pid: u32) -> io::Result<()> {
+        let status = Command::new("/bin/kill")
+            .args(["-0", &pid.to_string()])
+            .stderr(Stdio::null())
+            .status()?;
+        assert!(!status.success(), "子进程 {pid} 仍存在");
+        Ok(())
     }
 
     #[cfg(not(miri))]
@@ -302,6 +333,7 @@ mod tests {
     fn progress_reports_one_child_and_respects_the_deadline() -> io::Result<()> {
         let interval = Duration::from_millis(10);
         let mut updates = Vec::new();
+        let started = Instant::now();
         let result = run_with_progress(
             &mut fixture("sleep")?,
             Duration::from_millis(250),
@@ -312,8 +344,12 @@ mod tests {
             result.err().map(|error| error.kind()),
             Some(io::ErrorKind::TimedOut)
         );
+        // 超时应在夹具自然退出前返回，不能只检查错误类型。
+        assert!(started.elapsed() < Duration::from_secs(10));
         assert!(updates.len() >= 2);
         assert!(updates[0].0 > 0 && updates[0].1 >= interval);
+        #[cfg(unix)]
+        assert_reaped(updates[0].0)?;
         assert!(
             updates
                 .windows(2)
