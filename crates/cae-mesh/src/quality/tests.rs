@@ -168,3 +168,31 @@ fn thin_tet_has_representable_normals() -> Result<(), MeshError> {
     assert!(sample.radius_ratio > 1e169 && sample.radius_ratio < 1e170);
     Ok(())
 }
+
+#[test]
+fn report_percentiles_use_floor_ranks_with_ties() -> Result<(), MeshError> {
+    let mut points = regular_points().to_vec();
+    let mut cells = Vec::new();
+    let mut sorted = Vec::new();
+    for index in 0..24 {
+        let mut apex = regular_points()[3];
+        apex[2] *= f64::from(1 + index * 17 % 13);
+        points.push(apex);
+        let cell = [0, 1, 2, index + 4];
+        cells.push(cell);
+        let sample = metrics(cell.map(|n| points[n as usize]))?;
+        sorted.push(sample.radius_ratio);
+        sorted.sort_unstable_by(f64::total_cmp);
+        let last = sorted.len() - 1;
+        let report = tet_quality(&points, &cells)?.radius_ratio;
+        assert_eq!(
+            [report.p05, report.p50, report.p95],
+            [
+                sorted[last * 5 / 100],
+                sorted[last / 2],
+                sorted[last * 95 / 100]
+            ]
+        );
+    }
+    Ok(())
+}

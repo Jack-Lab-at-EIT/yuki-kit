@@ -1,10 +1,10 @@
 # Panta 接入与版本策略
 
-Panta 在根清单的 `workspace.dependencies` 中通过 HTTPS Git 地址和完整 `rev` 引用 [yuki-platform](yuki-platform.md) 与 [yuki-xtask](yuki-xtask.md)。成员使用 `workspace = true` 并选择所需 feature。两个库锁定到同一已验证提交。常规构建无需相邻的 kit 工作树。
+Panta 在根清单的 `workspace.dependencies` 中通过 HTTPS Git 地址和完整 `rev` 引用 [cae-mesh](cae-mesh.md)、[yuki-platform](yuki-platform.md) 与 [yuki-xtask](yuki-xtask.md)。成员使用 `workspace = true` 并选择所需 feature。三个库锁定到同一已验证提交。常规构建无需相邻的 kit 工作树。
 
-## 待接入的能力
+## 消费端验证范围
 
-以下六项能力已在 kit 实现，Panta 尚未切换。路径相对 Panta 的 `crates/`。
+以下能力的通用算法与回归测试归 kit，Panta 验证产品适配。路径相对 Panta 的 `crates/`。
 
 | kit 接口 | Panta 调用点或现有实现 | 接入时由 Panta 保留或验证 |
 | --- | --- | --- |

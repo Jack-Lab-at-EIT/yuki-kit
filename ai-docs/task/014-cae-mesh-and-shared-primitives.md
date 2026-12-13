@@ -6,7 +6,7 @@
 
 ## 目标与范围
 
-实现[六项共享能力](../architecture/consumer-integration.md#待接入的能力)。新增无依赖的 `cae-mesh`，隔离 CAE 算法，不依赖产品和工具。用统一单位的三维 f64 点和零基 u32 四面体索引切片表达输入。实现质量、外边界、截面。通用配额、超时进度放在 yuki-platform，文件集替换放在 yuki-xtask。仅修改 kit，保留 Panta 的工程数据、策略与调用。
+实现[六项共享能力](../architecture/consumer-integration.md#消费端验证范围)。新增无依赖的 `cae-mesh`，隔离 CAE 算法，不依赖产品和工具。用统一单位的三维 f64 点和零基 u32 四面体索引切片表达输入。实现质量、外边界、截面。通用配额、超时进度放在 yuki-platform，文件集替换放在 yuki-xtask。仅修改 kit，保留 Panta 的工程数据、策略与调用。
 
 ## 实施与验收
 

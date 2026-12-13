@@ -17,11 +17,30 @@ fn replaces_the_complete_file_set() -> Result<(), Box<dyn Error>> {
     let target = fixture.path().join("output");
     fs::create_dir(&target)?;
     fs::write(target.join("stale.txt"), b"old")?;
+    let files = BTreeMap::from([
+        ("fresh.txt".to_owned(), b"new".to_vec()),
+        ("second.txt".to_owned(), b"also new".to_vec()),
+    ]);
 
-    replace_directory_with_files(&target, &files("fresh.txt", b"new"))?;
+    replace_directory_with_files(&target, &files)?;
 
     assert!(!target.join("stale.txt").exists());
     assert_eq!(fs::read(target.join("fresh.txt"))?, b"new");
+    assert_eq!(fs::read(target.join("second.txt"))?, b"also new");
+    Ok(())
+}
+
+#[test]
+fn rejects_invalid_file_names_without_touching_the_previous_directory() -> Result<(), Box<dyn Error>>
+{
+    let fixture = Staging::create(&std::env::temp_dir(), "yuki-directory-invalid-name-test")?;
+    let target = fixture.path().join("output");
+    fs::create_dir(&target)?;
+    fs::write(target.join("existing.txt"), b"previous")?;
+
+    assert!(replace_directory_with_files(&target, &files("../outside.txt", b"invalid")).is_err());
+    assert_eq!(fs::read(target.join("existing.txt"))?, b"previous");
+    assert!(!fixture.path().join("outside.txt").exists());
     Ok(())
 }
 

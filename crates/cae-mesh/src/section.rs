@@ -45,7 +45,7 @@ struct PolygonPoint {
 /// `fraction` 为 `0` 或 `1` 时平面经过投影极值。仅由点或边触及的单元不会产生
 /// 面片；与整个四面体公共面重合时，同一个三角形只归属于遍历中先遇到的单元。
 /// 法向会被单位化，输出三角形统一朝向单位化后的请求法向。取消检查在计算开始、
-/// 每 256 个单元以及正常返回前调用。
+/// 节点投影每 4096 点、单元遍历每 256 个单元以及正常返回前调用。
 ///
 /// 以全部节点确定截面位置。节点的共面容差为相邻单元中最小投影跨度的
 /// 16 倍机器精度，从而避免远处节点放大局部吸附范围。
@@ -88,9 +88,9 @@ pub fn section_tet_mesh_by<T>(
         return Err(MeshError::Cancelled);
     }
 
-    let mut distances = plane_distances(points, normal, fraction)?;
-    // 共用节点必须采用同一容差，否则两个相邻单元可能一个取节点、另一个在边上插值。
-    let mut tolerance = vec![f64::INFINITY; points.len()];
+    let mut distances = plane_distances(points, normal, fraction, &cancelled)?;
+    // 节点只在所有邻接单元的容差内才共面。任一单元超限即置位，无需保存最小容差。
+    let mut outside = vec![0u64; points.len().div_ceil(64)];
     for (index, item) in cells.iter().enumerate() {
         if index.is_multiple_of(256) && cancelled() {
             return Err(MeshError::Cancelled);
@@ -103,14 +103,21 @@ pub fn section_tet_mesh_by<T>(
         if !span.is_finite() || (span == 0. && d[0] == 0.) {
             return Err(MeshError::NumericRange);
         }
-        for node in cell {
-            let t = &mut tolerance[node as usize];
-            *t = t.min(span * (16. * f64::EPSILON));
+        let threshold = span * (16. * f64::EPSILON);
+        for (node, offset) in cell.into_iter().zip(d) {
+            let n = node as usize;
+            if offset.abs() > threshold {
+                outside[n / 64] |= 1u64 << (n % 64);
+            }
         }
     }
-    for (distance, threshold) in distances.iter_mut().zip(tolerance) {
-        if distance.abs() <= threshold {
-            *distance = 0.;
+    for (chunk, mask) in distances.chunks_mut(64).zip(outside) {
+        if mask != u64::MAX {
+            for (i, d) in chunk.iter_mut().enumerate() {
+                if mask & (1u64 << i) == 0 {
+                    *d = 0.;
+                }
+            }
         }
     }
     let mut section = TetSection {
@@ -198,11 +205,19 @@ fn normalize(normal: Point) -> Result<Point, MeshError> {
     Ok(scaled.map(|value| value / length))
 }
 
-fn plane_distances(points: &[Point], normal: Point, fraction: f64) -> Result<Vec<f64>, MeshError> {
+fn plane_distances(
+    points: &[Point],
+    normal: Point,
+    fraction: f64,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<Vec<f64>, MeshError> {
     // 以离截面较近的极值点作为投影原点，避免大跨度减法抹掉端点附近的小单元。
     let mut low = points[0];
     let mut high = points[0];
     for (node, &point) in points.iter().enumerate() {
+        if node.is_multiple_of(4096) && cancelled() {
+            return Err(MeshError::Cancelled);
+        }
         if !point.iter().all(|value| value.is_finite()) {
             return Err(MeshError::NonFinitePoint { node });
         }
@@ -228,7 +243,10 @@ fn plane_distances(points: &[Point], normal: Point, fraction: f64) -> Result<Vec
         (high, -extent * (1. - fraction))
     };
     let mut distances = Vec::with_capacity(points.len());
-    for &point in points {
+    for (node, &point) in points.iter().enumerate() {
+        if node.is_multiple_of(4096) && cancelled() {
+            return Err(MeshError::Cancelled);
+        }
         let distance = dot(sub(point, reference), normal) - plane;
         if !distance.is_finite() {
             return Err(MeshError::NumericRange);
