@@ -22,3 +22,8 @@ yuki-xtask = { path = "../yuki-xtask" }
 
 [lints]
 workspace = true
+
+# CLI 夹具以自身模拟 Cargo，直接接收各子命令的参数。
+[[test]]
+name = "cli"
+harness = false

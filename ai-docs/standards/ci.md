@@ -1,8 +1,17 @@
 # CI 与质量入口
 
-- [CI](../../.github/workflows/ci.yml) 在 PR 和 `main` 推送时只使用 Ubuntu 24.04。仅修改 Markdown 或根目录 LICENSE 时跳过。格式、分层、Clippy、hooks 编译、依赖审计和 Miri 保留全局检查范围。
-- PR 以合并提交的基线为准，运行 `cargo ci-test --base <sha>` 测试受影响包和消费者。公共输入、未知路径和空计划回退全量。基线解析失败会使检查失败。`main` 运行 `cargo ci-test` 全量测试。
-- [每周诊断](../../.github/workflows/weekly.yml) 计划每周一 UTC 02:33（北京时间 10:33）运行。定时和默认手动运行复用 CI，覆盖 Ubuntu 24.04、Windows 2025 和 macOS 26 的 `cargo quality`，另在 Linux 上执行 Miri 和依赖审计。手动选择 `native-assets` 时仅验证 LLVM 和 Qt 制品。
-- Cargo 下载、第三方编译产物和 cargo-deny 分开缓存。只有 `main` 成功作业可写入，精确命中时跳过对应缓存的准备和上传。
-- 日常先用 `cargo test-plan` 看影响范围，再用 `cargo verify-changed` 用全 feature 检查受影响包。根清单、锁文件及无法分类的路径按工具的保守策略扩大范围。完整验证运行 `cargo quality`，依赖审计运行 `cargo dependency-audit`。
-- 平台能力以目标系统实际运行结果为准。跨编译记录为编译证据。Miri 记录解释执行覆盖的用例和隔离设置。
+[CI](../../.github/workflows/ci.yml) 在 PR 和 main 推送时使用 Ubuntu 24.04，纯 Markdown 或根目录 LICENSE 变更跳过。PR 的 scope 在合并提交上运行 `cargo test-plan --ci --base <base-sha>`，基线无效时失败。main 和[每周诊断](../../.github/workflows/weekly.yml) 使用 `--ci --force-full`。
+
+- check 执行格式、分层、hooks 和 Linux 依赖审计。Clippy 对计划并集逐包运行。测试先并行验证 L1，再并行验证 L2。同层失败不取消兄弟作业。仅当 L1 成功或确实为空时才运行非空 L2。全量或存在受影响包时执行 Linux Miri。
+- 每周一 UTC 02:33（北京时间 10:33）和默认手动运行时，三平台分别执行上述格式、分层、hooks 和全量包矩阵，覆盖 Ubuntu 24.04、Windows 2025 和 macOS 26。手动选择 `native-assets` 时仅验证 LLVM 和 Qt 制品。
+- 本地先运行 `cargo test-plan` 与 `cargo verify-changed`。完整验证运行 `cargo quality`、`cargo ub-check` 和 `cargo dependency-audit`。交叉编译只作为编译证据。
+
+## 跨仓复用
+
+消费者先检出自己的工作区，用 `Jack-Lab-at-EIT/yuki-kit/.github/actions/<name>@<完整提交 SHA>` 固定版本。缓存属于调用仓库。只允许 main 的 push、schedule、workflow_dispatch 成功作业保存，精确命中时跳过上传。
+
+| Action | 契约 |
+| --- | --- |
+| [project-toolchain](../../.github/actions/project-toolchain/action.yml) | 恢复 Cargo 下载并安装调用仓锁定的最小工具链。components 可传逗号列表或 all。compiler-cache 默认关闭。独立管理下载时传 restore-downloads=false。 |
+| [rust-deps-cache](../../.github/actions/rust-deps-cache/action.yml) | 按 profile 恢复第三方编译结果。保存用 mode=save 并回传 cache-hit，先清理工作区包。每个宿主只由 check 保存下载，传 save-downloads=true 和工具链步骤的 download-cache-hit 作为 downloads-hit。ci-lint 和 ci-test 仅由全量矩阵的 yuki-xtask 实例保存。 |
+| [cargo-tool-cache](../../.github/actions/cargo-tool-cache/action.yml) | 按 tool 独立缓存安装成品。使用 kit 托管版本，或由消费者同时指定 lock-file 和 version-constant。保存时传 mode=save 和恢复步骤的 cache-hit。 |

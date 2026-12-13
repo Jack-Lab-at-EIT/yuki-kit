@@ -25,7 +25,7 @@ pub mod test_scope;
 pub mod tools;
 
 use std::error::Error;
-use std::process::ExitCode;
+use std::process::{Command, ExitCode};
 
 use crate::paths::Project;
 use yuki_platform::process::forwarded_exit_code;
@@ -53,6 +53,62 @@ pub fn run_format(project: &Project, check: bool) -> Result {
 pub fn run_clippy(project: &Project, packages: &[String], all_features: bool) -> Result {
     let mut cmd = project.cargo();
     cmd.args(["clippy", "--locked"]);
+    select_packages(&mut cmd, packages);
+    if all_features {
+        cmd.arg("--all-features");
+    }
+    cmd.args(["--all-targets", "--", "-D", "warnings"]);
+    command::run(&mut cmd)
+}
+
+/// 在锁定依赖下对工作区（空列表）或指定包执行默认 feature Clippy。
+/// 对选中的 `all_features_packages` 成员逐包追加全 feature 检查。
+///
+/// # Errors
+/// 包名非法、无法启动 Cargo 或任一检查失败时返回错误。
+pub fn run_clippy_locked(
+    project: &Project,
+    packages: &[String],
+    all_features_packages: &[&str],
+) -> Result {
+    let features = feature_checks(packages, all_features_packages)?;
+    run_clippy(project, packages, false)?;
+    for package in features {
+        run_clippy(project, &[package.to_owned()], true)?;
+    }
+    Ok(())
+}
+
+/// 在锁定依赖下先检查基准目标，再执行默认 feature 测试。空列表表示整个工作区。
+/// 对选中的 `all_features_packages` 成员逐包追加全 feature 测试，避免包间 feature 统一。
+///
+/// # Errors
+/// 包名非法、无法启动 Cargo 或任一检查和测试失败时返回错误，后续步骤不再执行。
+pub fn run_rust_tests_locked(
+    project: &Project,
+    packages: &[String],
+    all_features_packages: &[&str],
+) -> Result {
+    let features = feature_checks(packages, all_features_packages)?;
+    for args in [
+        &["check", "--locked", "--benches"][..],
+        &["test", "--locked"],
+    ] {
+        let mut cmd = project.cargo();
+        select_packages(cmd.args(args), packages);
+        command::run(&mut cmd)?;
+    }
+    for package in features {
+        command::run(
+            project
+                .cargo()
+                .args(["test", "--locked", "-p", package, "--all-features"]),
+        )?;
+    }
+    Ok(())
+}
+
+fn select_packages(cmd: &mut Command, packages: &[String]) {
     if packages.is_empty() {
         cmd.arg("--workspace");
     } else {
@@ -60,11 +116,35 @@ pub fn run_clippy(project: &Project, packages: &[String], all_features: bool) ->
             cmd.args(["-p", pkg]);
         }
     }
-    if all_features {
-        cmd.arg("--all-features");
+}
+
+fn feature_checks<'a>(
+    packages: &[String],
+    all_features_packages: &[&'a str],
+) -> Result<Vec<&'a str>> {
+    for name in packages
+        .iter()
+        .map(String::as_str)
+        .chain(all_features_packages.iter().copied())
+    {
+        if name.is_empty()
+            || name.starts_with('-')
+            || !name
+                .chars()
+                .all(|c| c.is_alphanumeric() || c == '_' || c == '-')
+        {
+            return Err(format!("无效的 Cargo 包名：{name:?}").into());
+        }
     }
-    cmd.args(["--all-targets", "--", "-D", "warnings"]);
-    command::run(&mut cmd)
+    let mut features = Vec::new();
+    for &name in all_features_packages {
+        if (packages.is_empty() || packages.iter().any(|pkg| pkg == name))
+            && !features.contains(&name)
+        {
+            features.push(name);
+        }
+    }
+    Ok(features)
 }
 
 /// 将 `xtask` 顶层错误输出至 stderr 并返回对应的进程退出码。
@@ -78,5 +158,22 @@ pub fn report_exit(result: Result) -> ExitCode {
             }
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::feature_checks;
+
+    #[test]
+    fn feature_checks_follow_selection_and_reject_package_patterns() -> crate::Result {
+        let all = ["a", "b", "a"];
+        assert_eq!(feature_checks(&[], &all)?, ["a", "b"]);
+        assert_eq!(feature_checks(&["b".into(), "c".into()], &all)?, ["b"]);
+        for value in ["", "*", "--workspace", "a b"] {
+            assert!(feature_checks(&[value.into()], &all).is_err());
+            assert!(feature_checks(&[], &[value]).is_err());
+        }
+        Ok(())
     }
 }

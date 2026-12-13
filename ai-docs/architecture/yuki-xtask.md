@@ -10,6 +10,8 @@
 | Rust 分层 | 应用调用方传入的成员、允许边和外部依赖规则。按真实包名检查普通、构建、开发、可选和目标特定依赖，外部禁止规则覆盖未登记的依赖 | `crates/panta-xtask/src/layering.rs` 维护包名、允许边、`yuki-*` → `panta-*` 禁止规则、领域 crate 的 CXX 约束及 native 分层检查。kit 在自身工作区检查 `yuki-*` 和 `cae-*` 的依赖方向 |
 | 反向依赖闭包 | 从工作区成员及其声明依赖计算传递消费者，包含起始包，结果顺序稳定 | `crates/panta-xtask/src/test_scope.rs` 拥有变更路径归属、L1/L2 选择、CTest labels、QML/native 影响和 CI 输出 |
 
+`test_scope::split_l1_l2` 根据反向依赖图拆出直接包与其余传递消费者。两者互斥，`ChangePlan::packages` 保留并集。CI 的空输入、强制全量和无法分类路径使 L1 为空，L2 包含所有成员。`write_ci_plan` 使用锁定图，`write_github_outputs` 和 `to_json` 可输出计划。按包执行用 `run_clippy_locked`、`run_rust_tests_locked`，由调用方指定需要追加全 feature 验证的包。
+
 Git 变更路径用 `test_scope::parse_git_paths` 分隔 NUL 字节。非 UTF-8 条目映射为 `NON_UTF8_PATH`，保留其他路径并触发全量选测。Git 命令失败仍返回错误。
 
 成员资格使用 Cargo 包 ID。本地声明依赖通过真实包名和路径匹配工作区成员。增量选测合并完整的锁定解析图，以包 ID 识别经 Cargo patch 解析成本地成员的依赖，保守覆盖 target、build、dev 与可选依赖。无法可靠解析元数据时返回带上下文的错误，由调用者决定中止或扩大范围，防止生成看似成功的空计划。
