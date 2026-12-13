@@ -13,7 +13,7 @@
 ## 来源、许可证与安全检查
 
 - 根 `LICENSE` 规定本仓库代码采用 Apache-2.0；该许可不自动覆盖第三方依赖。`deny.toml` 是依赖许可白名单的权威配置，新增许可证前核实对应 crate 的实际许可和兼容条件。
-- `cargo dependency-audit` 使用锁定的 cargo-deny 对全部 feature 检查 RustSec 公告、依赖策略、许可证和来源。PR/main CI 执行审计；nightly 也会执行。发现公告时评估可用修复、受影响 feature 与目标，并记录无法立即升级的原因及重评条件。
+- `cargo dependency-audit` 使用锁定的 cargo-deny 对全部 feature 检查 RustSec 公告、依赖策略、许可证和来源。PR、main CI 和每周诊断都执行审计。发现公告时评估可用修复、受影响 feature 与目标，并记录无法立即升级的原因及重评条件。
 - 每周 Dependabot 检查 Cargo 依赖与 GitHub Actions。更新 PR 仍需按锁文件、feature 图、目标平台测试和审计结果评估。
 - 依赖和工具缓存只用于加速，不是来源证明。缓存命中也必须服从 Cargo 锁文件及审计策略；清理 `target/` 或工具缓存不得改变依赖解析结果。
 
