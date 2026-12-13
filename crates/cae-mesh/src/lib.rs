@@ -141,6 +141,76 @@ fn positive_edges([o, a, b, c]: [Point; 4], cell: usize) -> Result<[Point; 3], M
 }
 
 fn validate_cell(points: &[Point], cell: Tet, index: usize) -> Result<(), MeshError> {
-    positive_edges(vertices(points, cell, index)?, index)?;
+    let [origin, a, b, c] = vertices(points, cell, index)?;
+    let edges = [sub(a, origin), sub(b, origin), sub(c, origin)];
+    // 重复顶点的行列式在浮点消去后可能残留微小正值。
+    if a == b || a == c || b == c || scaled_orientation(edges)? <= 0.0 {
+        return Err(MeshError::InvalidTet { cell: index });
+    }
     Ok(())
+}
+
+fn scaled_orientation(mut edges: [Point; 3]) -> Result<f64, MeshError> {
+    // 这里只判断行列式符号。各坐标轴独立按二的幂缩放，避免长轴压低短轴乘积。
+    for axis in 0..3 {
+        let largest = edges
+            .iter()
+            .map(|edge| edge[axis].abs())
+            .fold(0.0, f64::max);
+        if !largest.is_finite() {
+            return Err(MeshError::NumericRange);
+        }
+        let scale =
+            f64::from_bits(largest.max(f64::MIN_POSITIVE).to_bits() & f64::INFINITY.to_bits());
+        for edge in &mut edges {
+            edge[axis] /= scale;
+        }
+    }
+    let [a, b, c] = edges;
+    let det = dot(a, cross(b, c));
+    // 缩放后各分量绝对值小于 2，六项绝对值之和小于 48。
+    // 乘法和加减最多五次舍入，接近消去区间时保留各项的舍入余量。
+    if det.abs() > 256. * f64::EPSILON {
+        return Ok(det);
+    }
+    Ok(orientation_residual(a, b, c))
+}
+
+// 对缩放后的三条边做浮点展开。这里只取最高非零项的符号，不把它当作体积。
+fn orientation_residual(a: Point, b: Point, c: Point) -> f64 {
+    // 六个三因子乘积，以融合乘加拆出每次乘法的余项，每个乘积至多四项。
+    let mut parts = [0.; 24];
+    let mut len = 0;
+    for [i, j, k] in [[0, 1, 2], [1, 2, 0], [2, 0, 1]] {
+        for (x, y) in [(b[j], c[k]), (-b[k], c[j])] {
+            let product = x * y;
+            for factor in [x.mul_add(y, -product), product] {
+                let term = factor * a[i];
+                len = add_component(&mut parts, len, factor.mul_add(a[i], -term));
+                len = add_component(&mut parts, len, term);
+            }
+        }
+    }
+    parts[len - 1]
+}
+
+// TwoSum 将本次求和的低位留在原位，高位继续与下一项相加。
+fn add_component(parts: &mut [f64; 24], len: usize, mut sum: f64) -> usize {
+    let mut write = 0;
+    for read in 0..len {
+        let value = parts[read];
+        let next = sum + value;
+        let rounded = next - sum;
+        let low = (sum - (next - rounded)) + (value - rounded);
+        if low != 0. {
+            parts[write] = low;
+            write += 1;
+        }
+        sum = next;
+    }
+    if sum != 0. || write == 0 {
+        parts[write] = sum;
+        write += 1;
+    }
+    write
 }

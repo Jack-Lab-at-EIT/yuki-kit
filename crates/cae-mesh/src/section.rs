@@ -62,6 +62,21 @@ pub fn section_tet_mesh(
     fraction: f64,
     cancelled: impl Fn() -> bool,
 ) -> Result<TetSection, MeshError> {
+    section_tet_mesh_by(points, cells, normal, fraction, cancelled, |cell| *cell)
+}
+
+/// 借用带标签的单元切片计算截面。两次遍历中 `nodes` 须为同一单元返回相同索引。
+///
+/// # Errors
+/// 输入、数值与取消错误同 [section_tet_mesh]。
+pub fn section_tet_mesh_by<T>(
+    points: &[Point],
+    cells: &[T],
+    normal: Point,
+    fraction: f64,
+    cancelled: impl Fn() -> bool,
+    nodes: impl Fn(&T) -> Tet,
+) -> Result<TetSection, MeshError> {
     let normal = normalize(normal)?;
     if !fraction.is_finite() || !(0.0..=1.0).contains(&fraction) {
         return Err(MeshError::InvalidFraction);
@@ -76,10 +91,11 @@ pub fn section_tet_mesh(
     let mut distances = plane_distances(points, normal, fraction)?;
     // 共用节点必须采用同一容差，否则两个相邻单元可能一个取节点、另一个在边上插值。
     let mut tolerance = vec![f64::INFINITY; points.len()];
-    for (index, &cell) in cells.iter().enumerate() {
+    for (index, item) in cells.iter().enumerate() {
         if index.is_multiple_of(256) && cancelled() {
             return Err(MeshError::Cancelled);
         }
+        let cell = nodes(item);
         validate_cell(points, cell, index)?;
         let d = cell.map(|i| distances[i as usize]);
         let span = d.into_iter().fold(f64::NEG_INFINITY, f64::max)
@@ -108,11 +124,18 @@ pub fn section_tet_mesh(
 
     // 平面与单元至多交于四点，所有候选单元复用同一缓冲区。
     let mut polygon = Vec::with_capacity(4);
-    for (source_tetrahedron, &cell) in cells.iter().enumerate() {
+    for (source_tetrahedron, item) in cells.iter().enumerate() {
         if source_tetrahedron.is_multiple_of(256) && cancelled() {
             return Err(MeshError::Cancelled);
         }
-        // 共面容差计算已验证所有节点索引。
+        // 外部访问器可能具有内部状态，第二次读取仍需防止越界。
+        let cell = nodes(item);
+        if let Some(node) = cell.into_iter().find(|&node| node as usize >= points.len()) {
+            return Err(MeshError::MissingNode {
+                cell: source_tetrahedron,
+                node,
+            });
+        }
         let offsets = cell.map(|node| distances[node as usize]);
         if offsets.iter().all(|&d| d > 0.0) || offsets.iter().all(|&d| d < 0.0) {
             continue;
@@ -287,10 +310,13 @@ fn triangle_orientation(a: Point, b: Point, c: Point, normal: Point) -> Result<f
     if first_scale == 0.0 || second_scale == 0.0 {
         return Ok(0.0);
     }
-    let first = first.map(|value| value / first_scale);
-    let second = second.map(|value| value / second_scale);
-    let orientation = dot(cross(first, second), normal);
-    if orientation.is_finite() {
+    let u = first.map(|value| value / first_scale);
+    let v = second.map(|value| value / second_scale);
+    let orientation = dot(cross(u, v), normal);
+    if orientation == 0.0 {
+        // 两条长边几乎平行时，按边缩放可能抹掉短轴分量。
+        crate::scaled_orientation([first, second, normal])
+    } else if orientation.is_finite() {
         Ok(orientation)
     } else {
         Err(MeshError::NumericRange)

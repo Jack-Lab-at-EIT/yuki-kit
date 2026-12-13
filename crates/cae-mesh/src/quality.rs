@@ -51,6 +51,23 @@ pub fn tet_quality_with_threads(
     cells: &[Tet],
     threads: NonZeroUsize,
 ) -> Result<TetQuality, MeshError> {
+    tet_quality_by(points, cells, threads, |cell| *cell)
+}
+
+/// 通过调用方提供的单元节点索引计算质量分布，不复制单元数组。
+///
+/// 单元可携带标签或其他元数据；`nodes` 只需从单元中返回四个节点的零基索引。
+/// 分位数取排序后 `floor((N - 1) × p)` 的值，最差值并列时保留首个单元编号。
+/// 调用方须为所有参与计算的线程预留额度，其中包含调用线程。
+///
+/// # Errors
+/// 空单元列表、无效节点索引、非有限坐标、反向或退化四面体，以及不可表示的结果均返回诊断。
+pub fn tet_quality_by<T: Sync>(
+    points: &[Point],
+    cells: &[T],
+    threads: NonZeroUsize,
+    nodes: impl Fn(&T) -> Tet + Sync,
+) -> Result<TetQuality, MeshError> {
     let len = cells.len();
     if len == 0 {
         return Err(MeshError::EmptyMesh);
@@ -58,9 +75,16 @@ pub fn tet_quality_with_threads(
     let mut dihedrals = vec![0.0; len];
     let mut ratios = vec![0.0; len];
     if threads.get() == 1 || len == 1 {
-        fill_samples(points, cells, 0, &mut dihedrals, &mut ratios)?;
+        fill_samples_by(points, cells, 0, &mut dihedrals, &mut ratios, &nodes)?;
     } else {
-        fill_samples_in_parallel(points, cells, threads.get(), &mut dihedrals, &mut ratios)?;
+        fill_samples_in_parallel_by(
+            points,
+            cells,
+            threads.get(),
+            &mut dihedrals,
+            &mut ratios,
+            &nodes,
+        )?;
     }
     Ok(summarize(&mut dihedrals, &mut ratios))
 }
@@ -85,12 +109,13 @@ fn summarize(dihedrals: &mut [f64], ratios: &mut [f64]) -> TetQuality {
     }
 }
 
-fn fill_samples_in_parallel(
+fn fill_samples_in_parallel_by<T: Sync, F: Fn(&T) -> Tet + Sync>(
     points: &[Point],
-    cells: &[Tet],
+    cells: &[T],
     threads: usize,
     dihedrals: &mut [f64],
     ratios: &mut [f64],
+    nodes: &F,
 ) -> Result<(), MeshError> {
     let block_len = cells.len().div_ceil(threads);
     let mut blocks = cells
@@ -104,7 +129,7 @@ fn fill_samples_in_parallel(
         let mut pending = Ok(());
         for (block, ((cells, angles), ratios)) in blocks {
             match std::thread::Builder::new().spawn_scoped(scope, move || {
-                fill_samples(points, cells, block * block_len, angles, ratios)
+                fill_samples_by(points, cells, block * block_len, angles, ratios, nodes)
             }) {
                 Ok(worker) => workers.push(worker),
                 Err(_) => {
@@ -115,7 +140,7 @@ fn fill_samples_in_parallel(
         }
         let caller_result = pending.and_then(|()| {
             caller.map_or(Ok(()), |(block, ((cells, angles), ratios))| {
-                fill_samples(points, cells, block * block_len, angles, ratios)
+                fill_samples_by(points, cells, block * block_len, angles, ratios, nodes)
             })
         });
         // 按输入次序保留首个错误，并在返回前回收全部已启动的工作线程。
@@ -131,16 +156,17 @@ fn fill_samples_in_parallel(
     })
 }
 
-fn fill_samples(
+fn fill_samples_by<T, F: Fn(&T) -> Tet>(
     nodes: &[[f64; 3]],
-    cells: &[Tet],
+    cells: &[T],
     first: usize,
     dihedrals: &mut [f64],
     ratios: &mut [f64],
+    node_indices: &F,
 ) -> Result<(), MeshError> {
-    for (offset, ((tet, angle), ratio)) in cells.iter().zip(dihedrals).zip(ratios).enumerate() {
+    for (offset, ((cell, angle), ratio)) in cells.iter().zip(dihedrals).zip(ratios).enumerate() {
         let index = first + offset;
-        let sample = measure(vertices(nodes, *tet, index)?, index)?;
+        let sample = measure(vertices(nodes, node_indices(cell), index)?, index)?;
         *angle = sample.min_dihedral_degrees;
         *ratio = sample.radius_ratio;
     }

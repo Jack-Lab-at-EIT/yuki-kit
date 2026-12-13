@@ -8,6 +8,9 @@ use crate::metadata::{self, WorkspaceMetadata};
 use crate::paths::{self, Project};
 use crate::{Result, command, hooks, layering, run_clippy, run_format};
 
+/// 占位路径：Git 路径不是有效 UTF-8 时，增量选择器必须回退全范围。
+pub const NON_UTF8_PATH: &str = "<non-utf8-git-path>";
+
 /// 根据变更路径集合计算出的增量验证计划。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChangePlan {
@@ -24,7 +27,8 @@ pub struct ChangePlan {
 /// 打印当前工作树（或相对 `base`）的增量验证计划。
 ///
 /// # Errors
-/// Git 路径收集或 `cargo metadata` 加载失败时返回错误。
+/// Git 命令失败或 `cargo metadata` 加载失败时返回错误。非 UTF-8 Git 路径会以
+/// [`NON_UTF8_PATH`] 表示，并使计划回退到全范围。
 pub fn print_plan(project: &Project, base: Option<&str>) -> Result {
     let changed = collect_changed_paths(project, base)?;
     let resolved = metadata::load_resolved_locked(project)?;
@@ -97,7 +101,8 @@ pub fn verify_changed(
 /// 收集相对基线的工作树、暂存区和未跟踪路径。
 ///
 /// # Errors
-/// 基线无效、Git 命令失败或路径无法解码时返回错误。
+/// 基线无效或 Git 命令失败时返回错误。非 UTF-8 路径会以 [`NON_UTF8_PATH`]
+/// 表示，供调用方保守选择全范围。
 pub fn collect_changed_paths(project: &Project, base: Option<&str>) -> Result<Vec<String>> {
     let reference = format!("{}^{{tree}}", base.unwrap_or("HEAD"));
     let output = command::output(project.command("git").args([
@@ -122,13 +127,20 @@ pub fn collect_changed_paths(project: &Project, base: Option<&str>) -> Result<Ve
         &["ls-files", "--others", "--exclude-standard", "-z"][..],
     ] {
         let output = command::output(project.command("git").args(arguments))?;
-        paths.extend(
-            std::str::from_utf8(&output.stdout)?
-                .split_terminator('\0')
-                .map(str::to_owned),
-        );
+        paths.extend(parse_git_paths(&output.stdout).map(str::to_owned));
     }
     Ok(paths.into_iter().collect())
+}
+
+/// 解析 Git `-z` 输出中的 NUL 分隔路径。
+///
+/// 有效 UTF-8 路径会原样返回；无效条目返回 [`NON_UTF8_PATH`]，以便增量选择器
+/// 将无法可靠分类的变更扩大到全范围。
+pub fn parse_git_paths(output: &[u8]) -> impl Iterator<Item = &str> + '_ {
+    output
+        .split(|byte| *byte == 0)
+        .filter(|path| !path.is_empty())
+        .map(|path| std::str::from_utf8(path).unwrap_or(NON_UTF8_PATH))
 }
 
 /// 纯函数：由变更相对路径与 workspace 元数据计算反向依赖闭包。
@@ -191,6 +203,11 @@ fn plan_for_paths_inner<'a>(
     }
 
     for raw in changed_paths {
+        if raw == NON_UTF8_PATH {
+            plan.docs_only = false;
+            plan.full_scope = true;
+            continue;
+        }
         // Git 路径使用 `/`；Windows 下兼容反斜杠输入，Unix 下将反斜杠保留为文件名字符。
         let relative_path = Path::new(raw);
         let changed_path = paths::normalize_path(&root.join(relative_path));
@@ -254,7 +271,7 @@ fn plan_for_paths_inner<'a>(
 mod tests {
     use std::path::{Path, PathBuf};
 
-    use super::plan_for_paths;
+    use super::{NON_UTF8_PATH, parse_git_paths, plan_for_paths};
     use crate::metadata::{DeclaredDependency, WorkspaceMetadata, WorkspacePackage};
 
     fn sample_metadata() -> WorkspaceMetadata {
@@ -471,6 +488,27 @@ mod tests {
         );
 
         assert!(plan.full_scope);
+        assert_eq!(plan.packages.len(), 3);
+    }
+
+    #[test]
+    fn git_z_paths_preserve_utf8_and_mark_invalid_entries() {
+        let paths: Vec<_> =
+            parse_git_paths(b"crates/yuki-platform/src/lib.rs\0bad-\xff-path\0").collect();
+
+        assert_eq!(paths, ["crates/yuki-platform/src/lib.rs", NON_UTF8_PATH]);
+    }
+
+    #[test]
+    fn non_utf8_git_path_forces_full_scope() {
+        let plan = plan_for_paths(
+            &[NON_UTF8_PATH.to_owned()],
+            &sample_metadata(),
+            Path::new("/repo"),
+        );
+
+        assert!(plan.full_scope);
+        assert!(!plan.docs_only);
         assert_eq!(plan.packages.len(), 3);
     }
 

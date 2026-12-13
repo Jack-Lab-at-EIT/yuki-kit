@@ -8,12 +8,17 @@ fn key(mut face: Face) -> Face {
     face
 }
 
-fn exterior(points: &[Point], cells: &[Tet]) -> Result<HashMap<Face, Option<Face>>, MeshError> {
+fn exterior<T>(
+    points: &[Point],
+    cells: &[T],
+    nodes: impl Fn(&T) -> Tet,
+) -> Result<HashMap<Face, Option<Face>>, MeshError> {
     if cells.is_empty() {
         return Err(MeshError::EmptyMesh);
     }
     let mut faces = HashMap::new();
-    for (index, &cell) in cells.iter().enumerate() {
+    for (index, item) in cells.iter().enumerate() {
+        let cell = nodes(item);
         validate_cell(points, cell, index)?;
         let [a, b, c, d] = cell;
         for face in [[b, c, d], [a, d, c], [a, b, d], [a, c, b]] {
@@ -42,7 +47,10 @@ fn exterior(points: &[Point], cells: &[Tet]) -> Result<HashMap<Face, Option<Face
 /// # Errors
 /// 空网格、非法单元、同向共享面或超过两个单元共享面时返回错误。
 pub fn boundary_faces(points: &[Point], cells: &[Tet]) -> Result<Vec<Face>, MeshError> {
-    let mut faces: Vec<_> = exterior(points, cells)?.into_values().flatten().collect();
+    let mut faces: Vec<_> = exterior(points, cells, |cell| *cell)?
+        .into_values()
+        .flatten()
+        .collect();
     faces.sort_unstable_by_key(|face| key(*face));
     Ok(faces)
 }
@@ -56,9 +64,24 @@ pub fn orient_boundary(
     cells: &[Tet],
     boundary: &[Face],
 ) -> Result<Vec<Face>, MeshError> {
-    let mut faces = exterior(points, cells)?;
+    orient_boundary_by(points, cells, boundary, |cell| *cell, |face| *face)
+}
+
+/// 直接从带标签的单元和边界记录提取节点，按边界输入顺序返回外向面。
+///
+/// # Errors
+/// 校验与 [orient_boundary] 一致。失败时不返回部分结果。
+pub fn orient_boundary_by<T, F>(
+    points: &[Point],
+    cells: &[T],
+    boundary: &[F],
+    nodes: impl Fn(&T) -> Tet,
+    face_nodes: impl Fn(&F) -> Face,
+) -> Result<Vec<Face>, MeshError> {
+    let mut faces = exterior(points, cells, nodes)?;
     let mut oriented = Vec::with_capacity(boundary.len());
-    for (triangle, &face) in boundary.iter().enumerate() {
+    for (triangle, item) in boundary.iter().enumerate() {
+        let face = face_nodes(item);
         let outward = faces
             .remove(&key(face))
             .flatten()
@@ -134,5 +157,29 @@ mod tests {
             boundary_faces(&POINTS, &[[0, 1, 2, 6]]),
             Err(MeshError::MissingNode { cell: 0, node: 6 })
         );
+    }
+
+    #[test]
+    fn cancellation_distinguishes_coplanar_points_from_one_ulp_offsets() -> Result<(), MeshError> {
+        // 第四点恰好是第二、三点之和。沿 Z 移动一个浮点间距改变有向体积的符号。
+        let mut points = [
+            [0.; 3],
+            [885540., 404058., 794872.],
+            [933588., 441101., 42550.],
+            [1819128., 845159., 837422.],
+        ];
+        let cells = [[0, 1, 2, 3]];
+        assert_eq!(
+            boundary_faces(&points, &cells),
+            Err(MeshError::InvalidTet { cell: 0 })
+        );
+        points[3][2] = 837422_f64.next_up();
+        assert_eq!(boundary_faces(&points, &cells)?.len(), 4);
+        points[3][2] = 837422_f64.next_down();
+        assert_eq!(
+            boundary_faces(&points, &cells),
+            Err(MeshError::InvalidTet { cell: 0 })
+        );
+        Ok(())
     }
 }
