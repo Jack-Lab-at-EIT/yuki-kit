@@ -681,6 +681,30 @@ mod tests {
     }
 
     #[test]
+    #[cfg(not(miri))]
+    fn file_digest_handles_known_input_multiple_reads_and_missing_files() -> crate::Result {
+        use super::{Staging, sha256_file};
+
+        let fixture = Staging::create(&std::env::temp_dir(), "file-digest")?;
+        let file = fixture.path().join("sample.bin");
+        assert_eq!(
+            sha256_file(&file).err().map(|error| error.kind()),
+            Some(std::io::ErrorKind::NotFound)
+        );
+        std::fs::write(&file, b"panta")?;
+        assert_eq!(
+            sha256_file(&file)?,
+            "40fb6f5cbab6a2ac4a8da4171e991f5b3474b296a259d78fb12111ffce243d56"
+        );
+        // 两个完整的 16 KiB 块后还有一个不同的尾字节。
+        let mut bytes = vec![0xa5; 32 * 1024];
+        bytes.push(0xff);
+        std::fs::write(&file, &bytes)?;
+        assert_eq!(sha256_file(&file)?, sha256_bytes(&bytes));
+        Ok(())
+    }
+
+    #[test]
     fn computes_standard_sha256_hex_digest() {
         assert_eq!(
             sha256_bytes(b""),

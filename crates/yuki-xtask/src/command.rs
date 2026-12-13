@@ -197,8 +197,11 @@ mod tests {
     }
 
     #[test]
-    fn named_run_and_launch_errors_show_label() -> Result {
+    fn named_run_accepts_success_and_labels_failures() -> Result {
         let label = "运行验证工具";
+        let mut success = fixture("success")?;
+        success.stdout(std::process::Stdio::null());
+        run_named(&mut success, label)?;
         let mut failure_command = fixture("fail")?;
         failure_command
             .stdout(std::process::Stdio::null())

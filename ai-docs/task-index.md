@@ -24,6 +24,7 @@ Panta 已接入平台库及工程工具。下表记录 kit 的实施和验收。
 | 018 | [截面容差位图与共享测试迁移](task/018-section-memory.md) | done | 017 |
 | 019 | [同步独立评审与委派规范](task/019-review-routing.md) | done | — |
 | 020 | [批量质量计算保留数值越界单元编号](task/020-quality-cell.md) | done | 017 |
+| 021 | [承接 Panta 的进程和文件校验测试](task/021-shared-tests.md) | done | 018 |
 
 ## 状态
 
