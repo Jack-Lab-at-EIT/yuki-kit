@@ -98,6 +98,21 @@ fn parallel_report_preserves_extrema_and_the_first_error() -> Result<(), MeshErr
             (5, 5)
         );
     }
+    assert_same_metrics(serial, parallel);
+    cells[4][3] = 2;
+    cells[7][3] = 5;
+    assert_eq!(
+        tet_quality_with_threads(&points, &cells, threads),
+        Err(MeshError::InvalidTet { cell: 4 })
+    );
+    assert_eq!(
+        tet_quality(&points, &cells),
+        Err(MeshError::InvalidTet { cell: 4 })
+    );
+    Ok(())
+}
+
+fn assert_same_metrics(serial: TetQuality, parallel: TetQuality) {
     // atan2 的末位可随实现变化，度数换算后容许约十个机器精度的舍入差。
     let a = serial.min_dihedral_degrees;
     let b = parallel.min_dihedral_degrees;
@@ -111,16 +126,38 @@ fn parallel_report_preserves_extrema_and_the_first_error() -> Result<(), MeshErr
         assert!((x - y).abs() <= 16.0 * f64::EPSILON * x.abs());
     }
     assert_eq!(serial.radius_ratio, parallel.radius_ratio);
-    cells[4][3] = 2;
-    cells[7][3] = 5;
-    assert_eq!(
-        tet_quality_with_threads(&points, &cells, threads),
-        Err(MeshError::InvalidTet { cell: 4 })
-    );
-    assert_eq!(
-        tet_quality(&points, &cells),
-        Err(MeshError::InvalidTet { cell: 4 })
-    );
+}
+
+#[test]
+fn tagged_cells_are_read_by_index_without_changing_cell_order() -> Result<(), MeshError> {
+    struct TaggedCell {
+        tag: &'static str,
+        tet: Tet,
+    }
+
+    let mut points = regular_points().to_vec();
+    points.push([0.5, 0.3, 0.001]);
+    let cells = [
+        TaggedCell {
+            tag: "regular",
+            tet: [0, 1, 2, 3],
+        },
+        TaggedCell {
+            tag: "sliver",
+            tet: [0, 1, 2, 4],
+        },
+    ];
+    let select = |cell: &TaggedCell| {
+        assert!(matches!(cell.tag, "regular" | "sliver"));
+        cell.tet
+    };
+    let serial = tet_quality_by(&points, &cells, NonZeroUsize::MIN, select)?;
+    let parallel = tet_quality_by(&points, &cells, NonZeroUsize::MIN.saturating_add(2), select)?;
+    assert_same_metrics(serial, parallel);
+    assert_eq!(parallel.worst_dihedral_element, 1);
+    assert_eq!(parallel.worst_radius_ratio_element, 1);
+    assert_eq!(serial.worst_dihedral_element, 1);
+    assert_eq!(serial.worst_radius_ratio_element, 1);
     Ok(())
 }
 

@@ -207,3 +207,64 @@ fn thin_quad_is_split_along_a_diagonal() -> Result<(), MeshError> {
     assert_eq!(section_area(&section), 1e-20);
     Ok(())
 }
+
+#[test]
+fn tagged_cells_preserve_extreme_axis_orientation_and_face_order() -> Result<(), MeshError> {
+    use crate::boundary::{boundary_faces, orient_boundary_by};
+    let points = [[0.; 3], [1e150, 0., 0.], [0., 1e-50, 0.], [0., 0., 1e-50]];
+    let cell = [0, 1, 2, 3];
+    let tagged = [(cell, 42)];
+    let faces = boundary_faces(&points, &[cell])?;
+    let reversed: Vec<_> = faces.iter().map(|&[a, b, c]| (7, [a, c, b])).collect();
+    assert_eq!(
+        orient_boundary_by(&points, &tagged, &reversed, |t| t.0, |f| f.1)?,
+        faces
+    );
+    let section = section_tet_mesh_by(&points, &tagged, [0., 0., 1.], 0.5, || false, |t| t.0)?;
+    assert_eq!(section.triangles.len(), 1);
+    assert_eq!(section.triangles[0].source_tetrahedron, 0);
+    for invalid in [[0, 2, 1, 3], [0, 1, 2, 2]] {
+        assert_eq!(
+            boundary_faces(&points, &[invalid]),
+            Err(MeshError::InvalidTet { cell: 0 })
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn changing_accessor_cannot_index_out_of_bounds() {
+    let (points, cells) = fixture(false);
+    let visited = std::cell::Cell::new(false);
+    let result = section_tet_mesh_by(
+        &points,
+        &cells,
+        [0., 0., 1.],
+        0.5,
+        || false,
+        |cell| {
+            if visited.replace(true) {
+                [0, 1, 2, 4]
+            } else {
+                *cell
+            }
+        },
+    );
+    assert_eq!(result, Err(MeshError::MissingNode { cell: 0, node: 4 }));
+}
+
+#[test]
+fn extreme_aspect_ratio_keeps_the_cut_across_positive_permutations() -> Result<(), MeshError> {
+    let points = [[0.; 3], [1e200, 0., 0.], [0., 1e-200, 0.], [0., 0., 1e-200]];
+    for cell in [[0, 1, 2, 3], [1, 0, 3, 2]] {
+        let section = section_tet_mesh(&points, &[cell], [0., 0., 1.], 0.5, || false)?;
+        assert_eq!(section.triangles.len(), 1);
+        // 长短轴相乘为 1，截面两条直角边减半，面积为 1/8。
+        assert!((section_area(&section) - 0.125).abs() <= f64::EPSILON);
+    }
+    assert_eq!(
+        crate::boundary::boundary_faces(&points, &[[1, 2, 2, 3]]),
+        Err(MeshError::InvalidTet { cell: 0 })
+    );
+    Ok(())
+}
