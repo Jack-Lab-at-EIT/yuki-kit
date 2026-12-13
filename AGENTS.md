@@ -23,5 +23,6 @@
 ## 构建与评审
 
 - 日常验证先运行 `cargo test-plan`，再运行 `cargo verify-changed`。完整验证使用 `cargo quality`；平台能力按默认及全 feature 在目标系统运行。见[CI 与质量入口](ai-docs/standards/ci.md)。
-- 可独立实施的模块并行分工。主代理先确定契约、验收和文件归属，再按[独立评审流程](ai-docs/standards/validation-and-review.md#独立评审流程)委派、集成、分领域检查和终审。各阶段模型与推理强度以该规范为准。
+- 主代理先确定契约、验收和文件归属，再将大量边界清晰的迁移或多个独立修复按互不重叠的文件范围并发委派。子代理配置和权限见[独立评审流程](ai-docs/standards/validation-and-review.md#独立评审流程)。
+- 非平凡改动和用户明确要求的评审执行分领域只读检查及最终独立评审。仅按规范列出的条件豁免，并在任务中记录理由和验证结果。
 - 在工作分支开发，通过 PR squash 合并。使用 `cargo hooks install` 安装 hooks。任务记录实际验证和清理。
