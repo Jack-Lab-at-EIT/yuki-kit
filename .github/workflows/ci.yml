@@ -32,109 +32,152 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  format-and-lint:
-    name: Format, layering, clippy and audit (ubuntu-24.04)
+  scope:
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 15
+    outputs:
+      packages: ${{ steps.plan.outputs.packages }}
+      packages_l1: ${{ steps.plan.outputs.packages_l1 }}
+      packages_l2: ${{ steps.plan.outputs.packages_l2 }}
+      miri: ${{ steps.plan.outputs.miri }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 2
           persist-credentials: false
-
       - uses: ./.github/actions/project-toolchain
-
-      - id: cache
-        uses: ./.github/actions/rust-deps-cache
-        with:
-          profile: ${{ !inputs.full-quality && 'ci-lint' || '' }}
-          audit-tool: "true"
-
-      - name: Check Rust formatting
-        if: ${{ !inputs.full-quality }}
+      - id: plan
         shell: bash
-        run: cargo format --check
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          FORCE_FULL: ${{ inputs.full-quality || github.event_name != 'pull_request' }}
+        run: |
+          if [[ "$FORCE_FULL" == true ]]; then
+            cargo test-plan --ci --force-full >> "$GITHUB_OUTPUT"
+          else
+            cargo test-plan --ci --base "${BASE_SHA:?}" >> "$GITHUB_OUTPUT"
+          fi
 
-      - name: Check workspace layering and Clippy
-        if: ${{ !inputs.full-quality }}
-        shell: bash
-        run: cargo lint --check
-
-      - name: Verify native Git hooks build
-        if: ${{ !inputs.full-quality }}
-        shell: bash
-        run: cargo hooks check
-
-      - name: Check RustSec advisories, licenses and dependency policy
-        shell: bash
-        run: cargo dependency-audit
-
-      - if: success() && github.ref == 'refs/heads/main'
-        uses: ./.github/actions/rust-deps-cache
-        with:
-          profile: ${{ !inputs.full-quality && 'ci-lint' || '' }}
-          audit-tool: "true"
-          mode: save
-          save-downloads: "false"
-          build-hit: ${{ steps.cache.outputs.build-hit }}
-          audit-hit: ${{ steps.cache.outputs.audit-hit }}
-
-  test:
-    name: Workspace tests (${{ matrix.runner }})
+  check:
     strategy:
       fail-fast: false
       matrix:
-        runner: ${{ fromJSON(inputs.full-quality && '["ubuntu-24.04","windows-2025","macos-26"]' || '["ubuntu-24.04"]') }}
+        runner: &runners ${{ fromJSON(inputs.full-quality && '["ubuntu-24.04","windows-2025","macos-26"]' || '["ubuntu-24.04"]') }}
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 45
+    timeout-minutes: 30
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          # PR 检出合并提交及其父提交，确保基线 SHA 可用于本地比较。
-          fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}
           persist-credentials: false
-
-      - uses: ./.github/actions/project-toolchain
-
+      - id: rust
+        uses: ./.github/actions/project-toolchain
+        with:
+          components: rustfmt
       - id: cache
         uses: ./.github/actions/rust-deps-cache
         with:
-          profile: ${{ inputs.full-quality && 'quality' || 'ci-test' }}
-
-      - name: Test affected packages and consumers
-        if: github.event_name == 'pull_request' && !inputs.full-quality
-        env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-        run: cargo ci-test --base "$BASE_SHA"
-
-      - name: Run all workspace tests
-        if: github.event_name != 'pull_request' && !inputs.full-quality
-        run: cargo ci-test
-
-      - name: Run full workspace quality checks
-        if: inputs.full-quality
-        run: cargo quality
-
-      - if: success() && github.ref == 'refs/heads/main'
+          profile: ci-check
+      - run: cargo format --check
+      - run: cargo lint layering --check
+      - run: cargo hooks check
+      - id: deny
+        if: runner.os == 'Linux'
+        uses: ./.github/actions/cargo-tool-cache
+        with:
+          tool: cargo-deny
+      - if: runner.os == 'Linux'
+        run: cargo dependency-audit
+      - if: runner.os == 'Linux' && github.ref == 'refs/heads/main'
+        uses: ./.github/actions/cargo-tool-cache
+        with:
+          tool: cargo-deny
+          mode: save
+          cache-hit: ${{ steps.deny.outputs.cache-hit }}
+      - if: github.ref == 'refs/heads/main'
         uses: ./.github/actions/rust-deps-cache
         with:
-          profile: ${{ inputs.full-quality && 'quality' || 'ci-test' }}
+          profile: ci-check
           mode: save
-          downloads-hit: ${{ steps.cache.outputs.downloads-hit }}
-          build-hit: ${{ steps.cache.outputs.build-hit }}
+          cache-hit: ${{ steps.cache.outputs.cache-hit }}
+          save-downloads: "true"
+          downloads-hit: ${{ steps.rust.outputs.download-cache-hit }}
+
+  clippy:
+    needs: scope
+    if: needs.scope.outputs.packages != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: *runners
+        package: ${{ fromJSON(needs.scope.outputs.packages) }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - *checkout
+      - uses: ./.github/actions/project-toolchain
+        with:
+          components: clippy
+      - id: cache
+        uses: ./.github/actions/rust-deps-cache
+        with:
+          profile: ci-lint
+      - run: cargo lint clippy --package "${{ matrix.package }}" --check
+      # main 全量矩阵中仅由可选依赖较多的工具库发布每个宿主的缓存。
+      - if: github.ref == 'refs/heads/main' && matrix.package == 'yuki-xtask'
+        uses: ./.github/actions/rust-deps-cache
+        with:
+          profile: ci-lint
+          mode: save
+          cache-hit: ${{ steps.cache.outputs.cache-hit }}
+
+  test-l1:
+    needs: scope
+    if: needs.scope.outputs.packages_l1 != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: *runners
+        package: ${{ fromJSON(needs.scope.outputs.packages_l1) }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    steps: &tests
+      - *checkout
+      - uses: ./.github/actions/project-toolchain
+      - id: cache
+        uses: ./.github/actions/rust-deps-cache
+        with:
+          profile: ci-test
+      - run: cargo test-rust "${{ matrix.package }}"
+      - if: github.ref == 'refs/heads/main' && matrix.package == 'yuki-xtask'
+        uses: ./.github/actions/rust-deps-cache
+        with:
+          profile: ci-test
+          mode: save
+          cache-hit: ${{ steps.cache.outputs.cache-hit }}
+
+  test-l2:
+    needs: [scope, test-l1]
+    if: >-
+      !cancelled() && needs.scope.result == 'success' &&
+      (needs.test-l1.result == 'success' ||
+       (needs.scope.outputs.packages_l1 == '[]' && needs.test-l1.result == 'skipped')) &&
+      needs.scope.outputs.packages_l2 != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: *runners
+        package: ${{ fromJSON(needs.scope.outputs.packages_l2) }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    steps: *tests
 
   miri:
-    name: Miri UB check (ubuntu-24.04)
+    needs: scope
+    if: needs.scope.outputs.miri == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
+      - *checkout
       - uses: ./.github/actions/project-toolchain
-
-      - uses: ./.github/actions/rust-deps-cache
-
-      - name: Run Miri on pure Rust workspace crates
-        shell: bash
-        run: cargo ub-check
+      - run: cargo ub-check

@@ -7,6 +7,8 @@
 | 入口 | 本仓库的选择 |
 | --- | --- |
 | `cargo test-plan` | 显示工作树或 `--base <ref>` 对应的包、消费者和 hooks 范围。 |
+| `cargo test-plan --ci` | 从标准输入读取逐行路径，或用 `--base <ref>` 读取 Git 差异。可用 `--force-full` 强制全量。标准输出可直接追加到 GITHUB_OUTPUT。 |
+| `cargo lint clippy --package <pkg> --check`、`cargo test-rust <包名...>` | 按包执行锁定检查，含可选 feature 的包另测全 feature。测试前检查 benches，`test-rust --workspace` 选择全部。 |
 | `cargo verify-changed` | 文档变更跳过 Rust 检查。代码变更按计划检查格式、分层、Clippy、全 feature 测试和相关 hooks。 |
 | [`cargo ci-test`](../../crates/xtask/src/ci_test.rs) | 默认全量测试。指定 `--base <ref>` 按包及其消费者选测，空计划或无法分类时全量执行。[CI 策略](../standards/ci.md) |
 | `cargo quality` | 检查完整工作区，并额外运行含可选 feature 的三个包的全 feature 测试和 hooks 构建。 |
