@@ -4,25 +4,14 @@ use yuki_xtask::metadata;
 use yuki_xtask::paths::Project;
 use yuki_xtask::{Result, command, test_scope};
 
-const FEATURE_TEST_PACKAGES: [&str; 2] = ["yuki-platform", "yuki-xtask"];
-
-/// 只接受单个非空基线，避免参数错误导致意外切换测试范围。
-pub(super) fn parse_base_args(args: &[String]) -> Result<Option<&str>> {
-    match args {
-        [] => Ok(None),
-        [flag, reference] if flag == "--base" && !reference.is_empty() => {
-            Ok(Some(reference.as_str()))
-        }
-        _ => Err(format!("未知 ci-test 参数：{args:?}\n用法：cargo ci-test [--base <ref>]").into()),
-    }
-}
+const FEATURE_TEST_PACKAGES: [&str; 3] = ["yuki-platform", "yuki-xtask", "xtask"];
 
 // CI 已按路径过滤纯文档提交。进入测试作业后，空计划也必须执行测试。
 fn selected_packages(plan: &test_scope::ChangePlan) -> Option<Vec<String>> {
     (!plan.full_scope && !plan.packages.is_empty()).then(|| plan.packages.iter().cloned().collect())
 }
 
-/// 运行整个工作区的默认测试，再逐个验证含可选 feature 的共享库。
+/// 运行整个工作区的默认测试，再逐个验证含可选 feature 的包。
 pub(super) fn run_full(project: &Project) -> Result {
     run_default_tests(project, None)?;
     run_feature_tests(project, &FEATURE_TEST_PACKAGES)
@@ -91,7 +80,8 @@ fn run_feature_tests(project: &Project, packages: &[&str]) -> Result {
 mod tests {
     use std::collections::BTreeSet;
 
-    use super::{parse_base_args, selected_packages};
+    use super::selected_packages;
+    use crate::parse_base_args;
     use yuki_xtask::test_scope::ChangePlan;
 
     fn plan(full_scope: bool, packages: &[&str]) -> ChangePlan {
@@ -123,7 +113,7 @@ mod tests {
     }
 
     #[test]
-    fn ci_test_arguments_accept_full_and_base_modes() -> yuki_xtask::Result {
+    fn base_arguments_accept_full_and_base_modes() -> yuki_xtask::Result {
         assert_eq!(parse_base_args(&[])?, None);
         let base = ["--base", "origin/main"].map(str::to_owned);
         assert_eq!(parse_base_args(&base)?, Some("origin/main"));
@@ -131,7 +121,7 @@ mod tests {
     }
 
     #[test]
-    fn ci_test_arguments_reject_missing_or_extra_values() {
+    fn base_arguments_reject_missing_or_extra_values() {
         for args in [
             vec!["--base".to_owned()],
             vec!["--base".to_owned(), String::new()],

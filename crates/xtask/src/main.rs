@@ -95,20 +95,20 @@ fn dispatch() -> Result {
             diagnostics::coverage(&project, COVERAGE_BASELINE_PCT)
         }
         #[cfg(any(feature = "llvm", feature = "qt"))]
-        Some("assets") => install_assets(&project, &args[1..]),
+        Some("assets") => run_assets(&project, &args[1..]),
         Some("dependency-audit") => {
             reject_extra_args("dependency-audit", &args[1..])?;
             diagnostics::dependency_audit(&project, "deny.toml")
         }
-        Some("test-plan") => test_scope::print_plan(&project, parse_base_flag(&args[1..])?),
+        Some("test-plan") => test_scope::print_plan(&project, parse_base_args(&args[1..])?),
         Some("verify-changed") => test_scope::verify_changed(
             &project,
-            parse_base_flag(&args[1..])?,
+            parse_base_args(&args[1..])?,
             &LAYERING_POLICY,
             XTASK_PACKAGE,
             HOOK_BINARY,
         ),
-        Some("ci-test") => ci_test::run(&project, ci_test::parse_base_args(&args[1..])?),
+        Some("ci-test") => ci_test::run(&project, parse_base_args(&args[1..])?),
         Some("hooks") => match &args[1..] {
             [sub] if sub == "install" => hooks::install(&project, XTASK_PACKAGE, HOOK_BINARY, true),
             [sub] if sub == "check" => {
@@ -121,16 +121,25 @@ fn dispatch() -> Result {
 }
 
 #[cfg(any(feature = "llvm", feature = "qt"))]
-fn install_assets(project: &Project, arguments: &[String]) -> Result {
+fn run_assets(project: &Project, arguments: &[String]) -> Result {
     use std::path::Path;
 
-    let (name, extractor) = match arguments {
-        [name] => (name.as_str(), None),
-        [name, flag, extractor] if flag == "--extractor" => {
-            (name.as_str(), Some(Path::new(extractor)))
-        }
-        _ => return Err("用法：xtask assets <llvm|qt> [--extractor <路径>]".into()),
-    };
+    let (name, extractor) =
+        match arguments {
+            #[cfg(feature = "qt")]
+            [name, flag] if name == "qt" && flag == "--version" => {
+                println!("{}", yuki_xtask::assets::qt::VERSION);
+                return Ok(());
+            }
+            [name] => (name.as_str(), None),
+            [name, flag, extractor] if flag == "--extractor" => {
+                (name.as_str(), Some(Path::new(extractor)))
+            }
+            _ => return Err(
+                "用法：xtask assets <llvm|qt> [--extractor <路径>] 或 xtask assets qt --version"
+                    .into(),
+            ),
+        };
     let root = match name {
         #[cfg(feature = "llvm")]
         "llvm" => yuki_xtask::assets::llvm::install(project, extractor)?,
@@ -171,7 +180,8 @@ fn usage() -> &'static str {
      - cargo verify-changed [--base <ref>]\n\
      - cargo ci-test [--base <ref>]\n\
      - cargo hooks <install|check>\n\
-     - cargo run --locked -p xtask --features <llvm|qt> -- assets <llvm|qt> [--extractor <路径>]"
+     - cargo run --locked -p xtask --features <llvm|qt> -- assets <llvm|qt> [--extractor <路径>]\n\
+     - cargo run --locked -p xtask --features qt -- assets qt --version"
 }
 
 fn reject_extra_args(name: &str, args: &[String]) -> Result {
@@ -182,10 +192,13 @@ fn reject_extra_args(name: &str, args: &[String]) -> Result {
     }
 }
 
-fn parse_base_flag(args: &[String]) -> Result<Option<&str>> {
+/// 只接受单个非空基线，避免参数错误导致意外切换测试范围。
+fn parse_base_args(args: &[String]) -> Result<Option<&str>> {
     match args {
         [] => Ok(None),
-        [flag, reference] if flag == "--base" => Ok(Some(reference.as_str())),
+        [flag, reference] if flag == "--base" && !reference.is_empty() => {
+            Ok(Some(reference.as_str()))
+        }
         _ => Err(format!("未知参数：{args:?}\n{}", usage()).into()),
     }
 }

@@ -9,7 +9,7 @@
 | `cargo test-plan` | 显示工作树或 `--base <ref>` 对应的包、消费者和 hooks 范围。 |
 | `cargo verify-changed` | 文档变更跳过 Rust 检查。代码变更按计划检查格式、分层、Clippy、全 feature 测试和相关 hooks。 |
 | [`cargo ci-test`](../../crates/xtask/src/ci_test.rs) | 默认全量测试。指定 `--base <ref>` 按包及其消费者选测，空计划或无法分类时全量执行。[CI 策略](../standards/ci.md) |
-| `cargo quality` | 检查完整工作区，并额外运行两个含可选 feature 的库的全 feature 测试和 hooks 构建。 |
+| `cargo quality` | 检查完整工作区，并额外运行含可选 feature 的三个包的全 feature 测试和 hooks 构建。 |
 | `cargo ub-check` | 使用固定 nightly 解释执行网格库、工具库及平台相关测试。[测试范围](../standards/testing.md) |
 | `cargo coverage`、`cargo dependency-audit` | 分别选择覆盖率报告基线和本仓库的 [deny.toml](../../deny.toml)。 |
 
@@ -27,5 +27,7 @@
 cargo run --locked -p xtask --features llvm -- assets llvm
 cargo run --locked -p xtask --features qt -- assets qt
 ```
+
+每周诊断通过 `cargo run --locked -p xtask --features qt -- assets qt --version` 获取清单版本，用于 CMake 精确匹配。该查询只输出版本，不下载或安装制品。
 
 LLVM tar.xz 默认用 `tar`，Windows NSIS 归档需要 7-Zip 提取载荷。Qt 归档默认用 `cmake -E tar`。用 `--extractor <路径>` 显式指定同类解包器。

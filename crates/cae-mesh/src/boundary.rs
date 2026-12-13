@@ -1,6 +1,6 @@
 //! 从正向四面体的面入射关系恢复外边界。多个互不相连的区域允许同时出现。
 
-use crate::{Face, MeshError, Point, Tet, cell_points};
+use crate::{Face, MeshError, Point, Tet, validate_cell};
 use std::collections::{HashMap, hash_map::Entry};
 
 fn key(mut face: Face) -> Face {
@@ -14,7 +14,7 @@ fn exterior(points: &[Point], cells: &[Tet]) -> Result<HashMap<Face, Option<Face
     }
     let mut faces = HashMap::new();
     for (index, &cell) in cells.iter().enumerate() {
-        cell_points(points, cell, index)?;
+        validate_cell(points, cell, index)?;
         let [a, b, c, d] = cell;
         for face in [[b, c, d], [a, d, c], [a, b, d], [a, c, b]] {
             match faces.entry(key(face)) {

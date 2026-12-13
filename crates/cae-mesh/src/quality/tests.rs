@@ -77,6 +77,8 @@ fn parallel_report_preserves_ties_and_the_first_error() -> Result<(), MeshError>
     let mut points = regular_points().to_vec();
     points.push([0.5, 0.3, 0.001]);
     let mut cells = [[0, 1, 2, 3]; 9];
+    // 两个并列最差单元分处不同的并行分块，首个编号也不在数组起点。
+    cells[1][3] = 4;
     cells[5][3] = 4;
     let threads = NonZeroUsize::MIN.saturating_add(3);
     let serial = tet_quality(&points, &cells)?;
@@ -87,7 +89,7 @@ fn parallel_report_preserves_ties_and_the_first_error() -> Result<(), MeshError>
                 report.worst_dihedral_element,
                 report.worst_radius_ratio_element
             ),
-            (5, 5)
+            (1, 1)
         );
     }
     // atan2 的末位可随实现变化，度数换算后容许约十个机器精度的舍入差。
@@ -103,10 +105,6 @@ fn parallel_report_preserves_ties_and_the_first_error() -> Result<(), MeshError>
         assert!((x - y).abs() <= 16.0 * f64::EPSILON * x.abs());
     }
     assert_eq!(serial.radius_ratio, parallel.radius_ratio);
-    assert_eq!(
-        tet_quality(&points, &cells[..4])?.worst_radius_ratio_element,
-        0
-    );
     cells[4][3] = 2;
     cells[7][3] = 5;
     assert_eq!(
