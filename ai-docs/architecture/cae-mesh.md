@@ -12,7 +12,7 @@
 
 [`quality::metrics`](../../crates/cae-mesh/src/quality.rs) 计算单元的最小内二面角（度）和外接半径与三倍内切半径之比。正四面体的半径比为 1。计算前按公共尺度归一化边向量，无法表示的中间结果可能返回数值范围错误。
 
-`tet_quality` 和 `tet_quality_with_threads` 给出极值、第 5、50、95 百分位及最差单元编号。分位秩取 `floor((N - 1) × p)`，相同计算值保留首个编号。调用线程计入线程上限。按输入顺序汇集错误，返回前回收已启动的线程。
+`tet_quality` 和 `tet_quality_with_threads` 给出极值、第 5、50、95 百分位及最差单元编号。分位秩取 `floor((N - 1) × p)`，相同计算值保留首个编号。调用线程计入线程上限。按输入顺序汇集错误，返回前回收已启动的线程。批量质量计算以 `MeshError::QualityNumericRange { cell }` 标出数值越界的原始零基单元编号，单个单元的 `metrics` 仍返回 `MeshError::NumericRange`。
 
 ## 外边界
 

@@ -49,6 +49,8 @@ pub enum MeshError {
     InvalidFraction,
     /// 计算超出可表示的数值范围。
     NumericRange,
+    /// 批量质量计算中，指定零基单元的指标超出可表示的数值范围。
+    QualityNumericRange { cell: usize },
     /// 调用者请求取消。
     Cancelled,
     /// 无法创建或回收计算线程。
@@ -73,6 +75,9 @@ impl fmt::Display for MeshError {
             Self::InvalidNormal => write!(f, "section normal must be finite and nonzero"),
             Self::InvalidFraction => write!(f, "section fraction must be in [0, 1]"),
             Self::NumericRange => write!(f, "geometry is outside numeric range"),
+            Self::QualityNumericRange { cell } => {
+                write!(f, "quality of tetrahedron {cell} is outside numeric range")
+            }
             Self::Cancelled => write!(f, "operation cancelled"),
             Self::WorkerFailed => write!(f, "mesh worker failed"),
         }

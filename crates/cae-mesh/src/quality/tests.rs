@@ -196,3 +196,27 @@ fn report_percentiles_use_floor_ranks_with_ties() -> Result<(), MeshError> {
     }
     Ok(())
 }
+
+#[test]
+fn range_error_identifies_first_cell_across_blocks() {
+    let points = [
+        [0., 0., 0.],
+        [1., 0., 0.],
+        [0., 1., 0.],
+        [0., 0., 1.],
+        [0.5, 0.5, 1e-160],
+    ];
+    let valid = [0, 1, 2, 3];
+    let thin = [0, 1, 2, 4];
+    let cells = [valid, valid, thin, [0, 1, 2, 99]];
+    assert_eq!(
+        metrics([points[0], points[1], points[2], points[4]]),
+        Err(MeshError::NumericRange)
+    );
+    for threads in [NonZeroUsize::MIN, NonZeroUsize::MIN.saturating_add(3)] {
+        assert_eq!(
+            tet_quality_with_threads(&points, &cells, threads),
+            Err(MeshError::QualityNumericRange { cell: 2 })
+        );
+    }
+}
