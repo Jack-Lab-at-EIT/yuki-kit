@@ -35,7 +35,7 @@ pub struct LayeringPolicy {
     pub forbidden_engine_prefixes: &'static [&'static str],
     /// 不允许依赖上述引擎前缀的最大层级（含）。
     pub max_engine_free_rank: u8,
-    /// 禁止被任何 `yuki-*` crate 反向依赖的产品前缀（如 `historia-`、`echo-`）。
+    /// 禁止被任何 `yuki-*` 或 `cae-*` crate 反向依赖的产品前缀（如 `historia-`、`echo-`）。
     pub forbidden_product_prefixes: &'static [&'static str],
 }
 
@@ -301,8 +301,10 @@ fn direct_dependency_violation(
 
     let reason = if source.zero_required_dependencies && !dependency.optional {
         "默认零依赖基础 crate 禁止声明非可选依赖"
-    } else if source.package.starts_with("yuki-") && is_forbidden_product {
-        "yuki-* crate 禁止反向依赖产品或业务层 crate"
+    } else if (source.package.starts_with("yuki-") || source.package.starts_with("cae-"))
+        && is_forbidden_product
+    {
+        "yuki-* 和 cae-* crate 禁止反向依赖产品或业务层 crate"
     } else if source.rank <= policy.max_engine_free_rank && is_forbidden_engine {
         "底层基础与核心 crate 禁止依赖渲染/UI/媒体引擎框架"
     } else {
@@ -431,6 +433,32 @@ mod tests {
             ]
         });
         assert_eq!(check_raw(&raw), Ok(()));
+    }
+
+    #[test]
+    fn cae_libraries_reject_optional_product_dependencies() -> Result<(), String> {
+        let raw = json!({
+            "workspace_members":["mesh"],
+            "packages":[{"id":"mesh","name":"cae-mesh","manifest_path":"/repo/cae-mesh/Cargo.toml",
+            "dependencies":[{"name":"echo-core","path":null,"kind":"build","optional":true}]}]
+        });
+        let policy = LayeringPolicy {
+            layers: &[LayerSpec {
+                package: "cae-mesh",
+                rank: 1,
+                allowed: &[],
+                zero_required_dependencies: true,
+            }],
+            ..SAMPLE_POLICY
+        };
+        let error = validate_metadata(parse_workspace_metadata(&raw)?, &policy)
+            .err()
+            .ok_or("应拒绝产品依赖")?;
+        assert!(
+            error.contains("echo-core") && error.contains("反向依赖"),
+            "{error}"
+        );
+        Ok(())
     }
 
     #[test]

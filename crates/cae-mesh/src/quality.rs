@@ -1,0 +1,230 @@
+//! 正向四面体的最小内二面角和归一化半径比。
+use crate::{MeshError, Point, Tet, cross, dot, norm, positive_edges, sub, vertices};
+use std::num::NonZeroUsize;
+
+/// 单个四面体的无量纲质量指标。角度越小、半径比越大，单元质量越差。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Metrics {
+    /// 最小内二面角，单位为度。
+    pub min_dihedral_degrees: f64,
+    /// 外接半径除以三倍内切半径，正四面体为 1。
+    pub radius_ratio: f64,
+}
+
+/// 按零基秩 floor((N - 1) × p) 选取的分位数及极值。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct QualityDistribution {
+    /// 最小值。
+    pub min: f64,
+    /// 第 5 百分位。
+    pub p05: f64,
+    /// 第 50 百分位。
+    pub p50: f64,
+    /// 第 95 百分位。
+    pub p95: f64,
+    /// 最大值。
+    pub max: f64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+/// 网格质量分布。最差值并列时保留首个单元的零基编号。
+pub struct TetQuality {
+    /// 最小内二面角的分布。
+    pub min_dihedral_degrees: QualityDistribution,
+    /// 半径比的分布。
+    pub radius_ratio: QualityDistribution,
+    /// 内二面角最小的单元。
+    pub worst_dihedral_element: usize,
+    /// 半径比最大的单元。
+    pub worst_radius_ratio_element: usize,
+}
+
+/// 串行计算质量分布。分位数取排序后 floor((N - 1) × p) 的值。
+/// 数值不可表示或未能取得有效四面体时返回诊断。
+pub fn tet_quality(points: &[Point], cells: &[Tet]) -> Result<TetQuality, MeshError> {
+    tet_quality_with_threads(points, cells, NonZeroUsize::MIN)
+}
+
+/// 调用方须为所有参与计算的线程预留额度，其中包含调用线程。
+pub fn tet_quality_with_threads(
+    points: &[Point],
+    cells: &[Tet],
+    threads: NonZeroUsize,
+) -> Result<TetQuality, MeshError> {
+    let len = cells.len();
+    if len == 0 {
+        return Err(MeshError::EmptyMesh);
+    }
+    let mut dihedrals = vec![0.0; len];
+    let mut ratios = vec![0.0; len];
+    if threads.get() == 1 || len == 1 {
+        fill_samples(points, cells, 0, &mut dihedrals, &mut ratios)?;
+    } else {
+        fill_samples_in_parallel(points, cells, threads.get(), &mut dihedrals, &mut ratios)?;
+    }
+    let mut worst_dihedral_element = 0;
+    let mut worst_radius_ratio_element = 0;
+    for index in 1..len {
+        if dihedrals[index] < dihedrals[worst_dihedral_element] {
+            worst_dihedral_element = index;
+        }
+        if ratios[index] > ratios[worst_radius_ratio_element] {
+            worst_radius_ratio_element = index;
+        }
+    }
+    Ok(TetQuality {
+        min_dihedral_degrees: distribution(&mut dihedrals),
+        radius_ratio: distribution(&mut ratios),
+        worst_dihedral_element,
+        worst_radius_ratio_element,
+    })
+}
+
+fn fill_samples_in_parallel(
+    points: &[Point],
+    cells: &[Tet],
+    threads: usize,
+    dihedrals: &mut [f64],
+    ratios: &mut [f64],
+) -> Result<(), MeshError> {
+    let block_len = cells.len().div_ceil(threads);
+    let mut blocks = cells
+        .chunks(block_len)
+        .zip(dihedrals.chunks_mut(block_len))
+        .zip(ratios.chunks_mut(block_len))
+        .enumerate();
+    let caller = blocks.next_back();
+    std::thread::scope(|scope| {
+        let mut workers = Vec::with_capacity(blocks.len());
+        let mut pending = Ok(());
+        for (block, ((cells, angles), ratios)) in blocks {
+            match std::thread::Builder::new().spawn_scoped(scope, move || {
+                fill_samples(points, cells, block * block_len, angles, ratios)
+            }) {
+                Ok(worker) => workers.push(worker),
+                Err(_) => {
+                    pending = Err(MeshError::WorkerFailed);
+                    break;
+                }
+            }
+        }
+        let caller_result = pending.and_then(|()| {
+            caller.map_or(Ok(()), |(block, ((cells, angles), ratios))| {
+                fill_samples(points, cells, block * block_len, angles, ratios)
+            })
+        });
+        // 按输入次序保留首个错误，并在返回前回收全部已启动的工作线程。
+        let mut result = Ok(());
+        for worker in workers {
+            let completed = worker
+                .join()
+                .map_err(|_| MeshError::WorkerFailed)
+                .and_then(|completed| completed);
+            result = result.and(completed);
+        }
+        result.and(caller_result)
+    })
+}
+
+fn fill_samples(
+    nodes: &[[f64; 3]],
+    cells: &[Tet],
+    first: usize,
+    dihedrals: &mut [f64],
+    ratios: &mut [f64],
+) -> Result<(), MeshError> {
+    for (offset, ((tet, angle), ratio)) in cells.iter().zip(dihedrals).zip(ratios).enumerate() {
+        let index = first + offset;
+        let sample = measure(vertices(nodes, *tet, index)?, index)?;
+        *angle = sample.min_dihedral_degrees;
+        *ratio = sample.radius_ratio;
+    }
+    Ok(())
+}
+
+/// 计算单个四面体的质量，四个点须使用相同单位。
+///
+/// # Errors
+/// 拒绝非有限坐标、反向或退化的四面体，以及不可表示的结果。
+pub fn metrics(points: [Point; 4]) -> Result<Metrics, MeshError> {
+    for (node, point) in points.iter().enumerate() {
+        if !point.iter().all(|x| x.is_finite()) {
+            return Err(MeshError::NonFinitePoint { node });
+        }
+    }
+    measure(points, 0)
+}
+
+fn measure(points: [Point; 4], cell: usize) -> Result<Metrics, MeshError> {
+    let [a, b, c] = positive_edges(points, cell)?;
+    let ab = cross(a, b);
+    let bc = cross(b, c);
+    let ca = cross(c, a);
+    let volume6 = dot(a, bc);
+
+    let outward = [
+        cross(sub(b, a), sub(c, a)),
+        bc.map(|v| -v),
+        ca.map(|v| -v),
+        ab.map(|v| -v),
+    ];
+    let doubled_areas = outward.map(norm);
+    if doubled_areas.contains(&0.0) {
+        return Err(MeshError::NumericRange);
+    }
+    let normals = std::array::from_fn::<_, 4, _>(|face| {
+        outward[face].map(|value| value / doubled_areas[face])
+    });
+    let mut angle = f64::INFINITY;
+    for (face, normal) in normals.iter().copied().enumerate() {
+        for &other in &normals[face + 1..] {
+            let dihedral = norm(cross(normal, other))
+                .atan2(-dot(normal, other))
+                .to_degrees();
+            angle = angle.min(dihedral);
+        }
+    }
+    let center_numerator = std::array::from_fn(|axis| {
+        dot(a, a) * bc[axis] + dot(b, b) * ca[axis] + dot(c, c) * ab[axis]
+    });
+    let circumradius = norm(center_numerator) / (2.0 * volume6);
+    let inradius = volume6 / doubled_areas.iter().sum::<f64>();
+    let ratio = circumradius / (3.0 * inradius);
+    (angle.is_finite() && angle > 0.0 && ratio.is_finite() && ratio > 0.0)
+        .then_some(Metrics {
+            min_dihedral_degrees: angle,
+            radius_ratio: ratio,
+        })
+        .ok_or(MeshError::NumericRange)
+}
+
+fn distribution(values: &mut [f64]) -> QualityDistribution {
+    let last = values.len() - 1;
+    let rank = |p| last / 100 * p + last % 100 * p / 100;
+    // 中位秩把另外两个分位数限制在各自的分区。小样本的秩可以重合。
+    let median_rank = rank(50);
+    let (lower, median, upper) = values.select_nth_unstable_by(median_rank, f64::total_cmp);
+    let median = *median;
+    let p05 = if rank(5) < median_rank {
+        *lower.select_nth_unstable_by(rank(5), f64::total_cmp).1
+    } else {
+        median
+    };
+    let p95 = if rank(95) > median_rank {
+        *upper
+            .select_nth_unstable_by(rank(95) - median_rank - 1, f64::total_cmp)
+            .1
+    } else {
+        median
+    };
+    QualityDistribution {
+        min: lower.iter().copied().fold(median, f64::min),
+        p05,
+        p50: median,
+        p95,
+        max: upper.iter().copied().fold(median, f64::max),
+    }
+}
+
+#[cfg(test)]
+mod tests;

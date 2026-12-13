@@ -53,12 +53,38 @@ pub fn exec_or_wait(command: &mut Command) -> io::Result<ExitStatus> {
 
 /// 在给定时间内等待子进程；超时返回 `TimedOut`。
 ///
-/// Unix 会清理独立进程组，Windows 使用系统的进程树清理命令。主动脱离进程组
+/// Unix 尝试清理独立进程组，Windows 调用 taskkill 清理进程树。若父进程在清理前
+/// 已退出，Windows 可能无法定位仍存活的后代。主动脱离进程组
 /// 或进程树的后代由调用方管理。以截止时间前轮询到的退出状态为准，超时后发起清理。
 ///
 /// # Errors
 /// 子进程启动、状态查询或等待失败时返回 I/O 错误。超时错误附带清理失败的原因。
 pub fn run_with_timeout(command: &mut Command, timeout: Duration) -> io::Result<ExitStatus> {
+    run_with_progress(command, timeout, Duration::MAX, |_, _| {})
+}
+
+/// 按 [run_with_timeout] 的规则等待，在轮询时向调用者报告子进程 PID 和累计耗时。
+///
+/// 首次通知在经过 `interval` 后。同步回调耗时计入超时预算，不补发错过的通知。
+/// 回调应及时返回，调用方负责格式化进度和阶段信息。
+///
+/// # Errors
+/// 时间间隔为零时不启动进程并返回 `InvalidInput`。其余错误同 [run_with_timeout]。
+///
+/// # Panics
+/// 回调 panic 展开时，先尝试终止并回收进程树，再继续展开。
+pub fn run_with_progress(
+    command: &mut Command,
+    timeout: Duration,
+    interval: Duration,
+    mut progress: impl FnMut(u32, Duration),
+) -> io::Result<ExitStatus> {
+    if interval.is_zero() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "progress interval must be positive",
+        ));
+    }
     let started = Instant::now();
     #[cfg(unix)]
     {
@@ -66,7 +92,21 @@ pub fn run_with_timeout(command: &mut Command, timeout: Duration) -> io::Result<
         command.process_group(0);
     }
     let mut child = command.stdin(Stdio::null()).spawn()?;
-    let error = match poll_until(&mut child, started, timeout) {
+    let pid = child.id();
+    let mut next = interval;
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        poll_with(&mut child, started, timeout, |elapsed| {
+            if elapsed >= next {
+                progress(pid, elapsed);
+                next = started.elapsed().saturating_add(interval);
+            }
+        })
+    }));
+    let status = result.unwrap_or_else(|payload| {
+        let _ = stop_process_tree(&mut child);
+        std::panic::resume_unwind(payload)
+    });
+    let error = match status {
         Ok(Some(status)) => return Ok(status),
         Ok(None) => io::Error::new(
             io::ErrorKind::TimedOut,
@@ -88,13 +128,27 @@ fn poll_until(
     started: Instant,
     timeout: Duration,
 ) -> io::Result<Option<ExitStatus>> {
-    while let Some(remaining) = timeout.checked_sub(started.elapsed()) {
+    poll_with(child, started, timeout, |_| {})
+}
+
+fn poll_with(
+    child: &mut Child,
+    started: Instant,
+    timeout: Duration,
+    mut running: impl FnMut(Duration),
+) -> io::Result<Option<ExitStatus>> {
+    loop {
+        let elapsed = started.elapsed();
+        if elapsed >= timeout {
+            return Ok(None);
+        }
         if let Some(status) = child.try_wait()? {
             return Ok(Some(status));
         }
+        running(elapsed);
+        let remaining = timeout.saturating_sub(started.elapsed());
         thread::sleep((remaining / 2).min(Duration::from_millis(10)));
     }
-    Ok(None)
 }
 
 fn stop_process_tree(child: &mut Child) -> io::Result<()> {
@@ -144,27 +198,151 @@ fn terminate_and_reap(child: &mut Child, timeout: Duration) -> io::Result<()> {
     if child.try_wait()?.is_some() {
         return Ok(());
     }
-    child.kill()?;
+    if let Err(kill_error) = child.kill() {
+        return check_after_failed_kill(child, kill_error);
+    }
     poll_until(child, Instant::now(), timeout)?
         .map(|_| ())
         .ok_or_else(|| io::Error::new(io::ErrorKind::TimedOut, "process did not exit after kill"))
+}
+
+// 子进程可能在查询和终止之间自行退出。再次查询可以回收它，仍在运行时保留原错误。
+fn check_after_failed_kill(child: &mut Child, kill_error: io::Error) -> io::Result<()> {
+    match child.try_wait() {
+        Ok(Some(_)) => Ok(()),
+        Ok(None) => Err(kill_error),
+        Err(wait_error) => Err(io::Error::new(
+            kill_error.kind(),
+            format!("{kill_error}; {wait_error}"),
+        )),
+    }
 }
 
 #[cfg(all(test, any(unix, windows)))]
 mod tests {
     use super::*;
 
-    #[cfg(all(unix, not(miri)))]
+    #[cfg(not(miri))]
     #[test]
-    fn rejects_exit_after_the_deadline() {
-        let mut command = Command::new("/bin/sleep");
-        command.arg("0.02");
+    #[ignore = "由进程测试作为子进程启动"]
+    fn process_fixture() {
+        match std::env::var("YUKI_PROCESS_FIXTURE").as_deref() {
+            Ok("sleep") => thread::sleep(Duration::from_secs(10)),
+            Ok("success") => {}
+            Ok("failure") => std::process::exit(23),
+            Err(std::env::VarError::NotPresent) => {}
+            _ => panic!("进程夹具模式无效"),
+        }
+    }
 
-        let result = run_with_timeout(&mut command, Duration::from_millis(2));
+    #[cfg(not(miri))]
+    fn fixture(mode: &str) -> io::Result<Command> {
+        let mut command = Command::new(std::env::current_exe()?);
+        command
+            .args(["--ignored", "--exact", "process::tests::process_fixture"])
+            .env("YUKI_PROCESS_FIXTURE", mode)
+            .stdout(Stdio::null());
+        Ok(command)
+    }
+
+    #[cfg(not(miri))]
+    #[test]
+    fn rejects_exit_after_the_deadline() -> io::Result<()> {
+        let result = run_with_timeout(&mut fixture("sleep")?, Duration::from_millis(20));
         assert_eq!(
             result.err().map(|error| error.kind()),
             Some(io::ErrorKind::TimedOut)
         );
+        Ok(())
+    }
+
+    #[cfg(not(miri))]
+    #[test]
+    fn cleanup_reaps_the_child_and_recognizes_a_racing_exit() -> io::Result<()> {
+        let mut command = fixture("sleep")?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            command.process_group(0);
+        }
+        let mut child = command.spawn()?;
+        let failure = check_after_failed_kill(&mut child, io::ErrorKind::PermissionDenied.into());
+        let cleanup = stop_process_tree(&mut child);
+        assert_eq!(
+            failure.err().map(|e| e.kind()),
+            Some(io::ErrorKind::PermissionDenied)
+        );
+        cleanup?;
+        // Unix 上未回收的僵尸进程仍有 PID，必须在下一次 try_wait 之前验证。
+        #[cfg(unix)]
+        {
+            let status = Command::new("/bin/kill")
+                .args(["-0", &child.id().to_string()])
+                .stderr(Stdio::null())
+                .status()?;
+            assert!(!status.success());
+        }
+        check_after_failed_kill(&mut child, io::ErrorKind::NotFound.into())
+    }
+
+    #[cfg(not(miri))]
+    #[test]
+    fn timeout_runner_preserves_successful_and_failing_exit_statuses() -> io::Result<()> {
+        for (mode, code) in [("success", 0), ("failure", 23)] {
+            assert_eq!(
+                run_with_timeout(&mut fixture(mode)?, Duration::from_secs(5))?.code(),
+                Some(code)
+            );
+        }
+        Ok(())
+    }
+
+    #[cfg(not(miri))]
+    #[test]
+    fn progress_reports_one_child_and_respects_the_deadline() -> io::Result<()> {
+        let interval = Duration::from_millis(10);
+        let mut updates = Vec::new();
+        let result = run_with_progress(
+            &mut fixture("sleep")?,
+            Duration::from_millis(250),
+            interval,
+            |pid, time| updates.push((pid, time)),
+        );
+        assert_eq!(
+            result.err().map(|error| error.kind()),
+            Some(io::ErrorKind::TimedOut)
+        );
+        assert!(updates.len() >= 2);
+        assert!(updates[0].0 > 0 && updates[0].1 >= interval);
+        assert!(
+            updates
+                .windows(2)
+                .all(|w| w[0].0 == w[1].0 && w[1].1 >= w[0].1 + interval)
+        );
+        let invalid = run_with_progress(
+            &mut fixture("success")?,
+            interval,
+            Duration::ZERO,
+            |_, _| {},
+        );
+        assert_eq!(
+            invalid.err().map(|e| e.kind()),
+            Some(io::ErrorKind::InvalidInput)
+        );
+        Ok(())
+    }
+
+    #[cfg(not(miri))]
+    #[test]
+    fn timeout_runner_returns_spawn_failure() -> io::Result<()> {
+        let missing = std::env::temp_dir()
+            .join(format!("yuki-platform-missing-{}", std::process::id()))
+            .join("no-binary");
+        let error = run_with_timeout(&mut Command::new(missing), Duration::from_secs(1))
+            .err()
+            .ok_or_else(|| io::Error::other("缺失程序不应启动"))?;
+        assert_eq!(error.kind(), io::ErrorKind::NotFound);
+        Ok(())
     }
 
     #[cfg(unix)]

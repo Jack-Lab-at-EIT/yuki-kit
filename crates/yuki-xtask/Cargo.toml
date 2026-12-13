@@ -10,6 +10,11 @@ publish = false
 [lib]
 path = "src/xtask.rs"
 
+# 诊断测试复用自身模拟外部工具，需直接接收 Cargo 和 rustup 参数。
+[[test]]
+name = "diagnostics"
+harness = false
+
 [features]
 default = []
 download = ["dep:sha2"]

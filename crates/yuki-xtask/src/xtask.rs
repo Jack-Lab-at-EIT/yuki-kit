@@ -16,6 +16,7 @@ pub mod assets;
 pub mod command;
 pub mod compile_database;
 pub mod diagnostics;
+pub mod directory;
 pub mod hooks;
 pub mod layering;
 pub mod metadata;

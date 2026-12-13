@@ -5,9 +5,13 @@
 ## 测试归属
 
 - crate 私有单元测试使用源码内 `#[cfg(test)] mod tests`，测试与其模块放在一起。短小、强依赖实现细节的用例可内联；较大的用例可放入同目录的测试模块文件，由父模块显式注册并保持对子模块私有项的访问。
-- 跨 crate 的公开 API 测试放所属 crate 的 `tests/` 目录，只依赖公开接口。当前已有的独立集成测试是 `crates/yuki-platform/tests/crash_handler.rs`，用于验证需要子进程隔离的平台崩溃行为。
+- 跨 crate 的公开 API 测试放所属 crate 的 `tests/` 目录，只依赖公开接口。[平台崩溃测试](../../crates/yuki-platform/tests/crash_handler.rs)隔离子进程。[下载测试](../../crates/yuki-xtask/tests/download.rs)使用本地文件和 curl，[诊断测试](../../crates/yuki-xtask/tests/diagnostics.rs)以 Rust 测试程序模拟外部工具，仅在子进程设置 PATH。通用进程夹具优先采用 Rust，系统专属断言按目标平台启用。
 - 共享测试辅助代码只有在多个测试真实复用时才抽取；固定回归输入归入所属 crate 的测试目录。测试不应复制实现、依赖执行顺序或通过重复调用虚增覆盖率。
 - 每个测试验证可观察行为、不变量和失败语义。涉及文件、进程、平台 feature 或并发时覆盖相应错误和清理路径；平台专属语义须在目标平台运行验证。
+
+## CAE 样例
+
+合成样例写明坐标系、单位约定、拓扑与预期方向。外部样例附来源和分发许可。浮点断言记录相对或绝对误差依据，索引、首个失败单元、面归属和错误种类精确比较。
 
 ## 本地命令
 
@@ -27,6 +31,6 @@ cargo coverage                  # 生成全 workspace 覆盖率报告
 ## CI 与动态检查
 
 - PR 和 `main` CI 在 Ubuntu 24.04、Windows 2025、macOS 26 上运行 workspace 测试，并分别运行 `yuki-platform`、`yuki-xtask` 全 feature 测试。全量 `cargo quality` 在 nightly 三平台执行。
-- `cargo ub-check` 使用 `yuki-xtask` 配置的固定 nightly。当前 Miri 范围包括 `yuki-xtask` 库测试，以及启用 `crash-reporting` 的 `yuki-platform` 库测试和 crash handler 集成测试；它不是整个 workspace 的任意 FFI 或操作系统语义证明。
-- `cargo coverage` 在 `target/rust-coverage/` 写入报告，覆盖全 workspace、全 feature，并按 crate 汇总行覆盖率；当前 85% 数值是报告对照基线。覆盖率不能替代行为断言。
+- `cargo ub-check` 使用 `yuki-xtask` 配置的固定 nightly。当前 Miri 范围包括 `cae-mesh`、`yuki-xtask` 库测试，以及启用 `crash-reporting` 的 `yuki-platform` 库测试和 crash handler 集成测试；它不是整个 workspace 的任意 FFI 或操作系统语义证明。
+- `cargo coverage` 在 `target/rust-coverage/` 写入报告，覆盖全 workspace、全 feature，并按 crate 汇总行覆盖率；摘要按包归属统计，排除独立测试文件和非生产 target 入口，保留内联测试。零行单列，缺失或矛盾的计数会使汇总失败。当前 85% 数值是报告对照基线。覆盖率不能替代行为断言。
 - Miri 和覆盖率使用独立构建目录或工具链设置。记录验证结果时注明命令、平台、工具链、退出状态及未覆盖的目标平台行为。

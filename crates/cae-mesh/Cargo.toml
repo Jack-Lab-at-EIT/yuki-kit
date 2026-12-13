@@ -1,0 +1,12 @@
+[package]
+name = "cae-mesh"
+description = "Geometry, quality and topology of linear tetrahedral meshes"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[lints]
+workspace = true

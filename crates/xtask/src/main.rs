@@ -16,6 +16,12 @@ const COVERAGE_BASELINE_PCT: f64 = 85.0;
 const LAYERING_POLICY: LayeringPolicy = LayeringPolicy {
     layers: &[
         LayerSpec {
+            package: "cae-mesh",
+            rank: 1,
+            allowed: &[],
+            zero_required_dependencies: true,
+        },
+        LayerSpec {
             package: "yuki-platform",
             rank: 1,
             allowed: &[],
@@ -40,7 +46,7 @@ const LAYERING_POLICY: LayeringPolicy = LayeringPolicy {
 };
 
 const MIRI_SPEC: MiriSpec<'static> = MiriSpec {
-    lib_packages: &["yuki-xtask"],
+    lib_packages: &["cae-mesh", "yuki-xtask"],
     bin_targets: &[],
 };
 

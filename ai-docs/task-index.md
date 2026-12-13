@@ -16,6 +16,8 @@ Panta 已接入平台库及工程工具。下表记录 kit 的实施和验收。
 | 010 | [对齐通用工程规范](task/010-port-engineering-standards.md) | done | 001 |
 | 011 | [依赖版本与性能复核](task/011-dependency-and-performance-review.md) | done | 005、006、007、008 |
 | 012 | [有界执行器短时空闲复用](task/012-executor-idle-reuse.md) | done | 008、011 |
+| 013 | [统一评审流程、优化共享库与盘点 Panta](task/013-kit-review-and-reuse.md) | done | 012 |
+| 014 | [实现 cae-mesh 与 Panta 通用原语](task/014-cae-mesh-and-shared-primitives.md) | done | 013 |
 
 ## 状态
 
