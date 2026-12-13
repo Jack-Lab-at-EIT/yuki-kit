@@ -166,7 +166,12 @@ fn fill_samples_by<T, F: Fn(&T) -> Tet>(
 ) -> Result<(), MeshError> {
     for (offset, ((cell, angle), ratio)) in cells.iter().zip(dihedrals).zip(ratios).enumerate() {
         let index = first + offset;
-        let sample = measure(vertices(nodes, node_indices(cell), index)?, index)?;
+        let sample = measure(vertices(nodes, node_indices(cell), index)?, index).map_err(
+            |error| match error {
+                MeshError::NumericRange => MeshError::QualityNumericRange { cell: index },
+                other => other,
+            },
+        )?;
         *angle = sample.min_dihedral_degrees;
         *ratio = sample.radius_ratio;
     }
