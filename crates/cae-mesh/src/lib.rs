@@ -140,8 +140,7 @@ fn positive_edges([o, a, b, c]: [Point; 4], cell: usize) -> Result<[Point; 3], M
     Ok([a, b, c])
 }
 
-fn cell_points(points: &[Point], cell: Tet, index: usize) -> Result<[Point; 4], MeshError> {
-    let coords = vertices(points, cell, index)?;
-    positive_edges(coords, index)?;
-    Ok(coords)
+fn validate_cell(points: &[Point], cell: Tet, index: usize) -> Result<(), MeshError> {
+    positive_edges(vertices(points, cell, index)?, index)?;
+    Ok(())
 }

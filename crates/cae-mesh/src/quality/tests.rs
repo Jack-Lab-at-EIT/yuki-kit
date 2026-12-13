@@ -73,7 +73,15 @@ fn rejects_invalid_input_and_identifies_slivers() -> Result<(), MeshError> {
 }
 
 #[test]
-fn parallel_report_preserves_ties_and_the_first_error() -> Result<(), MeshError> {
+fn equal_extrema_keep_the_first_element_for_each_metric() {
+    // 相同几何的 atan2 结果末位可能不同，直接用精确并列的指标验证编号。
+    let report = summarize(&mut [30., 5., 20., 5.], &mut [1., 2., 4., 4.]);
+    assert_eq!(report.worst_dihedral_element, 1);
+    assert_eq!(report.worst_radius_ratio_element, 2);
+}
+
+#[test]
+fn parallel_report_preserves_extrema_and_the_first_error() -> Result<(), MeshError> {
     let mut points = regular_points().to_vec();
     points.push([0.5, 0.3, 0.001]);
     let mut cells = [[0, 1, 2, 3]; 9];
@@ -103,10 +111,6 @@ fn parallel_report_preserves_ties_and_the_first_error() -> Result<(), MeshError>
         assert!((x - y).abs() <= 16.0 * f64::EPSILON * x.abs());
     }
     assert_eq!(serial.radius_ratio, parallel.radius_ratio);
-    assert_eq!(
-        tet_quality(&points, &cells[..4])?.worst_radius_ratio_element,
-        0
-    );
     cells[4][3] = 2;
     cells[7][3] = 5;
     assert_eq!(

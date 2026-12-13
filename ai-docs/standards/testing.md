@@ -26,11 +26,11 @@ cargo ub-check                  # 固定 nightly 下的 Miri 检查
 cargo coverage                  # 生成全 workspace 覆盖率报告
 ```
 
-`cargo test-plan` 与 `cargo verify-changed` 由 kit 的 `xtask` alias 提供。公共构建输入或无法可靠分类的变更按工具规则扩大范围。`cargo quality` 执行默认 workspace 测试，并额外执行 `yuki-platform` 与 `yuki-xtask` 的全 feature 测试。
+`cargo test-plan` 与 `cargo verify-changed` 由 kit 的 `xtask` alias 提供。公共构建输入或无法可靠分类的变更按工具规则扩大范围。`cargo quality` 执行默认 workspace 测试，并额外执行 `yuki-platform`、`yuki-xtask` 和 `xtask` 的全 feature 测试。
 
 ## CI 与动态检查
 
-- [CI](ci.md) 在 Linux 上运行 PR 选测与 `main` 全量测试。默认测试覆盖单元和文档用例，选中的 `yuki-platform`、`yuki-xtask` 还分别运行全 feature 测试。每周诊断在 Linux、Windows、macOS 上执行 `cargo quality`。
+- [CI](ci.md) 在 Linux 上运行 PR 选测与 `main` 全量测试。默认测试覆盖单元和文档用例，选中的 `yuki-platform`、`yuki-xtask`、`xtask` 还分别运行全 feature 测试。每周诊断在 Linux、Windows、macOS 上执行 `cargo quality`。
 - `cargo ub-check` 使用 `yuki-xtask` 配置的固定 nightly。当前 Miri 范围包括 `cae-mesh`、`yuki-xtask` 库测试，以及启用 `crash-reporting` 的 `yuki-platform` 库测试和 crash handler 集成测试；它不是整个 workspace 的任意 FFI 或操作系统语义证明。
 - `cargo coverage` 在 `target/rust-coverage/` 写入报告，覆盖全 workspace、全 feature，并按 crate 汇总行覆盖率；摘要按包归属统计，排除独立测试文件和非生产 target 入口，保留内联测试。零行单列，缺失或矛盾的计数会使汇总失败。当前 85% 数值是报告对照基线。覆盖率不能替代行为断言。
 - Miri 和覆盖率使用独立构建目录或工具链设置。记录验证结果时注明命令、平台、工具链、退出状态及未覆盖的目标平台行为。

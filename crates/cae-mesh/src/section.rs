@@ -1,6 +1,6 @@
 //! 四面体网格与平面的交截结果及算法。
 
-use crate::{MeshError, Point, Tet, cell_points, cross, dot, norm, sub};
+use crate::{MeshError, Point, Tet, cross, dot, norm, sub, validate_cell};
 use std::collections::{HashMap, HashSet};
 
 #[cfg(test)]
@@ -80,7 +80,7 @@ pub fn section_tet_mesh(
         if index.is_multiple_of(256) && cancelled() {
             return Err(MeshError::Cancelled);
         }
-        cell_points(points, cell, index)?;
+        validate_cell(points, cell, index)?;
         let d = cell.map(|i| distances[i as usize]);
         let span = d.into_iter().fold(f64::NEG_INFINITY, f64::max)
             - d.into_iter().fold(f64::INFINITY, f64::min);
@@ -106,18 +106,20 @@ pub fn section_tet_mesh(
     let mut point_ids = HashMap::new();
     let mut triangles = HashSet::new();
 
+    // 平面与单元至多交于四点，所有候选单元复用同一缓冲区。
+    let mut polygon = Vec::with_capacity(4);
     for (source_tetrahedron, &cell) in cells.iter().enumerate() {
         if source_tetrahedron.is_multiple_of(256) && cancelled() {
             return Err(MeshError::Cancelled);
         }
         // 共面容差计算已验证所有节点索引。
-        let vertices = cell.map(|node| points[node as usize]);
         let offsets = cell.map(|node| distances[node as usize]);
         if offsets.iter().all(|&d| d > 0.0) || offsets.iter().all(|&d| d < 0.0) {
             continue;
         }
 
-        let mut polygon = intersect_tet(cell, offsets, vertices)?;
+        let vertices = cell.map(|node| points[node as usize]);
+        intersect_tet(cell, offsets, vertices, &mut polygon)?;
         if polygon.len() < 3 {
             continue;
         }
@@ -217,8 +219,9 @@ fn intersect_tet(
     nodes: Tet,
     distances: [f64; 4],
     points: [Point; 4],
-) -> Result<Vec<PolygonPoint>, MeshError> {
-    let mut polygon = Vec::with_capacity(4);
+    polygon: &mut Vec<PolygonPoint>,
+) -> Result<(), MeshError> {
+    polygon.clear();
     for (index, node) in nodes.into_iter().enumerate() {
         let offset = distances[index];
         if offset == 0.0 {
@@ -256,7 +259,7 @@ fn intersect_tet(
             });
         }
     }
-    Ok(polygon)
+    Ok(())
 }
 
 // 四边形只会由平面两侧各两个节点产生。对角交点所在的两条边没有公共端点。

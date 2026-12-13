@@ -32,7 +32,7 @@ jobs:
 
   native-assets:
     if: github.event_name == 'workflow_dispatch' && inputs.native-assets
-    name: Native assets (${{ matrix.runner }})
+    name: Native assets
     strategy:
       fail-fast: false
       matrix:
@@ -55,15 +55,17 @@ jobs:
       - name: Install cold and verify warm cache
         shell: bash
         run: |
-          cargo build --locked -p xtask --features llvm,qt
+          assets=(cargo run --locked -q -p xtask --features "llvm,qt" -- assets)
+          qt_version="$("${assets[@]}" qt --version)"
+          test -n "$qt_version"
           args=()
           if [[ "$RUNNER_OS" == Windows ]]; then
             args=(--extractor "C:/Program Files/7-Zip/7z.exe")
           fi
-          time llvm="$(cargo run --locked -q -p xtask --features llvm,qt -- assets llvm "${args[@]}")"
-          time qt="$(cargo run --locked -q -p xtask --features llvm,qt -- assets qt)"
-          time llvm_cached="$(cargo run --locked -q -p xtask --features llvm,qt -- assets llvm)"
-          time qt_cached="$(cargo run --locked -q -p xtask --features llvm,qt -- assets qt)"
+          time llvm="$("${assets[@]}" llvm "${args[@]}")"
+          time qt="$("${assets[@]}" qt)"
+          time llvm_cached="$("${assets[@]}" llvm)"
+          time qt_cached="$("${assets[@]}" qt)"
           test "$llvm" = "$llvm_cached"
           test "$qt" = "$qt_cached"
           if [[ "$RUNNER_OS" == Windows ]]; then
@@ -71,8 +73,11 @@ jobs:
             qt="$(cygpath -u "$qt")"
           fi
           du -sk "$llvm" "$qt"
-          echo "LLVM_ROOT=$llvm" >> "$GITHUB_ENV"
-          echo "QT_ROOT=$qt" >> "$GITHUB_ENV"
+          {
+            echo "LLVM_ROOT=$llvm"
+            echo "QT_ROOT=$qt"
+            echo "QT_VERSION=$qt_version"
+          } >> "$GITHUB_ENV"
 
       - name: Compile with LLVM and link with Qt
         shell: bash
@@ -89,7 +94,7 @@ jobs:
           cmake_minimum_required(VERSION 3.24)
           project(native_smoke LANGUAGES CXX)
           set(CMAKE_CXX_STANDARD 20)
-          find_package(Qt6 6.12.1 EXACT REQUIRED COMPONENTS Core Qml Quick Svg StateMachine)
+          find_package(Qt6 ${QT_VERSION} EXACT REQUIRED COMPONENTS Core Qml Quick Svg StateMachine)
           add_executable(qt-smoke main.cpp)
           target_link_libraries(qt-smoke PRIVATE Qt6::Core Qt6::Qml Qt6::Quick Qt6::Svg Qt6::StateMachine)
           CMAKE
@@ -109,5 +114,5 @@ jobs:
             time "$LLVM_ROOT/bin/clang++" -fsyntax-only native-smoke/llvm.cpp
             args=(-DCMAKE_CXX_COMPILER="$LLVM_ROOT/bin/clang++")
           fi
-          time cmake -S native-smoke -B native-smoke/build "-DCMAKE_PREFIX_PATH=$qt_prefix" "${args[@]}"
+          time cmake -S native-smoke -B native-smoke/build "-DCMAKE_PREFIX_PATH=$qt_prefix" "-DQT_VERSION=$QT_VERSION" "${args[@]}"
           time cmake --build native-smoke/build --config Release
