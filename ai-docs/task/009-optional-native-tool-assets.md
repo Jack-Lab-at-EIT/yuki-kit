@@ -24,7 +24,7 @@
 
 - macOS arm64 下载并校验两个正式预设。LLVM clang++ 22.1.7 完成 C++20 语法检查，Qt 6.12.1 配置、编译、链接并运行最小 CMake 程序，覆盖 Core、Qml、Quick、Svg、StateMachine，`qmlformat --version` 返回 6.12.1。热安装入口分别约 0.77 秒和 0.64 秒，含 Cargo 启动。已安装树分别约 7.4 GiB 和 1.7 GiB。
 - 单元夹具覆盖损坏制品、缓存命中、缺失载荷修复、锁内复查与并发安装。独立复核核对 LLVM 三份归档、Qt 十六份归档与 Panta 的摘要完全一致。
-- 三宿主正式制品验收由 Scheduled diagnostics 的 `native-assets` 开关触发。常规 PR、主分支与定期诊断维持原有 Rust 检查范围；实际宿主运行结果见下节。
+- 三宿主正式制品验收由[每周诊断](../../.github/workflows/weekly.yml)的 `native-assets` 开关触发。常规 PR、主分支与定期诊断维持原有 Rust 检查范围；实际宿主运行结果见下节。
 
 ### 正式制品观测
 

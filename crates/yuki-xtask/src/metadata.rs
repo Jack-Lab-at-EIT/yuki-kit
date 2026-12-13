@@ -85,18 +85,6 @@ impl WorkspaceMetadata {
         best.map(|(package, _)| package)
     }
 
-    /// 返回路径所属的最深成员，以及显式使用该文件的所有 Cargo target 所属成员。
-    pub(crate) fn packages_affected_by_path(&self, path: &Path) -> Vec<&WorkspacePackage> {
-        let path = paths::normalize_path(path);
-        let owner = self.package_for_path(&path);
-        owner
-            .into_iter()
-            .chain(self.packages.iter().filter(|package| {
-                owner.is_none_or(|owner| owner.id != package.id) && has_target_path(package, &path)
-            }))
-            .collect()
-    }
-
     /// 执行 `cargo metadata --no-deps --format-version 1` 并解析 workspace 成员。
     ///
     /// # Errors

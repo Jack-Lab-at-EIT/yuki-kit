@@ -1,0 +1,209 @@
+use super::*;
+
+fn fixture(with_neighbor: bool) -> (Vec<Point>, Vec<Tet>) {
+    let mut points = vec![
+        [0.0, 0.0, 0.0],
+        [1.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0],
+        [0.0, 0.0, 1.0],
+    ];
+    let mut cells = vec![[0, 1, 2, 3]];
+    if with_neighbor {
+        points.push([0.0, 0.0, -1.0]);
+        cells.push([0, 2, 1, 4]);
+    }
+    (points, cells)
+}
+
+fn section_area(section: &TetSection) -> f64 {
+    section
+        .triangles
+        .iter()
+        .map(|triangle| {
+            let [a, b, c] = triangle.nodes.map(|node| section.points[node]);
+            let area = dot(cross(sub(b, a), sub(c, a)), section.normal) / 2.0;
+            assert!(area > 0.0);
+            area
+        })
+        .sum()
+}
+
+#[test]
+fn oblique_quadrilateral_has_scaled_normal_invariance_and_oriented_area() -> Result<(), MeshError> {
+    let (points, cells) = fixture(false);
+    let section = section_tet_mesh(&points, &cells, [1.0, 1.0, 0.0], 0.5, || false)?;
+    assert_eq!(section.triangles.len(), 2);
+    assert_eq!(section.points.len(), 4);
+    assert!(
+        section
+            .points
+            .iter()
+            .all(|point| (point[0] + point[1] - 0.5).abs() < 1e-12)
+    );
+    assert!((section_area(&section) - 2.0_f64.sqrt() / 4.0).abs() < 1e-12);
+    assert_eq!(
+        section,
+        section_tet_mesh(&points, &cells, [1e300, 1e300, 0.0], 0.5, || false)?
+    );
+    Ok(())
+}
+
+#[test]
+fn neighboring_tetrahedra_share_cut_points_and_coincident_face_is_owned_once()
+-> Result<(), MeshError> {
+    let (points, cells) = fixture(true);
+    let crossing = section_tet_mesh(&points, &cells, [1.0, 0.0, 0.0], 0.5, || false)?;
+    assert_eq!(crossing.points.len(), 4);
+    assert_eq!(crossing.triangles.len(), 2);
+    let [first, second] = crossing.triangles.as_slice() else {
+        panic!("expected one cut triangle from each neighboring tetrahedron");
+    };
+    assert_eq!(
+        first
+            .nodes
+            .iter()
+            .filter(|node| second.nodes.contains(node))
+            .count(),
+        2
+    );
+    assert_eq!(
+        (first.source_tetrahedron, second.source_tetrahedron),
+        (0, 1)
+    );
+
+    let coincident = section_tet_mesh(&points, &cells, [0.0, 0.0, 1.0], 0.5, || false)?;
+    assert_eq!(coincident.triangles.len(), 1);
+    assert_eq!(coincident.points.len(), 3);
+    assert_eq!(coincident.triangles[0].source_tetrahedron, 0);
+    assert!((section_area(&coincident) - 0.5).abs() < 1e-12);
+    let reversed = section_tet_mesh(&points, &cells, [0.0, 0.0, -1.0], 0.5, || false)?;
+    assert!((section_area(&reversed) - 0.5).abs() < 1e-12);
+    Ok(())
+}
+
+#[test]
+fn point_edge_tangency_and_extreme_fraction_do_not_emit_area() -> Result<(), MeshError> {
+    let (points, cells) = fixture(false);
+    for normal in [[0.0, 0.0, 1.0], [1.0, 1.0, 0.0]] {
+        let tangent = section_tet_mesh(&points, &cells, normal, 1.0, || false)?;
+        assert!(tangent.triangles.is_empty());
+        assert!(tangent.points.is_empty());
+    }
+    Ok(())
+}
+
+#[test]
+fn invalid_inputs_and_cancellation_return_specific_errors() -> Result<(), MeshError> {
+    let (points, cells) = fixture(false);
+    assert_eq!(
+        section_tet_mesh(&points, &cells, [0.0; 3], 0.5, || false),
+        Err(MeshError::InvalidNormal)
+    );
+    assert_eq!(
+        section_tet_mesh(&points, &cells, [f64::INFINITY, 0.0, 1.0], 0.5, || false),
+        Err(MeshError::InvalidNormal)
+    );
+    assert_eq!(
+        section_tet_mesh(&points, &cells, [0.0, 0.0, 1.0], f64::NAN, || false),
+        Err(MeshError::InvalidFraction)
+    );
+    assert_eq!(
+        section_tet_mesh(&points, &cells, [0.0, 0.0, 1.0], 1.1, || false),
+        Err(MeshError::InvalidFraction)
+    );
+    assert_eq!(
+        section_tet_mesh(&points, &cells, [0.0, 0.0, 1.0], 0.5, || true),
+        Err(MeshError::Cancelled)
+    );
+    assert_eq!(
+        section_tet_mesh(&points, &[], [0.0, 0.0, 1.0], 0.5, || false),
+        Err(MeshError::EmptyMesh)
+    );
+    assert_eq!(
+        section_tet_mesh(&points, &[[0, 1, 2, 9]], [0.0, 0.0, 1.0], 0.5, || false),
+        Err(MeshError::MissingNode { cell: 0, node: 9 })
+    );
+    let mut non_finite = points.clone();
+    non_finite.push([f64::NAN, 0.0, 0.0]);
+    assert_eq!(
+        section_tet_mesh(&non_finite, &cells, [0.0, 0.0, 1.0], 0.5, || false),
+        Err(MeshError::NonFinitePoint { node: 4 })
+    );
+    Ok(())
+}
+
+#[test]
+fn non_positive_tetrahedron_is_rejected() -> Result<(), MeshError> {
+    let (points, _) = fixture(false);
+    assert_eq!(
+        section_tet_mesh(&points, &[[0, 2, 1, 3]], [0.0, 0.0, 1.0], 0.5, || false),
+        Err(MeshError::InvalidTet { cell: 0 })
+    );
+    Ok(())
+}
+
+#[test]
+fn triangle_orientation_survives_extreme_coordinate_scales() -> Result<(), MeshError> {
+    for scale in [1e-200, 1e200] {
+        let points = [
+            [0.0, 0.0, 0.0],
+            [scale, 0.0, 0.0],
+            [0.0, scale, 0.0],
+            [0.0, 0.0, scale],
+        ];
+        let section = section_tet_mesh(&points, &[[0, 1, 2, 3]], [0.0, 0.0, 1.0], 0.5, || false)?;
+        assert_eq!(section.triangles.len(), 1);
+        let triangle = &section.triangles[0];
+        let [a, b, c] = triangle.nodes.map(|node| section.points[node]);
+        assert!(triangle_orientation(a, b, c, section.normal)? > 0.0);
+    }
+    Ok(())
+}
+
+#[test]
+fn distant_nodes_do_not_snap_a_whole_cell_to_the_plane() -> Result<(), MeshError> {
+    let (mut points, cells) = fixture(false);
+    points.push([0., 0., 1e16]);
+    let section = section_tet_mesh(&points, &cells, [0., 0., 1.], 0., || false)?;
+    assert_eq!(section.triangles.len(), 1);
+    assert_eq!(section.points.len(), 3);
+    assert!(section.points.iter().all(|point| point[2] == 0.0));
+    Ok(())
+}
+
+#[test]
+fn projection_endpoints_keep_small_faces_near_a_distant_extreme() -> Result<(), MeshError> {
+    let points = [
+        [0., 0., 0.],
+        [0., 0., 1.],
+        [1., 0., 1.],
+        [0., 1., 1.],
+        [0., 0., -1e20],
+    ];
+    for (normal, fraction) in [([0., 0., 1.], 1.), ([0., 0., -1.], 0.)] {
+        let section = section_tet_mesh(&points, &[[0, 1, 2, 3]], normal, fraction, || false)?;
+        assert_eq!(section.triangles.len(), 1);
+        assert!(section.points.iter().all(|p| p[2] == 1.));
+        assert_eq!(section_area(&section), 0.5);
+    }
+    Ok(())
+}
+
+#[test]
+fn thin_quad_is_split_along_a_diagonal() -> Result<(), MeshError> {
+    let points = [[0., 0., -1.], [2., 0., -1.], [0., 2e-20, 1.], [0., 0., 1.]];
+    let section = section_tet_mesh(&points, &[[0, 1, 2, 3]], [0., 0., 1.], 0.5, || false)?;
+    assert_eq!(section.triangles.len(), 2);
+    let shared: Vec<_> = section.triangles[0]
+        .nodes
+        .into_iter()
+        .filter(|id| section.triangles[1].nodes.contains(id))
+        .map(|id| section.points[id])
+        .collect();
+    assert_eq!(shared.len(), 2);
+    // 矩形对角线必须同时跨越宽和高，面积和单独无法排除重叠。
+    assert_eq!((shared[0][0] - shared[1][0]).abs(), 1.);
+    assert_eq!((shared[0][1] - shared[1][1]).abs(), 1e-20);
+    assert_eq!(section_area(&section), 1e-20);
+    Ok(())
+}

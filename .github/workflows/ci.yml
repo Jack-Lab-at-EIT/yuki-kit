@@ -1,8 +1,14 @@
-# PR 与主分支推送门禁：格式、分层依赖检查、Clippy、Git hooks、依赖审计、三平台测试与 Miri。
+# PR 与主分支推送门禁：格式、分层依赖检查、Clippy、Git hooks、依赖审计、Linux 测试与 Miri。
 # 纯 Markdown 与根目录 LICENSE 变更直接跳过。
 name: CI
 
 on:
+  workflow_call:
+    inputs:
+      full-quality:
+        description: 每周诊断在三个宿主上运行完整质量检查
+        type: boolean
+        default: false
   push:
     branches: [main]
     paths-ignore:
@@ -17,11 +23,12 @@ permissions:
   contents: read
 
 env:
+  CARGO_INCREMENTAL: "0"
   CARGO_HOME: ${{ github.workspace }}/.toolchain/cargo
   RUSTUP_HOME: ${{ github.workspace }}/.toolchain/rustup
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  group: kit-ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -35,22 +42,25 @@ jobs:
           persist-credentials: false
 
       - uses: ./.github/actions/project-toolchain
-        with:
-          components: "rustfmt,clippy"
 
-      - uses: ./.github/actions/rust-deps-cache
+      - id: cache
+        uses: ./.github/actions/rust-deps-cache
         with:
-          profile: ci-lint
+          profile: ${{ !inputs.full-quality && 'ci-lint' || '' }}
+          audit-tool: "true"
 
       - name: Check Rust formatting
+        if: ${{ !inputs.full-quality }}
         shell: bash
         run: cargo format --check
 
       - name: Check workspace layering and Clippy
+        if: ${{ !inputs.full-quality }}
         shell: bash
         run: cargo lint --check
 
       - name: Verify native Git hooks build
+        if: ${{ !inputs.full-quality }}
         shell: bash
         run: cargo hooks check
 
@@ -58,45 +68,59 @@ jobs:
         shell: bash
         run: cargo dependency-audit
 
-      - if: success()
+      - if: success() && github.ref == 'refs/heads/main'
         uses: ./.github/actions/rust-deps-cache
         with:
-          profile: ci-lint
+          profile: ${{ !inputs.full-quality && 'ci-lint' || '' }}
+          audit-tool: "true"
           mode: save
-          save-downloads: "true"
+          save-downloads: "false"
+          build-hit: ${{ steps.cache.outputs.build-hit }}
+          audit-hit: ${{ steps.cache.outputs.audit-hit }}
 
   test:
     name: Workspace tests (${{ matrix.runner }})
     strategy:
       fail-fast: false
       matrix:
-        runner: [ubuntu-24.04, windows-2025, macos-26]
+        runner: ${{ fromJSON(inputs.full-quality && '["ubuntu-24.04","windows-2025","macos-26"]' || '["ubuntu-24.04"]') }}
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          # PR 检出合并提交及其父提交，确保基线 SHA 可用于本地比较。
+          fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}
           persist-credentials: false
 
       - uses: ./.github/actions/project-toolchain
 
-      - uses: ./.github/actions/rust-deps-cache
-        with:
-          profile: ci-test
-
-      - name: Run workspace unit and doc tests
-        shell: bash
-        run: |
-          cargo test --locked --workspace
-          cargo test --locked -p yuki-platform --all-features
-          cargo test --locked -p yuki-xtask --all-features
-
-      - if: success()
+      - id: cache
         uses: ./.github/actions/rust-deps-cache
         with:
-          profile: ci-test
+          profile: ${{ inputs.full-quality && 'quality' || 'ci-test' }}
+
+      - name: Test affected packages and consumers
+        if: github.event_name == 'pull_request' && !inputs.full-quality
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: cargo ci-test --base "$BASE_SHA"
+
+      - name: Run all workspace tests
+        if: github.event_name != 'pull_request' && !inputs.full-quality
+        run: cargo ci-test
+
+      - name: Run full workspace quality checks
+        if: inputs.full-quality
+        run: cargo quality
+
+      - if: success() && github.ref == 'refs/heads/main'
+        uses: ./.github/actions/rust-deps-cache
+        with:
+          profile: ${{ inputs.full-quality && 'quality' || 'ci-test' }}
           mode: save
-          save-downloads: "true"
+          downloads-hit: ${{ steps.cache.outputs.downloads-hit }}
+          build-hit: ${{ steps.cache.outputs.build-hit }}
 
   miri:
     name: Miri UB check (ubuntu-24.04)
@@ -108,6 +132,8 @@ jobs:
           persist-credentials: false
 
       - uses: ./.github/actions/project-toolchain
+
+      - uses: ./.github/actions/rust-deps-cache
 
       - name: Run Miri on pure Rust workspace crates
         shell: bash

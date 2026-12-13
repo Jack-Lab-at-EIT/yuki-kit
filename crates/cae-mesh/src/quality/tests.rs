@@ -1,0 +1,129 @@
+use super::*;
+
+#[test]
+fn distribution_matches_sorted_ranks_for_small_samples_and_ties() {
+    for len in 1..=64 {
+        let mut values: Vec<_> = (0..len)
+            .map(|index| f64::from(index * 17 % 23 + 1))
+            .collect();
+        let mut sorted = values.clone();
+        sorted.sort_unstable_by(f64::total_cmp);
+        let last = sorted.len() - 1;
+        assert_eq!(
+            distribution(&mut values),
+            QualityDistribution {
+                min: sorted[0],
+                p05: sorted[last * 5 / 100],
+                p50: sorted[last / 2],
+                p95: sorted[last * 95 / 100],
+                max: sorted[last],
+            },
+            "sample size {len}",
+        );
+    }
+}
+
+fn regular_points() -> [[f64; 3]; 4] {
+    let root_three = 3.0_f64.sqrt();
+    [
+        [0.0, 0.0, 0.0],
+        [1.0, 0.0, 0.0],
+        [0.5, root_three / 2.0, 0.0],
+        [0.5, root_three / 6.0, (2.0_f64 / 3.0).sqrt()],
+    ]
+}
+
+#[test]
+fn regular_tetrahedron_quality_is_scale_and_rotation_invariant() -> Result<(), MeshError> {
+    // 以正四面体解析值为基准，角度换算与平移相减给舍入误差留出余量。
+    for scale in [1e-100, 1., 1e100] {
+        let points = regular_points()
+            .map(|[x, y, z]| [100. - 7. * y, 300. + 7. * x, -40. + 7. * z].map(|v| v * scale));
+        let sample = metrics(points)?;
+        assert!((sample.min_dihedral_degrees - (1.0_f64 / 3.).acos().to_degrees()).abs() < 1e-10);
+        assert!((sample.radius_ratio - 1.).abs() < 1e-12);
+    }
+    Ok(())
+}
+
+#[test]
+fn rejects_invalid_input_and_identifies_slivers() -> Result<(), MeshError> {
+    let mut points = regular_points().to_vec();
+    points.push([0.5, 0.3, 0.001]);
+    let quality = tet_quality(&points, &[[0, 1, 2, 3], [0, 1, 2, 4]])?;
+    assert_eq!(
+        (
+            quality.worst_dihedral_element,
+            quality.worst_radius_ratio_element
+        ),
+        (1, 1)
+    );
+    assert!(quality.min_dihedral_degrees.min < 1. && quality.radius_ratio.max > 100.);
+    for cell in [[0, 1, 2, 2], [0, 1, 3, 2]] {
+        assert_eq!(
+            tet_quality(&points, &[cell]),
+            Err(MeshError::InvalidTet { cell: 0 })
+        );
+    }
+    let mut invalid = regular_points();
+    invalid[2][1] = f64::NAN;
+    assert_eq!(metrics(invalid), Err(MeshError::NonFinitePoint { node: 2 }));
+    assert_eq!(tet_quality(&points, &[]), Err(MeshError::EmptyMesh));
+    Ok(())
+}
+
+#[test]
+fn parallel_report_preserves_ties_and_the_first_error() -> Result<(), MeshError> {
+    let mut points = regular_points().to_vec();
+    points.push([0.5, 0.3, 0.001]);
+    let mut cells = [[0, 1, 2, 3]; 9];
+    cells[5][3] = 4;
+    let threads = NonZeroUsize::MIN.saturating_add(3);
+    let serial = tet_quality(&points, &cells)?;
+    let parallel = tet_quality_with_threads(&points, &cells, threads)?;
+    for report in [serial, parallel] {
+        assert_eq!(
+            (
+                report.worst_dihedral_element,
+                report.worst_radius_ratio_element
+            ),
+            (5, 5)
+        );
+    }
+    // atan2 的末位可随实现变化，度数换算后容许约十个机器精度的舍入差。
+    let a = serial.min_dihedral_degrees;
+    let b = parallel.min_dihedral_degrees;
+    for (x, y) in [
+        (a.min, b.min),
+        (a.p05, b.p05),
+        (a.p50, b.p50),
+        (a.p95, b.p95),
+        (a.max, b.max),
+    ] {
+        assert!((x - y).abs() <= 16.0 * f64::EPSILON * x.abs());
+    }
+    assert_eq!(serial.radius_ratio, parallel.radius_ratio);
+    assert_eq!(
+        tet_quality(&points, &cells[..4])?.worst_radius_ratio_element,
+        0
+    );
+    cells[4][3] = 2;
+    cells[7][3] = 5;
+    assert_eq!(
+        tet_quality_with_threads(&points, &cells, threads),
+        Err(MeshError::InvalidTet { cell: 4 })
+    );
+    assert_eq!(
+        tet_quality(&points, &cells),
+        Err(MeshError::InvalidTet { cell: 4 })
+    );
+    Ok(())
+}
+
+#[test]
+fn thin_tet_has_representable_normals() -> Result<(), MeshError> {
+    let sample = metrics([[0., 0., 0.], [1., 0., 0.], [0., 1., 0.], [0., 0., 1e-170]])?;
+    assert!(sample.min_dihedral_degrees > 0. && sample.min_dihedral_degrees < 1e-166);
+    assert!(sample.radius_ratio > 1e169 && sample.radius_ratio < 1e170);
+    Ok(())
+}

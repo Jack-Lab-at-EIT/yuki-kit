@@ -8,6 +8,8 @@ use yuki_xtask::layering::{self, LayerSpec, LayeringPolicy};
 use yuki_xtask::paths::Project;
 use yuki_xtask::{Result, command, hooks, report_exit, run_clippy, run_format, test_scope};
 
+mod ci_test;
+
 const XTASK_PACKAGE: &str = "xtask";
 const HOOK_BINARY: &str = "kit-git-hook";
 const COVERAGE_BASELINE_PCT: f64 = 85.0;
@@ -15,6 +17,12 @@ const COVERAGE_BASELINE_PCT: f64 = 85.0;
 // 与 ai-docs/standards/layering.md 的允许边一同维护。
 const LAYERING_POLICY: LayeringPolicy = LayeringPolicy {
     layers: &[
+        LayerSpec {
+            package: "cae-mesh",
+            rank: 1,
+            allowed: &[],
+            zero_required_dependencies: true,
+        },
         LayerSpec {
             package: "yuki-platform",
             rank: 1,
@@ -40,7 +48,7 @@ const LAYERING_POLICY: LayeringPolicy = LayeringPolicy {
 };
 
 const MIRI_SPEC: MiriSpec<'static> = MiriSpec {
-    lib_packages: &["yuki-xtask"],
+    lib_packages: &["cae-mesh", "yuki-xtask"],
     bin_targets: &[],
 };
 
@@ -75,21 +83,7 @@ fn dispatch() -> Result {
             run_format(&project, true)?;
             layering::check(&project, &LAYERING_POLICY)?;
             run_clippy(&project, &[], true)?;
-            command::run(project.cargo().args(["test", "--locked", "--workspace"]))?;
-            command::run(project.cargo().args([
-                "test",
-                "--locked",
-                "-p",
-                "yuki-platform",
-                "--all-features",
-            ]))?;
-            command::run(project.cargo().args([
-                "test",
-                "--locked",
-                "-p",
-                "yuki-xtask",
-                "--all-features",
-            ]))?;
+            ci_test::run_full(&project)?;
             hooks::check_build(&project, XTASK_PACKAGE, HOOK_BINARY, true)
         }
         Some("ub-check") => {
@@ -114,6 +108,7 @@ fn dispatch() -> Result {
             XTASK_PACKAGE,
             HOOK_BINARY,
         ),
+        Some("ci-test") => ci_test::run(&project, ci_test::parse_base_args(&args[1..])?),
         Some("hooks") => match &args[1..] {
             [sub] if sub == "install" => hooks::install(&project, XTASK_PACKAGE, HOOK_BINARY, true),
             [sub] if sub == "check" => {
@@ -165,7 +160,7 @@ fn run_miri(project: &Project) -> Result {
 }
 
 fn usage() -> &'static str {
-    "用法：cargo <format|lint|quality|ub-check|coverage|dependency-audit|test-plan|verify-changed|hooks>\n\
+    "用法：cargo <format|lint|quality|ub-check|coverage|dependency-audit|test-plan|verify-changed|ci-test|hooks>\n\
      - cargo format [--check]\n\
      - cargo lint [layering|clippy] --check\n\
      - cargo quality\n\
@@ -174,6 +169,7 @@ fn usage() -> &'static str {
      - cargo dependency-audit\n\
      - cargo test-plan [--base <ref>]\n\
      - cargo verify-changed [--base <ref>]\n\
+     - cargo ci-test [--base <ref>]\n\
      - cargo hooks <install|check>\n\
      - cargo run --locked -p xtask --features <llvm|qt> -- assets <llvm|qt> [--extractor <路径>]"
 }

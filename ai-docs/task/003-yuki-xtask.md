@@ -6,7 +6,7 @@
 
 ## 目标与范围
 
-先在 kit 增加 `crates/yuki-xtask/` 库，建立 Cargo 元数据、参数化 Rust 分层和工作区反向依赖闭包。加入 kit 自己的 Cargo 质量入口以接通 Aoidos Kit 的 CI 和 hooks。Panta 的分层检查和选测是首批产品调用点，接入分支由任务 004 完成。 [工具库契约](../architecture/xtask.md)
+先在 kit 增加 `crates/yuki-xtask/` 库，建立 Cargo 元数据、参数化 Rust 分层和工作区反向依赖闭包。加入 kit 自己的 Cargo 质量入口以接通 Aoidos Kit 的 CI 和 hooks。Panta 的分层检查和选测是首批产品调用点，接入分支由任务 004 完成。 [工具库契约](../architecture/yuki-xtask.md)
 
 ## 实施与验收
 

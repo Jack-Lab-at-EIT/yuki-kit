@@ -4,9 +4,10 @@
 
 | Crate | 职责 |
 | --- | --- |
-| `yuki-platform` | 宿主、文件、进程及可选系统能力 |
-| `yuki-xtask` | Cargo 元数据、依赖分层、增量验证和开发工具 |
-| `xtask` | 本仓库质量检查和 Git hooks 入口 |
+| [`cae-mesh`](ai-docs/architecture/cae-mesh.md) | 线性四面体质量、外边界和截面 |
+| [`yuki-platform`](ai-docs/architecture/yuki-platform.md) | 宿主、文件、进程及可选系统能力 |
+| [`yuki-xtask`](ai-docs/architecture/yuki-xtask.md) | Cargo 元数据、依赖分层、增量验证和开发工具 |
+| [`xtask`](ai-docs/architecture/xtask.md) | 本仓库质量检查和 Git hooks 入口 |
 
 ```sh
 cargo hooks install

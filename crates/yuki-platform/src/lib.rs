@@ -4,6 +4,7 @@ use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
 
+pub mod budget;
 #[cfg(all(feature = "crash-reporting", any(unix, windows)))]
 #[allow(unsafe_code)]
 pub mod crash;

@@ -6,7 +6,7 @@
 
 ## 目标与范围
 
-在 `yuki-kit` 建立 Cargo 工作区，首个基础库为 `yuki-platform`，工程工具按任务 003 接入。迁入 Panta 已有实现与测试，保留平台行为和公开签名。本轮随着平台库建立工作区，并以 Aoidos Kit 为基线接入三平台 CI、nightly 和 Rust Git hooks。仓库协作规则与 Panta 对齐。产品接入由 [002](002-panta-integration.md) 跟进。 [平台契约](../architecture/platform.md) · [分层与依赖](../standards/layering.md)
+在 `yuki-kit` 建立 Cargo 工作区，首个基础库为 `yuki-platform`，工程工具按任务 003 接入。迁入 Panta 已有实现与测试，保留平台行为和公开签名。本轮随着平台库建立工作区，并以 Aoidos Kit 为基线接入三平台 CI、nightly 和 Rust Git hooks。仓库协作规则与 Panta 对齐。产品接入由 [002](002-panta-integration.md) 跟进。 [平台契约](../architecture/yuki-platform.md) · [分层与依赖](../standards/layering.md)
 
 ## 实施与验收
 

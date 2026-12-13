@@ -6,7 +6,7 @@
 
 ## 目标与范围
 
-先完成 kit 库和验证，再优化 Panta。用同一份 Cargo 元数据实现支撑 Rust 分层与增量选测，由 `panta-xtask` 保留入口和产品策略；集成任务登记于 Panta 任务 [216](https://github.com/Jack-Lab-at-EIT/panta/blob/main/ai-docs/task/216-yuki-kit-integration.md)。 [工具库契约](../architecture/xtask.md) · [版本策略](../architecture/consumer-integration.md)
+先完成 kit 库和验证，再优化 Panta。用同一份 Cargo 元数据实现支撑 Rust 分层与增量选测，由 `panta-xtask` 保留入口和产品策略；集成任务登记于 Panta 任务 [216](https://github.com/Jack-Lab-at-EIT/panta/blob/main/ai-docs/task/216-yuki-kit-integration.md)。 [工具库契约](../architecture/yuki-xtask.md) · [版本策略](../architecture/consumer-integration.md)
 
 ## 实施与验收
 

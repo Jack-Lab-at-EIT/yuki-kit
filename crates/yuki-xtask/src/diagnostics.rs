@@ -1,18 +1,16 @@
 //! 运行 Miri、依赖审计（`cargo-deny`）与行覆盖率基线统计（`cargo-llvm-cov`）。
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
-use crate::metadata::WorkspaceMetadata;
-use crate::paths::Project;
+use crate::metadata::{self, WorkspaceMetadata};
+use crate::paths::{self, Project};
 use crate::tools::{CARGO_DENY, LLVM_COV, NIGHTLY, install_lock};
 use crate::{Result, command};
-
-const TEST_SOURCES: &str = r"(^|[/\\])(tests[/\\]|tests?\.rs$)";
 
 /// Miri 检查目标配置。
 #[derive(Clone, Copy, Debug)]
@@ -146,19 +144,48 @@ pub fn coverage(project: &Project, baseline_pct: f64) -> Result {
             "--workspace",
             "--all-features",
             "--json",
-            "--ignore-filename-regex",
-            TEST_SOURCES,
             "--output-path",
         ])
         .arg(&report_path);
     command::run(&mut cmd)?;
 
-    let metadata = WorkspaceMetadata::load_no_deps_locked(project)?;
+    let raw_metadata = metadata::load_raw_locked(project, "--all-features")?;
+    let mut metadata = metadata::parse_workspace_metadata(&raw_metadata)?;
+    let excluded = retain_coverage_targets(&mut metadata, &raw_metadata)?;
     let report: Value = serde_json::from_slice(&fs::read(&report_path)?)?;
-    let summary = format_coverage_summary(&report, &metadata, baseline_pct)?;
+    let summary = summarize(&report, &metadata, baseline_pct, Some(&excluded))?;
     fs::write(&summary_path, &summary)?;
     print!("{summary}");
     Ok(())
+}
+
+fn retain_coverage_targets(
+    metadata: &mut WorkspaceMetadata,
+    raw: &Value,
+) -> Result<BTreeSet<PathBuf>> {
+    let mut excluded = BTreeSet::new();
+    for package in metadata::required_array(raw, "packages")? {
+        let id = metadata::required_string(package, "id")?;
+        let Some(member) = metadata.packages.iter_mut().find(|member| member.id == id) else {
+            continue;
+        };
+        member.targets.clear();
+        for target in metadata::required_array(package, "targets")? {
+            let source = PathBuf::from(metadata::required_string(target, "src_path")?);
+            let kinds = metadata::required_array(target, "kind")?;
+            if kinds.iter().any(|kind| {
+                matches!(
+                    kind.as_str(),
+                    Some("test" | "custom-build" | "bench" | "example")
+                )
+            }) {
+                excluded.insert(paths::normalize_path(&source));
+            } else {
+                member.targets.push(source);
+            }
+        }
+    }
+    Ok(excluded)
 }
 
 fn active_toolchain(project: &Project) -> Result<String> {
@@ -221,11 +248,20 @@ fn install_rustup_components(project: &Project, toolchain: &str, components: &[&
 /// 纯函数汇总 LLVM JSON 覆盖率报告中的按包与全仓行覆盖率。
 ///
 /// # Errors
-/// 报告缺少 `data[0].files` 字段时返回错误。
+/// 报告缺少必需字段、计数无效或累加溢出时返回错误。
 pub fn format_coverage_summary(
     report: &Value,
     metadata: &WorkspaceMetadata,
     baseline_pct: f64,
+) -> std::result::Result<String, String> {
+    summarize(report, metadata, baseline_pct, None)
+}
+
+fn summarize(
+    report: &Value,
+    metadata: &WorkspaceMetadata,
+    baseline_pct: f64,
+    excluded: Option<&BTreeSet<PathBuf>>,
 ) -> std::result::Result<String, String> {
     let files = report["data"]
         .as_array()
@@ -239,50 +275,87 @@ pub fn format_coverage_summary(
         .map(|pkg| (pkg.name.as_str(), (0, 0)))
         .collect();
 
+    // 其他成员也可能把当前成员测试目录里的文件声明为生产入口。
+    let production_targets: BTreeSet<_> = metadata
+        .packages
+        .iter()
+        .flat_map(|package| &package.targets)
+        .map(|target| paths::normalize_path(target))
+        .collect();
     for file in files {
-        let Some(filename) = file["filename"].as_str() else {
+        let filename = file["filename"]
+            .as_str()
+            .ok_or_else(|| "LLVM 覆盖率报告的 file 缺少 filename 字符串".to_owned())?;
+        let path = paths::normalize_path(Path::new(filename));
+        // 覆盖率只记一次。成员目录内归最深包，目录外目标按
+        // workspace metadata 顺序选择第一个声明该源文件的成员。
+        let Some(owner) = metadata.package_for_path(&path) else {
             continue;
         };
-        let path = Path::new(filename);
-        let Some(pkg) = metadata.package_for_path(path) else {
+        let relative = path
+            .strip_prefix(paths::normalize_path(&owner.directory))
+            .unwrap_or_else(|_| Path::new(path.file_name().unwrap_or_default()));
+        if !production_targets.contains(&path)
+            && (is_test_source(relative)
+                || relative == Path::new("build.rs")
+                || excluded.is_some_and(|files| files.contains(&path)))
+        {
             continue;
-        };
-        let covered = file["summary"]["lines"]["covered"].as_u64().unwrap_or(0);
-        let count = file["summary"]["lines"]["count"].as_u64().unwrap_or(0);
-        if let Some(totals) = per_package.get_mut(pkg.name.as_str()) {
-            totals.0 += covered;
-            totals.1 += count;
         }
+        let name = owner.name.as_str();
+        let lines = file
+            .get("summary")
+            .and_then(|summary| summary.get("lines"))
+            .ok_or_else(|| format!("LLVM 覆盖率文件缺少 summary.lines：{filename}"))?;
+        let covered = lines["covered"]
+            .as_u64()
+            .ok_or_else(|| format!("LLVM 覆盖率文件缺少有效的 lines.covered：{filename}"))?;
+        let count = lines["count"]
+            .as_u64()
+            .ok_or_else(|| format!("LLVM 覆盖率文件缺少有效的 lines.count：{filename}"))?;
+        if covered > count {
+            return Err(format!(
+                "{filename} 的已覆盖行数 {covered} 超出总行数 {count}"
+            ));
+        }
+        let totals = per_package.entry(name).or_default();
+        totals.0 = totals.0.checked_add(covered).ok_or("包覆盖行数溢出")?;
+        totals.1 = totals.1.checked_add(count).ok_or("包总行数溢出")?;
     }
 
     let mut total_covered = 0u64;
     let mut total_count = 0u64;
-    let mut out = format!("Rust 行覆盖率基线报告（基准 {baseline_pct:.1}%）：\n");
+    let mut out = format!("Rust 行覆盖率基线报告（含内联测试，基准 {baseline_pct:.1}%）：\n");
     for (name, (covered, count)) in &per_package {
-        total_covered += covered;
-        total_count += count;
-        let pct = percentage(*covered, *count);
+        total_covered = total_covered
+            .checked_add(*covered)
+            .ok_or("工作区覆盖行数溢出")?;
+        total_count = total_count.checked_add(*count).ok_or("工作区总行数溢出")?;
+        write_coverage_row(&mut out, name, *covered, *count, baseline_pct);
+    }
+    write_coverage_row(&mut out, "TOTAL", total_covered, total_count, baseline_pct);
+    Ok(out)
+}
+
+fn is_test_source(path: &Path) -> bool {
+    path.components()
+        .any(|component| component.as_os_str() == "tests")
+        || matches!(
+            path.file_name().and_then(|name| name.to_str()),
+            Some("test.rs" | "tests.rs")
+        )
+}
+
+fn write_coverage_row(out: &mut String, name: &str, covered: u64, count: u64, baseline_pct: f64) {
+    if count == 0 {
+        let _ = writeln!(out, "  {name:<20} {covered:>5}/{count:<5} (无可执行行)");
+    } else {
+        let pct = covered as f64 / count as f64 * 100.0;
         let delta = pct - baseline_pct;
         let _ = writeln!(
             out,
             "  {name:<20} {covered:>5}/{count:<5} ({pct:5.1}%, 差值 {delta:+5.1}%)"
         );
-    }
-    let total_pct = percentage(total_covered, total_count);
-    let total_delta = total_pct - baseline_pct;
-    let _ = writeln!(
-        out,
-        "  {:<20} {total_covered:>5}/{total_count:<5} ({total_pct:5.1}%, 差值 {total_delta:+5.1}%)",
-        "TOTAL"
-    );
-    Ok(out)
-}
-
-fn percentage(covered: u64, count: u64) -> f64 {
-    if count == 0 {
-        100.0
-    } else {
-        (covered as f64 / count as f64) * 100.0
     }
 }
 
@@ -377,6 +450,139 @@ mod tests {
         assert!(outer.contains("5/10"), "{summary}");
         assert!(!outer.contains("9/10"), "{summary}");
         assert!(child.contains("9/10"), "{summary}");
+        Ok(())
+    }
+
+    #[test]
+    fn shared_target_uses_deepest_directory_then_first_external_owner() -> Result<(), String> {
+        let metadata = WorkspaceMetadata {
+            packages: vec![
+                WorkspacePackage {
+                    id: "outer#0.1.0".into(),
+                    name: "outer".into(),
+                    source: None,
+                    manifest_path: "/repo/crates/outer/Cargo.toml".into(),
+                    directory: "/repo/crates/outer".into(),
+                    targets: vec![
+                        "/repo/crates/outer/child/tests/shared.rs".into(),
+                        "/repo/shared/entry.rs".into(),
+                    ],
+                    dependencies: Vec::new(),
+                },
+                WorkspacePackage {
+                    id: "child#0.1.0".into(),
+                    name: "child".into(),
+                    source: None,
+                    manifest_path: "/repo/crates/outer/child/Cargo.toml".into(),
+                    directory: "/repo/crates/outer/child".into(),
+                    targets: vec!["/repo/shared/entry.rs".into()],
+                    dependencies: Vec::new(),
+                },
+            ],
+        };
+        let report = json!({"data": [{"files": [
+            {"filename": "/repo/crates/outer/child/tests/shared.rs", "summary": {"lines": {"covered": 3, "count": 4}}},
+            {"filename": "/repo/shared/entry.rs", "summary": {"lines": {"covered": 7, "count": 8}}}
+        ]}]});
+
+        let summary = format_coverage_summary(&report, &metadata, 85.0)?;
+        let outer = summary
+            .lines()
+            .find(|line| line.starts_with("  outer "))
+            .ok_or("missing outer row")?;
+        let child = summary
+            .lines()
+            .find(|line| line.starts_with("  child "))
+            .ok_or("missing child row")?;
+        assert!(outer.contains("7/8"), "{summary}");
+        assert!(child.contains("3/4"), "{summary}");
+        Ok(())
+    }
+
+    #[test]
+    fn rejects_package_count_overflow() -> Result<(), String> {
+        let metadata = WorkspaceMetadata {
+            packages: vec![WorkspacePackage {
+                id: "demo#0.1.0".into(),
+                name: "demo".into(),
+                source: None,
+                manifest_path: "/repo/demo/Cargo.toml".into(),
+                directory: "/repo/demo".into(),
+                targets: Vec::new(),
+                dependencies: Vec::new(),
+            }],
+        };
+        let report = json!({"data": [{"files": [
+            {"filename": "/repo/demo/a.rs", "summary": {"lines": {"covered": 0, "count": u64::MAX}}},
+            {"filename": "/repo/demo/b.rs", "summary": {"lines": {"covered": 0, "count": 1}}}
+        ]}]});
+        let error = match format_coverage_summary(&report, &metadata, 85.0) {
+            Ok(_) => return Err("package line total must reject overflow".into()),
+            Err(error) => error,
+        };
+        assert!(error.contains("包总行数溢出"), "{error}");
+        Ok(())
+    }
+
+    #[test]
+    fn rejects_workspace_count_overflow_across_packages() -> Result<(), String> {
+        let metadata = WorkspaceMetadata {
+            packages: vec![
+                WorkspacePackage {
+                    id: "first#0.1.0".into(),
+                    name: "first".into(),
+                    source: None,
+                    manifest_path: "/repo/first/Cargo.toml".into(),
+                    directory: "/repo/first".into(),
+                    targets: Vec::new(),
+                    dependencies: Vec::new(),
+                },
+                WorkspacePackage {
+                    id: "second#0.1.0".into(),
+                    name: "second".into(),
+                    source: None,
+                    manifest_path: "/repo/second/Cargo.toml".into(),
+                    directory: "/repo/second".into(),
+                    targets: Vec::new(),
+                    dependencies: Vec::new(),
+                },
+            ],
+        };
+        let report = json!({"data": [{"files": [
+            {"filename": "/repo/first/a.rs", "summary": {"lines": {"covered": 0, "count": u64::MAX}}},
+            {"filename": "/repo/second/b.rs", "summary": {"lines": {"covered": 0, "count": 1}}}
+        ]}]});
+        let error = match format_coverage_summary(&report, &metadata, 85.0) {
+            Ok(_) => return Err("workspace line total must reject overflow".into()),
+            Err(error) => error,
+        };
+        assert!(error.contains("工作区总行数溢出"), "{error}");
+        Ok(())
+    }
+
+    #[test]
+    fn reports_packages_without_executable_lines() -> Result<(), String> {
+        let metadata = WorkspaceMetadata {
+            packages: vec![WorkspacePackage {
+                id: "demo#0.1.0".into(),
+                name: "demo".into(),
+                source: None,
+                manifest_path: "/repo/demo/Cargo.toml".into(),
+                directory: "/repo/demo".into(),
+                targets: Vec::new(),
+                dependencies: Vec::new(),
+            }],
+        };
+        let report = json!({"data": [{"files": [
+            {"filename": "/repo/demo/src/lib.rs", "summary": {"lines": {"covered": 0, "count": 0}}}
+        ]}]});
+        let summary = format_coverage_summary(&report, &metadata, 85.0)?;
+        assert!(summary.contains("0/0"), "{summary}");
+        assert!(summary.contains("无可执行行"), "{summary}");
+        assert!(
+            !summary.contains("NaN") && !summary.contains("100.0%"),
+            "{summary}"
+        );
         Ok(())
     }
 }

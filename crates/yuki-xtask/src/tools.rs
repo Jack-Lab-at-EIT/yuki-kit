@@ -238,23 +238,36 @@ pub fn install_lock(project: &Project, name: &str) -> Result<InstallLock> {
 /// 锁目录创建失败或等待锁超时时返回错误。
 pub(crate) fn install_lock_in(locks_dir: &Path, name: &str) -> Result<InstallLock> {
     fs::create_dir_all(locks_dir)?;
-    let path = locks_dir.join(format!("{name}.lock"));
+    acquire_lock(&locks_dir.join(format!("{name}.lock")), LOCK_TIMEOUT)
+}
+
+fn acquire_lock(path: &Path, timeout: Duration) -> Result<InstallLock> {
     let started = Instant::now();
+    let timed_out = || {
+        io::Error::new(
+            io::ErrorKind::TimedOut,
+            format!("等待安装锁超时（{}）", path.display()),
+        )
+    };
     loop {
+        if started.elapsed() >= timeout {
+            return Err(timed_out().into());
+        }
         let file = OpenOptions::new()
             .read(true)
             .write(true)
             .create(true)
             .truncate(false)
-            .open(&path)?;
+            .open(path)?;
         match file.try_lock() {
+            Ok(()) if started.elapsed() >= timeout => return Err(timed_out().into()),
             Ok(()) => return Ok(InstallLock { _file: file }),
             Err(std::fs::TryLockError::WouldBlock) => {
-                if started.elapsed() >= LOCK_TIMEOUT {
-                    return Err(format!("等待安装锁超时（{}）", path.display()).into());
-                }
+                let remaining = timeout.saturating_sub(started.elapsed());
                 drop(file);
-                std::thread::sleep(Duration::from_millis(200));
+                std::thread::sleep(
+                    (remaining / 2).clamp(Duration::from_millis(1), Duration::from_millis(200)),
+                );
             }
             Err(std::fs::TryLockError::Error(error)) => return Err(error.into()),
         }
@@ -566,10 +579,13 @@ pub fn verify_sha256(path: &Path, expected_hex: &str) -> Result {
 
 /// 在给定超时内通过 `curl` 下载文件至同目录临时路径，校验 SHA-256 后原子落位至 `destination`。
 ///
-/// 若目标文件已存在且校验通过，则直接复用不重复下载。
+/// 已校验的缓存直接复用。未命中时按文件名在目标父目录的
+/// `.yuki-download-locks` 中持久保留锁文件，等待同目标下载后复查缓存。
+/// 此目录名保留给锁使用，不能作为新的下载文件名。
+/// 等锁和启动下载共用超时预算，最终校验与发布不受此时限约束。
 ///
 /// # Errors
-/// 下载超时、失败、SHA-256 不匹配或重命名失败时返回错误，且不污染已有目标文件。
+/// 等锁或下载超时、下载失败、SHA-256 不匹配或重命名失败时返回错误，且不污染已有目标文件。
 #[cfg(feature = "download")]
 pub fn download_and_verify(
     project: &Project,
@@ -578,21 +594,61 @@ pub fn download_and_verify(
     expected_sha256: &str,
     timeout: Duration,
 ) -> Result {
+    let started = Instant::now();
     let destination = std::path::absolute(destination)?;
     if destination.is_file() && verify_sha256(&destination, expected_sha256).is_ok() {
         return Ok(());
     }
+    download_after_miss(
+        project,
+        url,
+        &destination,
+        expected_sha256,
+        started,
+        timeout,
+    )
+}
+
+#[cfg(feature = "download")]
+fn download_after_miss(
+    project: &Project,
+    url: &str,
+    destination: &Path,
+    expected_sha256: &str,
+    started: Instant,
+    timeout: Duration,
+) -> Result {
     let parent = destination.parent().ok_or("下载目标路径缺少父目录")?;
-    fs::create_dir_all(parent)?;
-    let staging = Staging::create(parent, "download")?;
     let file_name = destination.file_name().ok_or("下载目标路径缺少文件名")?;
+    const LOCK_DIRECTORY: &str = ".yuki-download-locks";
+    if file_name.eq_ignore_ascii_case(LOCK_DIRECTORY) {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "下载目标与锁目录同名").into());
+    }
+    let locks = parent.join(LOCK_DIRECTORY);
+    fs::create_dir_all(&locks)?;
+    let _lock = acquire_lock(
+        &locks.join(file_name),
+        timeout.saturating_sub(started.elapsed()),
+    )?;
+    if destination.is_file() && verify_sha256(destination, expected_sha256).is_ok() {
+        return Ok(());
+    }
+    let staging = Staging::create(parent, "download")?;
     let pending = staging.path().join(file_name);
 
     let mut cmd = project.command("curl");
     cmd.args(["-fsSL", "--retry", "3", "--output"])
         .arg(&pending)
         .arg(url);
-    command::timed(&mut cmd, timeout)?;
+    let remaining = timeout.saturating_sub(started.elapsed());
+    if remaining.is_zero() {
+        return Err(io::Error::new(
+            io::ErrorKind::TimedOut,
+            format!("下载超时：{}", destination.display()),
+        )
+        .into());
+    }
+    command::timed(&mut cmd, remaining)?;
     verify_sha256(&pending, expected_sha256)?;
     fs::rename(&pending, destination)?;
     Ok(())
@@ -601,6 +657,28 @@ pub fn download_and_verify(
 #[cfg(all(test, feature = "download"))]
 mod tests {
     use super::sha256_bytes;
+
+    #[cfg(not(miri))]
+    #[test]
+    fn rechecks_publication_between_cache_miss_and_lock_acquisition() -> crate::Result {
+        use super::{Duration, Instant, Project, Staging, download_after_miss};
+        let fixture = Staging::create(&std::env::temp_dir(), "download-recheck")?;
+        let project = Project::from_root(fixture.path().to_owned())?;
+        let destination = fixture.path().join("asset");
+        // 精确构造另一写者在首次未命中后完成发布的状态，不依赖线程调度。
+        std::fs::write(&destination, b"published")?;
+        download_after_miss(
+            &project,
+            "file:///missing",
+            &destination,
+            &sha256_bytes(b"published"),
+            Instant::now(),
+            Duration::from_secs(5),
+        )?;
+        assert!(fixture.path().join(".yuki-download-locks/asset").is_file());
+        assert_eq!(std::fs::read(destination)?, b"published");
+        Ok(())
+    }
 
     #[test]
     fn computes_standard_sha256_hex_digest() {

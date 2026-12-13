@@ -1,11 +1,11 @@
 //! 按变更路径与 Cargo 反向依赖闭包计算最小测试与验证范围。
 
-use std::collections::BTreeSet;
-use std::path::Path;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
 
 use crate::layering::LayeringPolicy;
 use crate::metadata::{self, WorkspaceMetadata};
-use crate::paths::Project;
+use crate::paths::{self, Project};
 use crate::{Result, command, hooks, layering, run_clippy, run_format};
 
 /// 根据变更路径集合计算出的增量验证计划。
@@ -167,39 +167,77 @@ fn plan_for_paths_inner<'a>(
     };
 
     let mut direct_packages = BTreeSet::new();
+
+    // 先把索引路径规范化为 PathBuf，之后直接沿变更路径祖先查找。
+    let root = paths::normalize_path(root);
+    let member_directories: BTreeMap<PathBuf, &str> = metadata
+        .packages
+        .iter()
+        .map(|package| {
+            let directory = paths::normalize_path(&package.directory);
+            (directory, package.name.as_str())
+        })
+        .collect();
+
+    let mut target_owners = BTreeMap::<PathBuf, BTreeSet<&str>>::new();
+    for package in &metadata.packages {
+        for target in &package.targets {
+            let target = paths::normalize_path(target);
+            target_owners
+                .entry(target)
+                .or_default()
+                .insert(package.name.as_str());
+        }
+    }
+
     for raw in changed_paths {
-        let normalized = raw.replace('\\', "/");
-        if normalized.ends_with(".md") || normalized == "LICENSE" {
+        // Git 路径使用 `/`；Windows 下兼容反斜杠输入，Unix 下将反斜杠保留为文件名字符。
+        let relative_path = Path::new(raw);
+        let changed_path = paths::normalize_path(&root.join(relative_path));
+        if raw.ends_with(".md") || raw == "LICENSE" {
             continue;
         }
         plan.docs_only = false;
 
-        if normalized.starts_with(".githooks/") {
+        if let Some(owners) = target_owners.get(&changed_path) {
+            direct_packages.extend(owners.iter().copied());
+        }
+
+        if relative_path.starts_with(".githooks") {
             plan.hooks = true;
             continue;
         }
-        if matches!(
-            normalized.as_str(),
-            "Cargo.toml"
-                | "Cargo.lock"
-                | "rust-toolchain.toml"
-                | "deny.toml"
-                | ".cargo/config.toml"
-        ) || normalized.starts_with(".github/")
-        {
+        let is_global_input = [
+            Path::new("Cargo.toml"),
+            Path::new("Cargo.lock"),
+            Path::new("rust-toolchain.toml"),
+            Path::new("deny.toml"),
+            Path::new(".cargo/config.toml"),
+        ]
+        .contains(&relative_path)
+            || relative_path.starts_with(".github");
+        if is_global_input {
             plan.full_scope = true;
             continue;
         }
-        let changed_path = root.join(&normalized);
-        let affected = metadata.packages_affected_by_path(&changed_path);
-        plan.full_scope |= affected.is_empty();
-        for package in affected {
-            if package.name == "xtask" || package.name == "yuki-xtask" {
-                plan.hooks = true;
+
+        let mut owned = target_owners.contains_key(&changed_path);
+        for ancestor in changed_path.ancestors() {
+            if let Some(package) = member_directories.get(ancestor) {
+                direct_packages.insert(*package);
+                owned = true;
+                break;
             }
-            direct_packages.insert(package.name.as_str());
+        }
+        if !owned {
+            // 无法归属到成员目录或显式 target 的文件，按全工作区保守验证。
+            plan.full_scope = true;
         }
     }
+
+    plan.hooks |= direct_packages
+        .iter()
+        .any(|package| *package == "xtask" || *package == "yuki-xtask");
 
     if plan.full_scope {
         for pkg in &metadata.packages {
@@ -363,5 +401,89 @@ mod tests {
         assert!(plan.packages.contains("outer"));
         assert!(plan.packages.contains("child"));
         assert!(plan.packages.contains("consumer"));
+    }
+
+    #[test]
+    fn external_target_selects_its_package_and_reverse_dependents() {
+        let mut metadata = sample_metadata();
+        metadata.packages[0]
+            .targets
+            .push(PathBuf::from("/repo/tools/platform-entry.rs"));
+
+        let plan = plan_for_paths(
+            &["tools/platform-entry.rs".to_owned()],
+            &metadata,
+            Path::new("/repo"),
+        );
+
+        assert!(!plan.full_scope);
+        assert!(plan.packages.contains("yuki-platform"));
+        assert!(plan.packages.contains("yuki-xtask"));
+        assert!(!plan.packages.contains("yuki-foundation"));
+    }
+
+    #[test]
+    fn shared_external_target_selects_every_owner_and_their_consumers() {
+        let mut metadata = sample_metadata();
+        for index in [0, 2] {
+            metadata.packages[index]
+                .targets
+                .push(PathBuf::from("/repo/tools/shared-entry.rs"));
+        }
+
+        let plan = plan_for_paths(
+            &["tools/shared-entry.rs".to_owned()],
+            &metadata,
+            Path::new("/repo"),
+        );
+
+        assert!(!plan.full_scope);
+        assert_eq!(plan.packages.len(), 3);
+        assert!(!plan.hooks);
+    }
+
+    #[test]
+    fn shared_target_selects_hooks_when_xtask_is_not_directory_owner() {
+        let mut metadata = sample_metadata();
+        let target = PathBuf::from("/repo/crates/yuki-platform/shared-entry.rs");
+        metadata.packages[0].targets.push(target.clone());
+        metadata.packages[1].targets.push(target);
+
+        let plan = plan_for_paths(
+            &["crates/yuki-platform/shared-entry.rs".to_owned()],
+            &metadata,
+            Path::new("/repo"),
+        );
+
+        assert!(!plan.full_scope);
+        assert!(plan.hooks);
+        assert!(plan.packages.contains("yuki-platform"));
+        assert!(plan.packages.contains("yuki-xtask"));
+        assert!(!plan.packages.contains("yuki-foundation"));
+    }
+
+    #[test]
+    fn unknown_path_keeps_the_conservative_full_scope_fallback() {
+        let plan = plan_for_paths(
+            &["scripts/custom-build-input".to_owned()],
+            &sample_metadata(),
+            Path::new("/repo"),
+        );
+
+        assert!(plan.full_scope);
+        assert_eq!(plan.packages.len(), 3);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn literal_backslash_in_git_path_does_not_match_package_directory() {
+        let plan = plan_for_paths(
+            &[r"crates/yuki-platform\src\path.rs".to_owned()],
+            &sample_metadata(),
+            Path::new("/repo"),
+        );
+
+        assert!(plan.full_scope);
+        assert_eq!(plan.packages.len(), 3);
     }
 }
