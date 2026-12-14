@@ -279,11 +279,20 @@ pub fn load_resolved_locked(project: &Project) -> Result<Value> {
 }
 
 fn load_raw_with(cargo: &mut Command, scope: &str, locked: bool) -> Result<Value> {
+    load_metadata_with(cargo, scope, locked, command::output)
+}
+
+pub(crate) fn load_metadata_with(
+    cargo: &mut Command,
+    scope: &str,
+    locked: bool,
+    output: impl FnOnce(&mut Command) -> Result<std::process::Output>,
+) -> Result<Value> {
     cargo.arg("metadata");
     if locked {
         cargo.arg("--locked");
     }
-    let output = command::output(cargo.args([scope, "--format-version", "1"]))?;
+    let output = output(cargo.args([scope, "--format-version", "1"]))?;
     serde_json::from_slice(&output.stdout)
         .map_err(|error| format!("无法读取 Cargo 元数据：{error}").into())
 }

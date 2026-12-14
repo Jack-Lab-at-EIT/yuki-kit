@@ -12,6 +12,8 @@
 
 `test_scope::split_l1_l2` 根据反向依赖图拆出直接包与其余传递消费者。两者互斥，`ChangePlan::packages` 保留并集。CI 的空输入、强制全量和无法分类路径使 L1 为空，L2 包含所有成员。`write_ci_plan` 使用锁定图，`write_github_outputs` 和 `to_json` 可输出计划。按包执行用 `run_clippy_locked`、`run_rust_tests_locked`，由调用方指定需要追加全 feature 验证的包。
 
+`test_scope::with_prepared_changes` 在一次调用中收集 Git 路径、读取一次 `cargo metadata --locked --all-features`，将 `PreparedChanges` 借给各选择器。已有这些输入时可直接用 `PreparedChanges::new`。分层检查可借用同一份成员和解析图。`PathIndex::owners` 分别返回精确匹配 target 的全部包名和最深目录所属包名，选测按原规则合并，其他调用方自行决定优先级。下次调用重新采集。
+
 Git 变更路径用 `test_scope::parse_git_paths` 分隔 NUL 字节。非 UTF-8 条目映射为 `NON_UTF8_PATH`，保留其他路径并触发全量选测。Git 命令失败仍返回错误。
 
 成员资格使用 Cargo 包 ID。本地声明依赖通过真实包名和路径匹配工作区成员。增量选测合并完整的锁定解析图，以包 ID 识别经 Cargo patch 解析成本地成员的依赖，保守覆盖 target、build、dev 与可选依赖。无法可靠解析元数据时返回带上下文的错误，由调用者决定中止或扩大范围，防止生成看似成功的空计划。
@@ -28,6 +30,8 @@ Git 变更路径用 `test_scope::parse_git_paths` 分隔 NUL 字节。非 UTF-8 
 | 编译数据库 | `compile_database` 读写 JSON，解析源码路径与编译器路径，支持 `arguments` 和常用的带引号命令形式 | 合并 CMake/CXX 记录，选择仓库自有翻译单元并核对工具链。 |
 
 LLVM 和 Qt 分别由 `llvm`、`qt` feature 启用官方制品目录。默认构建不选择制品。`download` feature 只提供通用下载与 SHA-256 校验；调用方显式选择制品并调用安装。LLVM 解包、Qt 组件和部署方式各自按使用场景确定。 [命令执行](../task/006-command-execution-context.md) · [安装事务](../task/007-tool-install-transaction.md) · [编译数据库](../task/008-compile-database-and-executor.md) · [可选制品供给](../task/009-optional-native-tool-assets.md)
+
+默认布局使用 `tools::install_directory_checked_in` 检查缓存内容。已有布局可用 `install_directory_checked_at` 指定可信的工具根和锁根，分别按 `name/identity` 和 `name.lock` 寻址。所有写者须共用同一把锁和校验规则。仅当 `.complete` 内容等于制品标识且只读校验通过时才无锁返回。未命中先持锁复查，暂存内容通过校验后才写标记并替换旧目录。锁目录与各工具子目录须保持隔离。
 
 下载先校验已有文件，未命中时在目标父目录的 `.yuki-download-locks/` 下按文件名加锁，持锁后复查。等待和下载共用超时预算。校验成功才替换目标，失败清理暂存。锁文件长期保留，避免竞争者锁住不同的文件。此目录名为保留名，不能用于新下载的文件。
 

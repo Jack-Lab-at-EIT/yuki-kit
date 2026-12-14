@@ -55,8 +55,47 @@ pub fn install_directory_in(
     install_directory_checked_in(cache_root, name, identity, |_| true, install)
 }
 
-pub(crate) fn install_directory_checked_in(
+/// 在 [`install_directory_in`] 的默认布局中额外校验已缓存目录和安装结果。
+///
+/// `valid` 的调用时机与约束见 [`install_directory_checked_at`]。
+///
+/// # Errors
+/// 路径组件无效、获取锁超时、安装失败、候选校验失败或发布失败时返回错误。
+pub fn install_directory_checked_in(
     cache_root: &Path,
+    name: &str,
+    identity: &str,
+    valid: impl Fn(&Path) -> bool,
+    install: impl FnOnce(&Path) -> Result,
+) -> Result<PathBuf> {
+    let installations = cache_root.join("installations");
+    install_directory_checked_at(
+        &installations.join("tools"),
+        &installations.join("locks"),
+        name,
+        identity,
+        valid,
+        install,
+    )
+}
+
+/// 在调用者指定的工具目录和锁目录中校验并按需安装。
+///
+/// 缓存位于 `tools_dir/name/identity`，锁文件为 `locks_dir/name.lock`。路径组件约束、
+/// `.complete` 内容和暂存清理规则同 [`install_directory_in`]。两个根路径相对当前目录
+/// 解析，须由调用者提供可信且一致的路径，确保锁目录与各工具子目录互不包含，
+/// 避免大小写、符号链接或 `..` 别名。所有写者须共用相同的锁路径与有效性规则。
+///
+/// 标记匹配时先无锁调用 `valid`，未命中则持锁复查。仍无效才调用 `install`，再对暂存
+/// 目录调用 `valid`，通过后才写标记并替换旧目录。校验须只读、可重复，不能依赖
+/// 目录名或完成标记。安装或校验失败保留原目录，替换期间若重命名失败可重试安装。
+///
+/// # Errors
+/// 路径组件无效、工具子目录与锁目录按路径重叠、获取锁超时、安装失败、候选校验失败
+/// 或发布失败时返回错误。
+pub fn install_directory_checked_at(
+    tools_dir: &Path,
+    locks_dir: &Path,
     name: &str,
     identity: &str,
     valid: impl Fn(&Path) -> bool,
@@ -65,14 +104,15 @@ pub(crate) fn install_directory_checked_in(
     validate_cache_component("工具名", name)?;
     validate_cache_component("制品标识", identity)?;
 
-    let installations = cache_root.join("installations");
-    let tools_dir = installations.join("tools");
     let parent = tools_dir.join(name);
+    if parent.starts_with(locks_dir) || locks_dir.starts_with(&parent) {
+        return Err("安装锁目录与工具子目录重叠".into());
+    }
     let destination = parent.join(identity);
     if completed_install(&destination, identity)? && valid(&destination) {
         return Ok(destination);
     }
-    let _lock = install_lock_in(&installations.join("locks"), name)?;
+    let _lock = install_lock_in(locks_dir, name)?;
     if completed_install(&destination, identity)? && valid(&destination) {
         return Ok(destination);
     }
@@ -353,7 +393,7 @@ mod directory_install_tests {
     use std::sync::{Arc, mpsc};
     use std::time::Duration;
 
-    use super::{Staging, install_directory_in, install_lock_in};
+    use super::{Staging, install_directory_checked_at, install_directory_in, install_lock_in};
     use crate::Result;
 
     fn fixture() -> Result<Staging> {
@@ -407,13 +447,22 @@ mod directory_install_tests {
     fn completed_cache_hit_does_not_wait_for_installation_lock() -> Result {
         let fixture = fixture()?;
         let cache_root = fixture.path().join("warm-cache");
-        let expected = install_directory_in(&cache_root, "solver", "v1", |_| Ok(()))?;
-        let lock = install_lock_in(&cache_root.join("installations/locks"), "solver")?;
+        let expected = cache_root.join("solver/v1");
+        fs::create_dir_all(&expected)?;
+        fs::write(expected.join(".complete"), "v1")?;
+        fs::write(expected.join("payload"), "ready")?;
+        let locks = cache_root.join("locks");
+        let lock = install_lock_in(&locks, "solver")?;
         let (completed, result) = mpsc::channel();
         let handle = std::thread::spawn(move || {
-            let cached = install_directory_in(&cache_root, "solver", "v1", |_| {
-                Err("完成的缓存应直接复用".into())
-            });
+            let cached = install_directory_checked_at(
+                &cache_root,
+                &locks,
+                "solver",
+                "v1",
+                |path| path.join("payload").is_file(),
+                |_| Err("完成的缓存应直接复用".into()),
+            );
             let _ = completed.send(cached.map_err(|error| error.to_string()));
         });
         let before_unlock = result.recv_timeout(Duration::from_secs(2));
@@ -426,37 +475,111 @@ mod directory_install_tests {
     }
 
     #[test]
-    fn concurrent_installers_recheck_cache_under_lock() -> Result {
+    fn concurrent_repairs_recheck_marked_cache_under_lock() -> Result {
         let fixture = fixture()?;
-        let cache_root = fixture.path().join("concurrent-cache");
-        let incomplete = cache_root.join("installations/tools/solver/v1");
-        fs::create_dir_all(&incomplete)?;
-        fs::write(incomplete.join(".complete"), "incomplete")?;
+        let tools = fixture.path().join("tools");
+        let locks = tools.join("locks");
+        let destination = tools.join("solver/v1");
+        fs::create_dir_all(&destination)?;
+        fs::write(destination.join(".complete"), "v1")?;
+        let lock = install_lock_in(&locks, "solver")?;
+        let (checked, observations) = mpsc::channel();
         let calls = Arc::new(AtomicUsize::new(0));
         let mut workers = Vec::new();
-        for _ in 0..2 {
-            let cache_root = cache_root.clone();
+        for reader in 0..2 {
+            let tools = tools.clone();
+            let locks = locks.clone();
             let calls = Arc::clone(&calls);
+            let checked = checked.clone();
             workers.push(std::thread::spawn(move || {
-                install_directory_in(&cache_root, "solver", "v1", |path| {
-                    calls.fetch_add(1, Ordering::SeqCst);
-                    std::thread::sleep(Duration::from_millis(40));
-                    fs::write(path.join("payload"), "ready")?;
-                    Ok(())
-                })
+                install_directory_checked_at(
+                    &tools,
+                    &locks,
+                    "solver",
+                    "v1",
+                    |path| {
+                        let valid = path.join("payload").is_file();
+                        let _ = checked.send((reader, valid));
+                        valid
+                    },
+                    |path| {
+                        calls.fetch_add(1, Ordering::SeqCst);
+                        fs::write(path.join("payload"), "ready")?;
+                        Ok(())
+                    },
+                )
                 .map_err(|error| error.to_string())
             }));
         }
-        let first = workers
-            .remove(0)
-            .join()
-            .map_err(|_| io::Error::other("first installer thread panicked"))??;
-        let second = workers
-            .remove(0)
-            .join()
-            .map_err(|_| io::Error::other("second installer thread panicked"))??;
-        assert_eq!(first, second);
+        // 先让两个读者都看到缺少文件的旧目录，再放行修复。
+        drop(checked);
+        let timeout = Duration::from_secs(2);
+        let mut initial = [
+            observations.recv_timeout(timeout)?,
+            observations.recv_timeout(timeout)?,
+        ];
+        initial.sort_unstable();
+        assert_eq!(initial, [(0, false), (1, false)]);
+        drop(lock);
+        for worker in workers {
+            let path = worker
+                .join()
+                .map_err(|_| io::Error::other("修复线程异常退出"))??;
+            assert_eq!(path, destination);
+        }
         assert_eq!(calls.load(Ordering::SeqCst), 1);
+        // 持锁复查旧目录、校验暂存目录、第二个读者持锁复查新目录。
+        let checks: Vec<_> = observations.into_iter().map(|(_, valid)| valid).collect();
+        assert_eq!(checks, [false, true, true]);
+        assert_eq!(fs::read(destination.join(".complete"))?, b"v1");
+        assert_eq!(fs::read(destination.join("payload"))?, b"ready");
+        Ok(())
+    }
+
+    #[test]
+    fn invalid_candidate_cleans_staging_without_publishing_or_replacing() -> Result {
+        let fixture = fixture()?;
+        let tools = fixture.path();
+        let locks = tools.join("locks");
+        let parent = tools.join("solver");
+        fs::create_dir_all(parent.join("v1"))?;
+        fs::write(parent.join("v1/.complete"), "v1")?;
+        fs::write(parent.join("v1/old"), "keep")?;
+        for identity in ["v1", "v2"] {
+            let result = install_directory_checked_at(
+                tools,
+                &locks,
+                "solver",
+                identity,
+                |path| path.join("payload").is_file(),
+                |path| {
+                    fs::write(path.join("partial"), "incomplete")?;
+                    Ok(())
+                },
+            );
+            assert_eq!(
+                result.err().ok_or("候选目录未被拒绝")?.to_string(),
+                format!("安装结果缺少必需文件：solver {identity}")
+            );
+            assert!(!parent.join(format!(".{identity}.staging")).exists());
+        }
+        assert_eq!(fs::read(parent.join("v1/old"))?, b"keep");
+        assert_eq!(fs::read(parent.join("v1/.complete"))?, b"v1");
+        assert!(!parent.join("v2").exists());
+        Ok(())
+    }
+
+    #[test]
+    fn rejects_overlapping_lock_layout_before_writing() -> Result {
+        let fixture = fixture()?;
+        let tools = fixture.path().join("tools");
+        for locks in [tools.clone(), tools.join("locks"), tools.join("locks/v1")] {
+            assert!(
+                install_directory_checked_at(&tools, &locks, "locks", "v1", |_| true, |_| Ok(()),)
+                    .is_err()
+            );
+        }
+        assert!(!tools.exists());
         Ok(())
     }
 

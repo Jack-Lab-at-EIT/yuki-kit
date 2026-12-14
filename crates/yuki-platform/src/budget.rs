@@ -21,14 +21,31 @@ pub struct ComputeBudget {
 struct Inner {
     limit: u32,
     state: Mutex<State>,
-    changed: Condvar,
 }
 
 #[derive(Debug)]
 struct State {
     available: Option<u32>,
-    next_ticket: u64,
-    waiters: VecDeque<u64>,
+    waiters: VecDeque<Arc<Waiter>>,
+}
+
+#[derive(Debug)]
+struct Waiter {
+    min: u32,
+    changed: Condvar,
+}
+
+impl State {
+    // 每个等待项仅对应一个线程。锁内检查和入睡配对，避免把通知发给非队首。
+    fn wake_ready_head(&self) {
+        if let Some(head) = self.waiters.front()
+            && self
+                .available
+                .is_some_and(|available| available >= head.min)
+        {
+            head.changed.notify_one();
+        }
+    }
 }
 
 /// 申请配额失败的原因。
@@ -63,10 +80,8 @@ impl ComputeBudget {
                 limit,
                 state: Mutex::new(State {
                     available: Some(limit),
-                    next_ticket: 0,
                     waiters: VecDeque::new(),
                 }),
-                changed: Condvar::new(),
             }),
         }
     }
@@ -87,27 +102,48 @@ impl ComputeBudget {
         max: u32,
         cancelled: impl Fn() -> bool,
     ) -> Result<ComputePermit, BudgetError> {
+        self.reserve_inner(min, max, Some(&cancelled))
+    }
+
+    /// 无取消源时按 FIFO 等待最低额度，不设置轮询定时器。
+    ///
+    /// 与 [`Self::reserve`] 共用额度范围和队列。请求无效时返回
+    /// [`BudgetError::InvalidAmount`]，等待前或等待期间停用时返回 [`BudgetError::Disabled`]。
+    pub fn reserve_blocking(&self, min: u32, max: u32) -> Result<ComputePermit, BudgetError> {
+        self.reserve_inner(min, max, None)
+    }
+
+    fn reserve_inner(
+        &self,
+        min: u32,
+        max: u32,
+        cancelled: Option<&dyn Fn() -> bool>,
+    ) -> Result<ComputePermit, BudgetError> {
         if min == 0 || min > max || max > self.inner.limit {
             return Err(BudgetError::InvalidAmount);
         }
 
-        let mut state = lock(&self.inner.state);
-        let mut ticket = state.next_ticket;
-        while state.waiters.contains(&ticket) {
-            ticket = ticket.wrapping_add(1);
-        }
-        state.next_ticket = ticket.wrapping_add(1);
-        state.waiters.push_back(ticket);
+        // 只要仍在排队，Arc 就保持身份唯一，无须分配或回绕票号。
         let mut queued = QueuedWaiter {
             inner: &self.inner,
-            ticket,
+            waiter: Arc::new(Waiter {
+                min,
+                changed: Condvar::new(),
+            }),
             active: true,
         };
+        let mut state = lock(&self.inner.state);
+        state.waiters.push_back(Arc::clone(&queued.waiter));
 
         loop {
-            drop(state);
-            let is_cancelled = cancelled();
-            state = lock(&self.inner.state);
+            let is_cancelled = if let Some(check) = cancelled {
+                drop(state);
+                let result = check();
+                state = lock(&self.inner.state);
+                result
+            } else {
+                false
+            };
 
             let error = if is_cancelled {
                 Some(BudgetError::Cancelled)
@@ -118,31 +154,36 @@ impl ComputeBudget {
             };
             if let Some(error) = error {
                 queued.remove_from(&mut state);
-                self.inner.changed.notify_all();
                 return Err(error);
             }
 
-            if state.waiters.front() == Some(&ticket)
+            if state
+                .waiters
+                .front()
+                .is_some_and(|head| Arc::ptr_eq(head, &queued.waiter))
                 && let Some(available) = state.available
                 && available >= min
             {
                 let granted = available.min(max);
                 state.available = Some(available - granted);
-                let removed = state.waiters.pop_front();
-                debug_assert_eq!(removed, Some(ticket));
-                queued.active = false;
-                self.inner.changed.notify_all();
+                queued.remove_from(&mut state);
                 return Ok(ComputePermit {
                     inner: Arc::clone(&self.inner),
                     amount: granted,
                 });
             }
 
-            (state, _) = self
-                .inner
-                .changed
-                .wait_timeout(state, CANCEL_POLL_INTERVAL)
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let changed = &queued.waiter.changed;
+            state = if cancelled.is_some() {
+                changed
+                    .wait_timeout(state, CANCEL_POLL_INTERVAL)
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .0
+            } else {
+                changed
+                    .wait(state)
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+            };
         }
     }
 
@@ -150,8 +191,11 @@ impl ComputeBudget {
     ///
     /// 停用后不会再发放额度；凭证销毁时也不会恢复额度。
     pub fn disable(&self) {
-        lock(&self.inner.state).available = None;
-        self.inner.changed.notify_all();
+        let mut state = lock(&self.inner.state);
+        state.available = None;
+        for waiter in state.waiters.drain(..) {
+            waiter.changed.notify_one();
+        }
     }
 }
 
@@ -177,22 +221,29 @@ impl Drop for ComputePermit {
         let mut state = lock(&self.inner.state);
         if let Some(available) = &mut state.available {
             *available += self.amount;
+            state.wake_ready_head();
         }
-        self.inner.changed.notify_all();
     }
 }
 
 struct QueuedWaiter<'a> {
     inner: &'a Inner,
-    ticket: u64,
+    waiter: Arc<Waiter>,
     active: bool,
 }
 
 impl QueuedWaiter<'_> {
     fn remove_from(&mut self, state: &mut State) {
-        if self.active {
-            state.waiters.retain(|&ticket| ticket != self.ticket);
-            self.active = false;
+        self.active = false;
+        if let Some(index) = state
+            .waiters
+            .iter()
+            .position(|item| Arc::ptr_eq(item, &self.waiter))
+        {
+            state.waiters.remove(index);
+            if index == 0 {
+                state.wake_ready_head();
+            }
         }
     }
 }
@@ -202,7 +253,6 @@ impl Drop for QueuedWaiter<'_> {
         if self.active {
             let mut state = lock(&self.inner.state);
             self.remove_from(&mut state);
-            self.inner.changed.notify_all();
         }
     }
 }
@@ -259,36 +309,113 @@ mod tests {
         let (head_tx, head_rx) = mpsc::channel();
         let (next_tx, next_rx) = mpsc::channel();
 
-        thread::scope(|scope| -> Result<(), Box<dyn Error>> {
-            let head_budget = budget.clone();
-            let head_flag = Arc::clone(&cancel_head);
-            scope.spawn(move || {
-                let result = head_budget.reserve(2, 2, || head_flag.load(Ordering::Acquire));
-                let _ = head_tx.send(result.map(|permit| permit.amount()));
-            });
-            assert!(wait_for_waiters(&budget, 1));
+        let head_budget = budget.clone();
+        let head_flag = Arc::clone(&cancel_head);
+        let head = thread::spawn(move || {
+            let result = head_budget.reserve(2, 2, || head_flag.load(Ordering::Acquire));
+            let _ = head_tx.send(result.map(|permit| permit.amount()));
+        });
+        assert!(wait_for_waiters(&budget, 1));
 
-            let next_budget = budget.clone();
-            scope.spawn(move || {
-                let result = next_budget.reserve(1, 1, || false);
-                let amount = result.map(|permit| {
-                    let amount = permit.amount();
-                    drop(permit);
-                    amount
-                });
-                let _ = next_tx.send(amount);
-            });
-            assert!(wait_for_waiters(&budget, 2));
-            cancel_head.store(true, Ordering::Release);
-            assert_eq!(
-                head_rx.recv_timeout(Duration::from_secs(2))?,
-                Err(BudgetError::Cancelled)
-            );
-            // 第一份凭证仍持有 1 个额度，只有取消队首才允许小请求使用剩余额度。
-            assert_eq!(next_rx.recv_timeout(Duration::from_secs(2))?, Ok(1));
-            drop(occupied);
-            Ok(())
-        })
+        let next_budget = budget.clone();
+        let next = thread::spawn(move || {
+            let result = next_budget.reserve_blocking(1, 1);
+            let _ = next_tx.send(result.map(|permit| permit.amount()));
+        });
+        assert!(wait_for_waiters(&budget, 2));
+        cancel_head.store(true, Ordering::Release);
+        assert_eq!(
+            head_rx.recv_timeout(Duration::from_secs(2))?,
+            Err(BudgetError::Cancelled)
+        );
+        // 第一份凭证仍持有 1 个额度，只有取消队首才允许小请求使用剩余额度。
+        assert_eq!(next_rx.recv_timeout(Duration::from_secs(2))?, Ok(1));
+        drop(occupied);
+        head.join().map_err(|_| "head worker panicked")?;
+        next.join().map_err(|_| "next worker panicked")?;
+        Ok(())
+    }
+
+    #[test]
+    fn grant_wakes_successor_when_capacity_remains() -> Result<(), Box<dyn Error>> {
+        let budget = ComputeBudget::new(3);
+        let held = budget.reserve_blocking(3, 3)?;
+        let (tx, rx) = mpsc::channel();
+        let mut workers = Vec::new();
+        for max in [2, 3] {
+            let waiting = budget.clone();
+            let tx = tx.clone();
+            workers.push(thread::spawn(move || {
+                let _ = tx.send((max, waiting.reserve_blocking(1, max)));
+            }));
+            assert!(wait_for_waiters(&budget, workers.len()));
+        }
+        drop(held);
+        // 保留首份凭证，确保后继只能靠发放后的余量继续。
+        let mut permits = Vec::new();
+        for _ in 0..2 {
+            let (max, permit) = rx.recv_timeout(Duration::from_secs(2))?;
+            permits.push((max, permit?));
+        }
+        permits.sort_by_key(|(max, _)| *max);
+        assert_eq!(permits[0].1.amount(), 2);
+        assert_eq!(permits[1].1.amount(), 1);
+        for worker in workers {
+            worker.join().map_err(|_| "budget worker panicked")?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn non_head_cancellation_preserves_fifo_after_release() -> Result<(), Box<dyn Error>> {
+        let budget = ComputeBudget::new(1);
+        let held = budget.reserve_blocking(1, 1)?;
+        let (tx, rx) = mpsc::channel();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let mut workers = Vec::new();
+        for id in 0..3 {
+            let waiting = budget.clone();
+            let cancel = cancel.clone();
+            let tx = tx.clone();
+            workers.push(thread::spawn(move || {
+                let result = if id == 1 {
+                    waiting.reserve(1, 1, || cancel.load(Ordering::Acquire))
+                } else {
+                    waiting.reserve_blocking(1, 1)
+                };
+                // 发送完成前保持凭证，避免线程调度改变观测顺序。
+                let _ = tx.send((
+                    id,
+                    result.as_ref().map(ComputePermit::amount).map_err(|e| *e),
+                ));
+            }));
+            assert!(wait_for_waiters(&budget, id + 1));
+        }
+        cancel.store(true, Ordering::Release);
+        let timeout = Duration::from_secs(2);
+        assert_eq!(rx.recv_timeout(timeout)?, (1, Err(BudgetError::Cancelled)));
+        drop(held);
+        assert_eq!(rx.recv_timeout(timeout)?, (0, Ok(1)));
+        assert_eq!(rx.recv_timeout(timeout)?, (2, Ok(1)));
+        for worker in workers {
+            worker.join().map_err(|_| "budget worker panicked")?;
+        }
+        assert_eq!(lock(&budget.inner.state).available, Some(1));
+        Ok(())
+    }
+
+    #[test]
+    fn cancellation_can_disable_the_same_budget() {
+        let budget = ComputeBudget::new(1);
+        let result = budget.reserve(1, 1, || {
+            budget.disable();
+            true
+        });
+        assert_eq!(result.err(), Some(BudgetError::Cancelled));
+        assert_eq!(
+            budget.reserve_blocking(1, 1).err(),
+            Some(BudgetError::Disabled)
+        );
     }
 
     #[test]
@@ -296,18 +423,28 @@ mod tests {
         let budget = ComputeBudget::new(1);
         let held = budget.reserve(1, 1, || false)?;
         let (tx, rx) = mpsc::channel();
-        let waiting_budget = budget.clone();
-        let worker = thread::spawn(move || {
-            let result = waiting_budget.reserve(1, 1, || false);
-            let _ = tx.send(result.err());
-        });
-        assert!(wait_for_waiters(&budget, 1));
+        let mut workers = Vec::new();
+        for blocking in [true, false, true] {
+            let waiting_budget = budget.clone();
+            let tx = tx.clone();
+            workers.push(thread::spawn(move || {
+                let result = if blocking {
+                    waiting_budget.reserve_blocking(1, 1)
+                } else {
+                    waiting_budget.reserve(1, 1, || false)
+                };
+                let _ = tx.send(result.err());
+            }));
+        }
+        assert!(wait_for_waiters(&budget, workers.len()));
         budget.disable();
-        assert_eq!(
-            rx.recv_timeout(Duration::from_secs(2))?,
-            Some(BudgetError::Disabled)
-        );
-        worker.join().map_err(|_| "budget worker panicked")?;
+        for worker in workers {
+            assert_eq!(
+                rx.recv_timeout(Duration::from_secs(2))?,
+                Some(BudgetError::Disabled)
+            );
+            worker.join().map_err(|_| "budget worker panicked")?;
+        }
         drop(held);
         assert_eq!(
             budget.reserve(1, 1, || false).err(),
@@ -331,7 +468,7 @@ mod tests {
     fn exact_and_elastic_permits_release_capacity_sequentially() -> Result<(), BudgetError> {
         let budget = ComputeBudget::new(4);
         let exact = budget.reserve(2, 2, || false)?;
-        let elastic = budget.reserve(1, 3, || false)?;
+        let elastic = budget.reserve_blocking(1, 3)?;
         assert_eq!(exact.amount(), 2);
         assert_eq!(elastic.amount(), 2);
 
