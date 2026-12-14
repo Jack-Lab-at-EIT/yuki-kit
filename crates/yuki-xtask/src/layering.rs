@@ -4,7 +4,7 @@
 //! 禁止的引擎/产品依赖前缀），即可复用同一套基于 `cargo metadata` 的严格检查逻辑。
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::Path;
 
 use serde_json::Value;
 
@@ -41,8 +41,8 @@ pub struct LayeringPolicy {
 
 struct Member<'a> {
     layer: &'a LayerSpec,
-    directory: PathBuf,
-    dependencies: Vec<DeclaredDependency>,
+    directory: &'a Path,
+    dependencies: &'a [DeclaredDependency],
 }
 
 /// 加载当前工作区的 Cargo 元数据并按 [`LayeringPolicy`] 执行分层与外部依赖检查。
@@ -65,17 +65,17 @@ pub fn validate_metadata(
     metadata: WorkspaceMetadata,
     policy: &LayeringPolicy,
 ) -> Result<(), String> {
-    let members = map_workspace_members(metadata, policy.layers)?;
+    let members = map_workspace_members(&metadata, policy.layers)?;
     validate_declared_edges(&members, policy)
 }
 
 /// 校验声明、解析图及每个 crate 自身的默认 feature 集合。
 pub fn validate_metadata_with_resolved(
-    metadata: WorkspaceMetadata,
+    metadata: impl std::borrow::Borrow<WorkspaceMetadata>,
     resolved: &Value,
     policy: &LayeringPolicy,
 ) -> Result<(), String> {
-    let members = map_workspace_members(metadata, policy.layers)?;
+    let members = map_workspace_members(metadata.borrow(), policy.layers)?;
     validate_declared_edges(&members, policy)?;
     validate_resolved_edges(&members, resolved)?;
     validate_default_features(&members, resolved)
@@ -95,7 +95,7 @@ fn validate_default_features(
             continue;
         }
         let enabled = default_enabled_dependencies(package)?;
-        for dependency in &member.dependencies {
+        for dependency in member.dependencies {
             let alias = dependency.rename.as_deref().unwrap_or(&dependency.name);
             if dependency.optional && enabled.contains(alias) {
                 violations.push(format!(
@@ -169,11 +169,11 @@ fn default_enabled_dependencies(
 }
 
 fn map_workspace_members<'a>(
-    metadata: WorkspaceMetadata,
+    metadata: &'a WorkspaceMetadata,
     layers: &'a [LayerSpec],
 ) -> Result<BTreeMap<String, Member<'a>>, String> {
     let mut members = BTreeMap::new();
-    for package in metadata.packages {
+    for package in &metadata.packages {
         let layer = layers
             .iter()
             .find(|layer| layer.package == package.name)
@@ -185,11 +185,11 @@ fn map_workspace_members<'a>(
                 )
             })?;
         members.insert(
-            package.id,
+            package.id.clone(),
             Member {
                 layer,
-                directory: package.directory,
-                dependencies: package.dependencies,
+                directory: &package.directory,
+                dependencies: &package.dependencies,
             },
         );
     }
@@ -202,7 +202,7 @@ fn validate_declared_edges(
 ) -> Result<(), String> {
     let mut violations = Vec::new();
     for source in members.values() {
-        for dependency in &source.dependencies {
+        for dependency in source.dependencies {
             if let Some(violation) = direct_dependency_violation(source.layer, dependency, policy) {
                 violations.push(violation);
                 continue;
@@ -216,7 +216,7 @@ fn validate_declared_edges(
             let Some(path) = dependency.path.as_deref() else {
                 continue;
             };
-            if paths::normalize_path(path) == paths::normalize_path(&destination.directory)
+            if paths::normalize_path(path) == paths::normalize_path(destination.directory)
                 && let Some(violation) = edge_violation(
                     source.layer,
                     destination.layer,

@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
 
 use crate::layering::LayeringPolicy;
 use crate::metadata::{self, WorkspaceMetadata};
@@ -144,13 +145,12 @@ pub fn write_ci_plan(
 /// Git 命令失败或 `cargo metadata` 加载失败时返回错误。非 UTF-8 Git 路径会以
 /// [`NON_UTF8_PATH`] 表示，并使计划回退到全范围。
 pub fn print_plan(project: &Project, base: Option<&str>) -> Result {
-    let changed = collect_changed_paths(project, base)?;
-    let resolved = metadata::load_resolved_locked(project)?;
-    let workspace = metadata::parse_workspace_metadata(&resolved)?;
-    let plan = plan_for_paths_with_resolved(&changed, &workspace, project.root(), &resolved)?;
+    let (count, plan) = with_prepared_changes(project, base, |changes| {
+        Ok((changes.paths.len(), changes.plan()?))
+    })?;
     println!(
         "changed_files={}\nfull_scope={}\ndocs_only={}\nhooks={}\npackages={}",
-        changed.len(),
+        count,
         plan.full_scope,
         plan.docs_only,
         plan.hooks,
@@ -175,17 +175,19 @@ pub fn verify_changed(
         println!("当前工作树相对基线无变更，跳过增量验证。");
         return Ok(());
     }
-    let resolved = metadata::load_resolved_locked(project)?;
-    let workspace = metadata::parse_workspace_metadata(&resolved)?;
-    let plan = plan_for_paths_with_resolved(&changed, &workspace, project.root(), &resolved)?;
+    let plan = with_workspace(project, &changed, command::output, |changes| {
+        let plan = changes.plan()?;
+        if !plan.docs_only {
+            run_format(project, true)?;
+            layering::validate_metadata_with_resolved(changes.workspace, changes.resolved, policy)
+                .map_err(|error| format!("Cargo 分层检查失败：\n{error}"))?;
+        }
+        Ok(plan)
+    })?;
     if plan.docs_only {
         println!("仅检测到 Markdown / LICENSE 文档变更，跳过 Rust 编译与测试。");
         return Ok(());
     }
-
-    run_format(project, true)?;
-    layering::validate_metadata_with_resolved(workspace, &resolved, policy)
-        .map_err(|error| format!("Cargo 分层检查失败：\n{error}"))?;
 
     let selected: Vec<String> = if plan.full_scope {
         Vec::new()
@@ -218,14 +220,22 @@ pub fn verify_changed(
 /// 基线无效或 Git 命令失败时返回错误。非 UTF-8 路径会以 [`NON_UTF8_PATH`]
 /// 表示，供调用方保守选择全范围。
 pub fn collect_changed_paths(project: &Project, base: Option<&str>) -> Result<Vec<String>> {
+    collect_with(project, base, command::output)
+}
+
+fn collect_with(
+    project: &Project,
+    base: Option<&str>,
+    mut output: impl FnMut(&mut Command) -> Result<Output>,
+) -> Result<Vec<String>> {
     let reference = format!("{}^{{tree}}", base.unwrap_or("HEAD"));
-    let output = command::output(project.command("git").args([
+    let revision = output(project.command("git").args([
         "rev-parse",
         "--verify",
         "--end-of-options",
         &reference,
     ]))?;
-    let tree = std::str::from_utf8(&output.stdout)?.trim_end();
+    let tree = std::str::from_utf8(&revision.stdout)?.trim_end();
     let mut paths = BTreeSet::new();
     for arguments in [
         &["diff", "--name-only", "--no-renames", "-z", tree, "--"][..],
@@ -240,7 +250,7 @@ pub fn collect_changed_paths(project: &Project, base: Option<&str>) -> Result<Ve
         ][..],
         &["ls-files", "--others", "--exclude-standard", "-z"][..],
     ] {
-        let output = command::output(project.command("git").args(arguments))?;
+        let output = output(project.command("git").args(arguments))?;
         paths.extend(parse_git_paths(&output.stdout).map(str::to_owned));
     }
     Ok(paths.into_iter().collect())
@@ -263,7 +273,7 @@ pub fn plan_for_paths(
     metadata: &WorkspaceMetadata,
     root: &Path,
 ) -> ChangePlan {
-    let mut plan = classify_paths(changed_paths, metadata, root);
+    let mut plan = classify_paths(changed_paths, metadata, &PathIndex::new(metadata, root));
     if !plan.full_scope {
         (plan.packages_l1, plan.packages_l2) =
             split_l1_l2(&plan.packages_l1, &reverse_dependency_map(metadata));
@@ -293,25 +303,158 @@ pub fn plan_for_paths_with_resolved(
     root: &Path,
     resolved: &serde_json::Value,
 ) -> std::result::Result<ChangePlan, String> {
-    let mut plan = classify_paths(changed_paths, metadata, root);
-    if !plan.full_scope {
-        plan.packages = metadata.consumer_closure_with_resolved(
-            plan.packages_l1.iter().map(String::as_str),
+    PreparedChanges::new(changed_paths, metadata, root, resolved).plan()
+}
+
+/// 一次验证调用借用的路径、锁定解析图和成员信息。多个选择器共享同一份路径索引。
+pub struct PreparedChanges<'a> {
+    paths: &'a [String],
+    workspace: &'a WorkspaceMetadata,
+    resolved: &'a serde_json::Value,
+    index: PathIndex<'a>,
+}
+
+impl<'a> PreparedChanges<'a> {
+    /// 复用已有输入。成员与解析图应来自同一次锁定的全 feature 解析，变更路径相对工作区根。
+    #[must_use]
+    pub fn new(
+        paths: &'a [String],
+        workspace: &'a WorkspaceMetadata,
+        root: &Path,
+        resolved: &'a serde_json::Value,
+    ) -> Self {
+        Self {
+            paths,
+            workspace,
             resolved,
-        )?;
-        plan.packages_l2 = plan
-            .packages
-            .difference(&plan.packages_l1)
-            .cloned()
-            .collect();
+            index: PathIndex::new(workspace, root),
+        }
     }
-    Ok(plan)
+
+    /// 返回仓库相对路径，保留非 UTF-8 占位符。
+    pub fn paths(&self) -> &[String] {
+        self.paths
+    }
+
+    /// 返回已解析的工作区成员。
+    pub fn workspace(&self) -> &WorkspaceMetadata {
+        self.workspace
+    }
+
+    /// 返回完整的 Cargo 元数据，供分层等检查复用。
+    pub fn resolved(&self) -> &serde_json::Value {
+        self.resolved
+    }
+
+    /// 返回路径索引，调用方自行决定目录与 target 的优先级。
+    pub fn index(&self) -> &PathIndex<'a> {
+        &self.index
+    }
+
+    /// 计算包含声明依赖与解析依赖的增量计划。解析图不完整时返回错误。
+    pub fn plan(&self) -> std::result::Result<ChangePlan, String> {
+        let mut plan = classify_paths(self.paths, self.workspace, &self.index);
+        if !plan.full_scope {
+            plan.packages = self.workspace.consumer_closure_with_resolved(
+                plan.packages_l1.iter().map(String::as_str),
+                self.resolved,
+            )?;
+            plan.packages_l2 = plan
+                .packages
+                .difference(&plan.packages_l1)
+                .cloned()
+                .collect();
+        }
+        Ok(plan)
+    }
+}
+
+/// 收集一次 Git 变更和一次锁定的全 feature 元数据，在回调内共享。即使无变更也检查锁文件。
+///
+/// # Errors
+/// Git、Cargo、解析或回调错误原样向上传递。
+pub fn with_prepared_changes<T>(
+    project: &Project,
+    base: Option<&str>,
+    inspect: impl FnOnce(&PreparedChanges<'_>) -> Result<T>,
+) -> Result<T> {
+    prepare_with(project, base, command::output, inspect)
+}
+
+fn prepare_with<T>(
+    project: &Project,
+    base: Option<&str>,
+    mut output: impl FnMut(&mut Command) -> Result<Output>,
+    inspect: impl FnOnce(&PreparedChanges<'_>) -> Result<T>,
+) -> Result<T> {
+    let changed = collect_with(project, base, &mut output)?;
+    with_workspace(project, &changed, output, inspect)
+}
+
+fn with_workspace<T>(
+    project: &Project,
+    changed: &[String],
+    output: impl FnOnce(&mut Command) -> Result<Output>,
+    inspect: impl FnOnce(&PreparedChanges<'_>) -> Result<T>,
+) -> Result<T> {
+    let resolved =
+        metadata::load_metadata_with(&mut project.cargo(), "--all-features", true, output)?;
+    let workspace = metadata::parse_workspace_metadata(&resolved)?;
+    inspect(&PreparedChanges::new(
+        changed,
+        &workspace,
+        project.root(),
+        &resolved,
+    ))
+}
+
+/// 工作区成员路径索引。查询接受绝对路径或仓库相对路径，只做词法规范化。
+pub struct PathIndex<'a> {
+    root: PathBuf,
+    directories: BTreeMap<PathBuf, &'a str>,
+    targets: BTreeMap<PathBuf, BTreeSet<&'a str>>,
+}
+
+impl<'a> PathIndex<'a> {
+    /// 从成员声明构造索引，不读取文件系统。
+    #[must_use]
+    pub fn new(metadata: &'a WorkspaceMetadata, root: &Path) -> Self {
+        let mut directories = BTreeMap::new();
+        let mut targets = BTreeMap::<_, BTreeSet<_>>::new();
+        for package in &metadata.packages {
+            directories.insert(
+                paths::normalize_path(&package.directory),
+                package.name.as_str(),
+            );
+            for target in &package.targets {
+                targets
+                    .entry(paths::normalize_path(target))
+                    .or_default()
+                    .insert(package.name.as_str());
+            }
+        }
+        Self {
+            root: paths::normalize_path(root),
+            directories,
+            targets,
+        }
+    }
+
+    /// 返回精确匹配 Cargo target 的所有包名及最深成员目录的包名，两者相互独立。
+    pub fn owners(&self, path: &Path) -> (impl Iterator<Item = &'a str> + '_, Option<&'a str>) {
+        let path = paths::normalize_path(&self.root.join(path));
+        let exact = self.targets.get(&path).into_iter().flatten().copied();
+        let directory = path
+            .ancestors()
+            .find_map(|ancestor| self.directories.get(ancestor).copied());
+        (exact, directory)
+    }
 }
 
 fn classify_paths(
     changed_paths: &[String],
     metadata: &WorkspaceMetadata,
-    root: &Path,
+    index: &PathIndex<'_>,
 ) -> ChangePlan {
     let mut plan = ChangePlan {
         docs_only: !changed_paths.is_empty(),
@@ -319,28 +462,6 @@ fn classify_paths(
     };
 
     let mut direct_packages = BTreeSet::new();
-
-    // 先把索引路径规范化为 PathBuf，之后直接沿变更路径祖先查找。
-    let root = paths::normalize_path(root);
-    let member_directories: BTreeMap<PathBuf, &str> = metadata
-        .packages
-        .iter()
-        .map(|package| {
-            let directory = paths::normalize_path(&package.directory);
-            (directory, package.name.as_str())
-        })
-        .collect();
-
-    let mut target_owners = BTreeMap::<PathBuf, BTreeSet<&str>>::new();
-    for package in &metadata.packages {
-        for target in &package.targets {
-            let target = paths::normalize_path(target);
-            target_owners
-                .entry(target)
-                .or_default()
-                .insert(package.name.as_str());
-        }
-    }
 
     for raw in changed_paths {
         if raw == NON_UTF8_PATH {
@@ -350,15 +471,15 @@ fn classify_paths(
         }
         // Git 路径使用 `/`；Windows 下兼容反斜杠输入，Unix 下将反斜杠保留为文件名字符。
         let relative_path = Path::new(raw);
-        let changed_path = paths::normalize_path(&root.join(relative_path));
         if raw.ends_with(".md") || raw == "LICENSE" {
             continue;
         }
         plan.docs_only = false;
 
-        if let Some(owners) = target_owners.get(&changed_path) {
-            direct_packages.extend(owners.iter().copied());
-        }
+        let (targets, directory) = index.owners(relative_path);
+        let mut targets = targets.peekable();
+        let has_target = targets.peek().is_some();
+        direct_packages.extend(targets);
 
         if relative_path.starts_with(".githooks") {
             plan.hooks = true;
@@ -378,15 +499,8 @@ fn classify_paths(
             continue;
         }
 
-        let mut owned = target_owners.contains_key(&changed_path);
-        for ancestor in changed_path.ancestors() {
-            if let Some(package) = member_directories.get(ancestor) {
-                direct_packages.insert(*package);
-                owned = true;
-                break;
-            }
-        }
-        if !owned {
+        direct_packages.extend(directory);
+        if !has_target && directory.is_none() {
             // 无法归属到成员目录或显式 target 的文件，按全工作区保守验证。
             plan.full_scope = true;
         }
@@ -453,6 +567,157 @@ mod tests {
                 },
             ],
         }
+    }
+
+    #[test]
+    fn index_keeps_shared_targets_separate_from_deepest_directory() {
+        let mut workspace = sample_metadata();
+        let shared = PathBuf::from("/repo/shared/test.rs");
+        let nested = PathBuf::from("/repo/crates/yuki-platform/inner");
+        workspace.packages[2].directory = nested.clone();
+        for member in &mut workspace.packages[..2] {
+            member.targets = vec![shared.clone(), nested.join("test.rs")];
+        }
+        let root = Path::new("/repo");
+        let index = super::PathIndex::new(&workspace, root);
+        for (path, expected) in [
+            (shared.as_path(), None),
+            (
+                Path::new("crates/yuki-platform/inner/../inner/test.rs"),
+                Some("yuki-foundation"),
+            ),
+        ] {
+            let (targets, directory) = index.owners(path);
+            assert_eq!(targets.collect::<Vec<_>>(), ["yuki-platform", "yuki-xtask"]);
+            assert_eq!(directory, expected);
+        }
+        let (mut targets, directory) = index.owners(Path::new("shared/other.rs"));
+        assert_eq!((targets.next(), directory), (None, None));
+        let plan = plan_for_paths(
+            &["crates/yuki-platform/inner/test.rs".into()],
+            &workspace,
+            root,
+        );
+        assert_eq!(plan.packages_l1.len(), 3);
+        assert!(!plan.full_scope);
+        assert_eq!(
+            workspace
+                .package_for_path(&nested.join("test.rs"))
+                .map(|p| p.name.as_str()),
+            Some("yuki-foundation")
+        );
+    }
+
+    #[cfg(not(miri))]
+    #[test]
+    fn aggregate_shares_commands_and_rechecks_lock_on_next_call() -> crate::Result {
+        use crate::{command, layering, paths::Project, tools::Staging};
+        use std::fs;
+
+        let fixture = Staging::create(&std::env::temp_dir(), "prepared-changes")?;
+        // Unix 临时目录可能经过符号链接，Windows 则保留与 Cargo 相同的普通盘符路径。
+        #[cfg(unix)]
+        let root = fixture.path().canonicalize()?;
+        #[cfg(not(unix))]
+        let root = fixture.path().to_path_buf();
+        let run = |cmd: &mut std::process::Command| {
+            for key in [
+                "GIT_DIR",
+                "GIT_WORK_TREE",
+                "GIT_INDEX_FILE",
+                "GIT_COMMON_DIR",
+                "GIT_OBJECT_DIRECTORY",
+            ] {
+                cmd.env_remove(key);
+            }
+            command::output(cmd)
+        };
+        let project = Project::from_root(root.clone())?;
+        fs::create_dir(root.join("src"))?;
+        fs::write(root.join("src/lib.rs"), "")?;
+        fs::write(
+            root.join("Cargo.toml"),
+            "[package]\nname='sample'\nversion='0.1.0'\nedition='2024'\n[workspace]\n",
+        )?;
+        run(project.cargo().args(["generate-lockfile", "--offline"]))?;
+        run(project.command("git").args(["init", "-q"]))?;
+        run(project
+            .command("git")
+            .args(["add", "-f", "Cargo.toml", "Cargo.lock", "src"]))?;
+        let tree = run(project.command("git").arg("write-tree"))?;
+        let base = std::str::from_utf8(&tree.stdout)?.trim();
+        fs::write(root.join("src/lib.rs"), "pub fn changed() {}")?;
+        let mut commands = Vec::new();
+        super::prepare_with(
+            &project,
+            Some(base),
+            |cmd| {
+                commands.push((
+                    cmd.get_program().to_owned(),
+                    cmd.get_args()
+                        .map(std::ffi::OsStr::to_owned)
+                        .collect::<Vec<_>>(),
+                ));
+                run(cmd)
+            },
+            |changes| {
+                assert_eq!(changes.paths(), ["src/lib.rs"]);
+                let plan = changes.plan()?;
+                assert_eq!(
+                    plan,
+                    plan_for_paths(changes.paths(), changes.workspace(), &root)
+                );
+                assert!(plan.packages_l1.contains("sample"));
+                assert_eq!(
+                    changes.index().owners(Path::new("src/lib.rs")).1,
+                    Some("sample")
+                );
+                layering::validate_metadata_with_resolved(
+                    changes.workspace(),
+                    changes.resolved(),
+                    &layering::LayeringPolicy {
+                        layers: &[layering::LayerSpec {
+                            package: "sample",
+                            rank: 1,
+                            allowed: &[],
+                            zero_required_dependencies: false,
+                        }],
+                        forbidden_engine_prefixes: &[],
+                        max_engine_free_rank: 0,
+                        forbidden_product_prefixes: &[],
+                    },
+                )?;
+                Ok(())
+            },
+        )?;
+        assert_eq!(commands.len(), 5);
+        for ((program, args), subcommand) in
+            commands
+                .iter()
+                .zip(["rev-parse", "diff", "diff", "ls-files"])
+        {
+            assert_eq!(program, "git");
+            assert_eq!(args[0], subcommand);
+        }
+        assert_eq!(commands[4].0, "cargo");
+        assert_eq!(
+            commands[4].1,
+            [
+                "metadata",
+                "--locked",
+                "--all-features",
+                "--format-version",
+                "1"
+            ]
+        );
+        fs::write(root.join("Cargo.lock"), "broken = [")?;
+        let error = super::prepare_with(&project, Some(base), run, |_| -> crate::Result {
+            panic!("锁文件无效时不得执行检查")
+        })
+        .err()
+        .ok_or("无效锁文件未被拒绝")?;
+        assert!(error.to_string().contains("Cargo.lock"), "{error}");
+        Ok(())
     }
 
     #[test]
