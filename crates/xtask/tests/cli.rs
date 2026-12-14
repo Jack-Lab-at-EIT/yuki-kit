@@ -38,6 +38,15 @@ fn check_plans() -> Result {
         ),
         (
             &[],
+            "crates/yuki-agent-core/src/lib.rs\n",
+            &[
+                "packages_l1=[\"yuki-agent-core\"]",
+                "packages_l2=[]",
+                "miri=true",
+            ],
+        ),
+        (
+            &[],
             "README.md\nLICENSE\n",
             &["docs_only=true", "packages=[]", "miri=false"],
         ),
@@ -57,7 +66,7 @@ fn check_plans() -> Result {
             &[
                 "full_scope=true",
                 "packages_l1=[]",
-                "packages_l2=[\"cae-mesh\",\"xtask\",\"yuki-platform\",\"yuki-xtask\"]",
+                "packages_l2=[\"cae-mesh\",\"xtask\",\"yuki-agent-core\",\"yuki-platform\",\"yuki-xtask\"]",
                 "miri=true",
             ],
         ),
