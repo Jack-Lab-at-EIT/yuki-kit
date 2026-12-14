@@ -21,6 +21,7 @@ cargo verify-changed            # 检查受影响的格式、分层、Clippy 和
 cargo test --locked --workspace # 运行工作区默认 feature 下的单元、集成和文档测试
 cargo test --locked -p yuki-platform --all-features
 cargo test --locked -p yuki-xtask --all-features
+cargo test --locked -p xtask --all-features
 cargo quality                   # 完整质量入口，包括格式、分层、全 feature Clippy、测试和 hooks 构建
 cargo ub-check                  # 固定 nightly 下的 Miri 检查
 cargo coverage                  # 生成全 workspace 覆盖率报告
@@ -30,7 +31,7 @@ cargo coverage                  # 生成全 workspace 覆盖率报告
 
 ## CI 与动态检查
 
-- [CI](ci.md) 在 Linux 上运行 PR 选测与 `main` 全量测试。默认测试覆盖单元和文档用例，选中的 `yuki-platform`、`yuki-xtask`、`xtask` 还分别运行全 feature 测试。每周诊断在 Linux、Windows、macOS 上拆分执行全量检查与逐包矩阵。
-- `cargo ub-check` 使用 `yuki-xtask` 配置的固定 nightly。当前 Miri 范围包括 `cae-mesh`、`yuki-xtask` 库测试，以及启用 `crash-reporting` 的 `yuki-platform` 库测试和 crash handler 集成测试；它不是整个 workspace 的任意 FFI 或操作系统语义证明。
+- [CI](ci.md) 在 Linux 上运行 PR 选测与 `main` 全量测试。默认测试覆盖单元和文档用例，选中的 `yuki-platform`、`yuki-xtask`、`xtask` 还分别运行全 feature 测试。[每周诊断](../../.github/workflows/weekly.yml)定时运行或按默认选项手动触发时，在 Linux、Windows、macOS 上执行全量质量检查与逐包矩阵。手动启用 `native-assets` 时只验收三平台的 LLVM 和 Qt 制品。
+- `cargo ub-check` 使用 `yuki-xtask` 配置的固定 nightly。[CLI](../../crates/xtask/src/main.rs) 的 `MIRI_SPEC` 选择 `cae-mesh`、`yuki-agent-core` 和 `yuki-xtask` 的库测试。随后 `run_miri` 启用 `crash-reporting`，运行 `yuki-platform` 的库测试和 `crash_handler` 集成测试。FFI 与操作系统行为仍需在目标平台验证。
 - `cargo coverage` 在 `target/rust-coverage/` 写入报告，覆盖全 workspace、全 feature，并按 crate 汇总行覆盖率；摘要按包归属统计，排除独立测试文件和非生产 target 入口，保留内联测试。零行单列，缺失或矛盾的计数会使汇总失败。当前 85% 数值是报告对照基线。覆盖率不能替代行为断言。
 - Miri 和覆盖率使用独立构建目录或工具链设置。记录验证结果时注明命令、平台、工具链、退出状态及未覆盖的目标平台行为。

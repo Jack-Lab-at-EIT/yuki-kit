@@ -1,6 +1,6 @@
 //! 只依赖标准库的有界后台执行器。
 //!
-//! 容量统计所有已接受但尚未完成的作业，包括排队和执行中的作业。拒绝准入不会阻塞。
+//! 容量统计排队和执行中的作业。完成回执在容量归还后执行，仍占用 worker。
 //! 作业 panic 在 unwind 构建中会被隔离；`panic = "abort"` 构建无法恢复进程。
 use std::any::Any;
 use std::cell::Cell;
@@ -12,13 +12,38 @@ use std::time::Duration;
 
 const WORKER_IDLE_TIMEOUT: Duration = Duration::from_millis(100);
 
-type Work = Box<dyn FnOnce() + Send + 'static>;
+// 回执由工作闭包在当前 worker 上生成并交付，不再跨线程转移。
+type Delivery = Box<dyn FnOnce()>;
 type PanicPayload = Box<dyn Any + Send + 'static>;
 
 struct Job {
-    work: Work,
-    failed: Option<Work>,
+    work: Box<dyn FnOnce() -> Option<Delivery> + Send>,
+    failed: Option<Box<dyn FnOnce() + Send>>,
 }
+
+impl Job {
+    fn new(work: impl FnOnce() + Send + 'static) -> Self {
+        Self {
+            work: Box::new(move || {
+                work();
+                None
+            }),
+            failed: None,
+        }
+    }
+}
+
+/// 作业发生了可捕获的 panic。业务错误仍由作业自身的返回值表示。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct JobPanicked;
+
+impl std::fmt::Display for JobPanicked {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("executor job panicked")
+    }
+}
+
+impl std::error::Error for JobPanicked {}
 
 #[derive(Default)]
 struct State {
@@ -123,18 +148,13 @@ impl Executor {
 
     /// 提交无 panic 回执的作业。
     pub fn submit(&self, work: impl FnOnce() + Send + 'static) -> io::Result<()> {
-        self.submit_job(
-            Job {
-                work: Box::new(work),
-                failed: None,
-            },
-            start_worker,
-        )
+        self.submit_job(Job::new(work), start_worker)
     }
 
     /// 提交作业；若作业 panic，在 unwind 构建中运行一次失败回调。
     ///
     /// 准入被拒绝或新 worker 启动失败时，作业和失败回调都不会运行。
+    /// 工作与失败回调均占用容量。收到回执即需续交时使用 [`Self::submit_with_completion`]。
     pub fn submit_reported(
         &self,
         work: impl FnOnce() + Send + 'static,
@@ -142,8 +162,57 @@ impl Executor {
     ) -> io::Result<()> {
         self.submit_job(
             Job {
-                work: Box::new(work),
                 failed: Some(Box::new(failed)),
+                ..Job::new(work)
+            },
+            start_worker,
+        )
+    }
+
+    /// 工作返回并归还容量后，在同一 worker 上、执行器锁外交付一次结果。
+    ///
+    /// 在 unwind 构建中，工作 panic 会交付 [`JobPanicked`]，回执自身 panic 不会终止
+    /// worker。回执可再次提交，但不预留容量，其他提交仍可先占用空位。
+    /// [`Self::close_and_wait`] 会等待已接受的工作与回执结束。回执内不能等待
+    /// 本执行器排空，也应避免阻塞等待需要同一 worker 执行的后续工作。
+    ///
+    /// # Errors
+    ///
+    /// 容量已满返回 [`io::ErrorKind::WouldBlock`]，已关闭返回 [`io::ErrorKind::BrokenPipe`]。
+    /// 创建 worker 失败时返回系统错误。提交失败时工作与回执均不会执行。
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use yuki_platform::execution::Executor;
+    /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+    /// let executor = Executor::new("example", 1, 1)?;
+    /// let (send, receive) = std::sync::mpsc::channel();
+    /// executor.submit_with_completion(|| 42, move |result| {
+    ///     let _ = send.send(result);
+    /// })?;
+    /// let value = receive.recv()??;
+    /// assert_eq!(value, 42);
+    /// executor.submit(|| {})?;
+    /// executor.close_and_wait()?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn submit_with_completion<T: 'static>(
+        &self,
+        work: impl FnOnce() -> T + Send + 'static,
+        complete: impl FnOnce(Result<T, JobPanicked>) + Send + 'static,
+    ) -> io::Result<()> {
+        self.submit_job(
+            Job {
+                work: Box::new(move || {
+                    let result = catch_unwind(AssertUnwindSafe(work)).map_err(|payload| {
+                        discard_panic_payload(payload);
+                        JobPanicked
+                    });
+                    Some(Box::new(move || complete(result)))
+                }),
+                failed: None,
             },
             start_worker,
         )
@@ -265,22 +334,27 @@ fn run_worker(shared: Arc<Shared>, idle_timeout: Duration) {
         };
         // 作业和失败回调都在锁外运行；panic 回执本身也不会杀掉 worker。
         let Job { work, failed } = job;
-        match catch_unwind(AssertUnwindSafe(work)) {
-            Ok(()) => {
+        let delivery = match catch_unwind(AssertUnwindSafe(work)) {
+            Ok(delivery) => {
                 // 成功时失败回调不会调用，但其捕获值的析构也必须与 worker 隔离。
                 if let Some(failed) = failed {
                     discard_caught_panic(catch_unwind(AssertUnwindSafe(|| drop(failed))));
                 }
+                delivery
             }
             Err(payload) => {
                 if let Some(failed) = failed {
                     discard_caught_panic(catch_unwind(AssertUnwindSafe(failed)));
                 }
                 discard_panic_payload(payload);
+                None
             }
+        };
+        // workers 在回执结束前不会减少，因此外部关闭仍会等待交付和清理。
+        shared.lock().outstanding -= 1;
+        if let Some(deliver) = delivery {
+            discard_caught_panic(catch_unwind(AssertUnwindSafe(deliver)));
         }
-        let mut state = shared.lock();
-        state.outstanding -= 1;
     }
 }
 
@@ -305,12 +379,9 @@ mod tests {
         let executor = Arc::new(Executor::new("reuse-test", 2, 3)?);
         let (first, first_done) = mpsc::channel();
         executor.submit_job(
-            super::Job {
-                work: Box::new(move || {
-                    let _ = first.send(std::thread::current().id());
-                }),
-                failed: None,
-            },
+            Job::new(move || {
+                let _ = first.send(std::thread::current().id());
+            }),
             start_long_lived,
         )?;
         let limit = Duration::from_secs(2);
@@ -430,6 +501,160 @@ mod tests {
             .send(())
             .map_err(|error| io::Error::other(error.to_string()))?;
         done.recv_timeout(Duration::from_secs(2))?;
+        executor.close_and_wait()?;
+        Ok(())
+    }
+
+    #[test]
+    fn receipt_allows_immediate_resubmission_after_return_or_panic()
+    -> Result<(), Box<dyn std::error::Error>> {
+        for panics in [false, true] {
+            let executor = Executor::new("receipt", 1, 1)?;
+            let (started, running) = mpsc::channel();
+            let (finish, work_gate) = mpsc::channel();
+            let (deliver, receipt) = mpsc::channel();
+            let (release, callback_gate) = mpsc::channel();
+            executor.submit_with_completion(
+                move || {
+                    let _ = started.send(());
+                    let _ = work_gate.recv();
+                    assert!(!panics, "work failure probe");
+                    42
+                },
+                move |result| {
+                    let _ = deliver.send(result);
+                    let _ = callback_gate.recv();
+                },
+            )?;
+            let timeout = Duration::from_secs(2);
+            running.recv_timeout(timeout)?;
+            let (rejected, unexpected) = mpsc::channel();
+            let error = executor.submit_with_completion(no_op, move |result| {
+                let _ = rejected.send(result);
+            });
+            assert_eq!(
+                error.err().map(|e| e.kind()),
+                Some(io::ErrorKind::WouldBlock)
+            );
+            assert_eq!(unexpected.try_recv(), Err(mpsc::TryRecvError::Disconnected));
+            finish.send(())?;
+            assert_eq!(
+                receipt.recv_timeout(timeout)?,
+                if panics {
+                    Err(super::JobPanicked)
+                } else {
+                    Ok(42)
+                }
+            );
+            // 回执尚未退出，唯一的 worker 仍在交付。新作业能入队，但也要计入容量。
+            let (next, done) = mpsc::channel();
+            executor.submit(move || {
+                let _ = next.send(());
+            })?;
+            assert_eq!(
+                executor.submit(no_op).err().map(|e| e.kind()),
+                Some(io::ErrorKind::WouldBlock)
+            );
+            release.send(())?;
+            done.recv_timeout(timeout)?;
+            executor.close_and_wait()?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn completion_can_reenter_and_its_panic_does_not_strand_the_next_job()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let executor = Arc::new(Executor::new("reentrant", 1, 1)?);
+        let worker = Arc::clone(&executor);
+        let (sent, received) = mpsc::channel();
+        let (next, done) = mpsc::channel();
+        executor.submit_with_completion(no_op, move |_| {
+            let close = worker.close_and_wait().map_err(|e| e.kind());
+            let submit = worker.submit(move || {
+                let _ = next.send(());
+            });
+            let _ = sent.send((close, submit));
+            panic!("completion failure probe");
+        })?;
+        let (close, submit) = received.recv_timeout(Duration::from_secs(2))?;
+        assert_eq!(close, Err(io::ErrorKind::WouldBlock));
+        submit?;
+        done.recv_timeout(Duration::from_secs(2))?;
+        executor.close_and_wait()?;
+        Ok(())
+    }
+
+    #[test]
+    fn shutdown_delivers_accepted_results_and_drains_callbacks()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let executor = Arc::new(Executor::new("drain", 1, 1)?);
+        let (finish, work_gate) = mpsc::channel();
+        let (release, callback_gate) = mpsc::channel();
+        let (delivered, receipt) = mpsc::channel();
+        let (events, order) = mpsc::channel();
+        let completed = events.clone();
+        executor.submit_with_completion(
+            move || {
+                let _ = work_gate.recv();
+                7
+            },
+            move |result| {
+                let _ = delivered.send(result);
+                let _ = callback_gate.recv();
+                let _ = completed.send("delivered");
+            },
+        )?;
+        let closing = Arc::clone(&executor);
+        let waiter = std::thread::spawn(move || {
+            let result = closing.close_and_wait();
+            let _ = events.send("closed");
+            result
+        });
+        let timeout = Duration::from_secs(2);
+        let shared = &executor.shared;
+        let (state, _) = shared
+            .work_available
+            .wait_timeout_while(shared.lock(), timeout, |state| !state.closed)
+            .map_err(|_| "executor state poisoned")?;
+        assert!(state.closed);
+        drop(state);
+        finish.send(())?;
+        assert_eq!(receipt.recv_timeout(timeout)?, Ok(7));
+        assert_eq!(
+            executor
+                .submit_with_completion(no_op, |_| {})
+                .err()
+                .map(|e| e.kind()),
+            Some(io::ErrorKind::BrokenPipe)
+        );
+        assert_eq!(order.try_recv(), Err(mpsc::TryRecvError::Empty));
+        release.send(())?;
+        assert_eq!(order.recv_timeout(timeout)?, "delivered");
+        assert_eq!(order.recv_timeout(timeout)?, "closed");
+        waiter.join().map_err(|_| "close panicked")??;
+        Ok(())
+    }
+
+    #[test]
+    fn legacy_failure_callback_still_counts_toward_capacity()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let executor = Executor::new("legacy", 1, 1)?;
+        let (report, receipt) = mpsc::channel();
+        let (release, gate) = mpsc::channel();
+        executor.submit_reported(
+            || panic!("work failure probe"),
+            move || {
+                let _ = report.send(());
+                let _ = gate.recv();
+            },
+        )?;
+        receipt.recv_timeout(Duration::from_secs(2))?;
+        assert_eq!(
+            executor.submit(no_op).err().map(|e| e.kind()),
+            Some(io::ErrorKind::WouldBlock)
+        );
+        release.send(())?;
         executor.close_and_wait()?;
         Ok(())
     }
@@ -559,13 +784,9 @@ mod tests {
         let (sent, received) = mpsc::channel();
         let reenter = Reenter(Arc::clone(&executor), sent);
         let error = executor
-            .submit_job(
-                Job {
-                    work: Box::new(move || drop(reenter)),
-                    failed: None,
-                },
-                |_| Err(io::Error::other("spawn probe")),
-            )
+            .submit_job(Job::new(move || drop(reenter)), |_| {
+                Err(io::Error::other("spawn probe"))
+            })
             .err()
             .ok_or_else(|| io::Error::other("spawn failure was ignored"))?;
         assert_eq!(error.to_string(), "spawn probe");
