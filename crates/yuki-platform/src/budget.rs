@@ -35,6 +35,22 @@ struct Waiter {
     changed: Condvar,
 }
 
+#[cfg(test)]
+thread_local! {
+    static WAITERS_CREATED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+impl Waiter {
+    fn new(min: u32) -> Arc<Self> {
+        #[cfg(test)]
+        WAITERS_CREATED.set(WAITERS_CREATED.get() + 1);
+        Arc::new(Self {
+            min,
+            changed: Condvar::new(),
+        })
+    }
+}
+
 impl State {
     // 每个等待项仅对应一个线程。锁内检查和入睡配对，避免把通知发给非队首。
     fn wake_ready_head(&self) {
@@ -105,7 +121,7 @@ impl ComputeBudget {
         self.reserve_inner(min, max, Some(&cancelled))
     }
 
-    /// 无取消源时按 FIFO 等待最低额度，不设置轮询定时器。
+    /// 无取消源时按 FIFO 等待最低额度，不设置轮询定时器。队列为空且额度足够时直接发放。
     ///
     /// 与 [`Self::reserve`] 共用额度范围和队列。请求无效时返回
     /// [`BudgetError::InvalidAmount`]，等待前或等待期间停用时返回 [`BudgetError::Disabled`]。
@@ -123,16 +139,22 @@ impl ComputeBudget {
             return Err(BudgetError::InvalidAmount);
         }
 
+        // 先声明排队守卫，让异常退出时先释放锁，再由守卫重新加锁清理。
+        let mut queued;
+        let mut state = lock(&self.inner.state);
+        if cancelled.is_none() && state.waiters.is_empty() {
+            let available = state.available.as_mut().ok_or(BudgetError::Disabled)?;
+            if *available >= min {
+                return Ok(self.grant(available, max));
+            }
+        }
+
         // 只要仍在排队，Arc 就保持身份唯一，无须分配或回绕票号。
-        let mut queued = QueuedWaiter {
+        queued = QueuedWaiter {
             inner: &self.inner,
-            waiter: Arc::new(Waiter {
-                min,
-                changed: Condvar::new(),
-            }),
+            waiter: Waiter::new(min),
             active: true,
         };
-        let mut state = lock(&self.inner.state);
         state.waiters.push_back(Arc::clone(&queued.waiter));
 
         loop {
@@ -161,16 +183,12 @@ impl ComputeBudget {
                 .waiters
                 .front()
                 .is_some_and(|head| Arc::ptr_eq(head, &queued.waiter))
-                && let Some(available) = state.available
-                && available >= min
+                && let Some(available) = state.available.as_mut()
+                && *available >= min
             {
-                let granted = available.min(max);
-                state.available = Some(available - granted);
+                let permit = self.grant(available, max);
                 queued.remove_from(&mut state);
-                return Ok(ComputePermit {
-                    inner: Arc::clone(&self.inner),
-                    amount: granted,
-                });
+                return Ok(permit);
             }
 
             let changed = &queued.waiter.changed;
@@ -184,6 +202,15 @@ impl ComputeBudget {
                     .wait(state)
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
             };
+        }
+    }
+
+    fn grant(&self, available: &mut u32, max: u32) -> ComputePermit {
+        let amount = (*available).min(max);
+        *available -= amount;
+        ComputePermit {
+            inner: Arc::clone(&self.inner),
+            amount,
         }
     }
 
@@ -282,6 +309,52 @@ mod tests {
             }
             thread::yield_now();
         }
+    }
+
+    #[test]
+    fn uncontended_blocking_requests_skip_waiter_creation() -> Result<(), BudgetError> {
+        let budget = ComputeBudget::new(4);
+        // 用可取消请求校验计数器，并预热队列的底层存储。
+        let held = budget.reserve(1, 1, || false)?;
+        let before = WAITERS_CREATED.get();
+        assert!(before > 0);
+        for _ in 0..64 {
+            assert_eq!(budget.reserve_blocking(2, 4)?.amount(), 3);
+        }
+        drop(held);
+        assert_eq!(budget.reserve_blocking(4, 4)?.amount(), 4);
+        budget.disable();
+        assert_eq!(
+            budget.reserve_blocking(1, 1).err(),
+            Some(BudgetError::Disabled)
+        );
+        assert_eq!(WAITERS_CREATED.get(), before);
+        Ok(())
+    }
+
+    #[test]
+    fn blocking_request_cannot_take_capacity_ahead_of_larger_head() -> Result<(), Box<dyn Error>> {
+        let budget = ComputeBudget::new(3);
+        let held = budget.reserve_blocking(1, 1)?;
+        let (tx, rx) = mpsc::channel();
+        let mut workers = Vec::new();
+        for amount in [3, 1] {
+            let waiting = budget.clone();
+            let tx = tx.clone();
+            workers.push(thread::spawn(move || {
+                let _ = tx.send(waiting.reserve_blocking(amount, amount));
+            }));
+            assert!(wait_for_waiters(&budget, workers.len()));
+        }
+        drop(held);
+        let head = rx.recv_timeout(Duration::from_secs(2))??;
+        assert_eq!(head.amount(), 3);
+        drop(head);
+        assert_eq!(rx.recv_timeout(Duration::from_secs(2))??.amount(), 1);
+        for worker in workers {
+            worker.join().map_err(|_| "budget worker panicked")?;
+        }
+        Ok(())
     }
 
     #[test]
