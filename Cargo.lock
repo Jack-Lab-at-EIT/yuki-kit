@@ -251,6 +251,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "yuki-agent-core"
+version = "0.1.0"
+
+[[package]]
 name = "yuki-platform"
 version = "0.1.0"
 dependencies = [

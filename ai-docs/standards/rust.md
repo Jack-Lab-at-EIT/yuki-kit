@@ -15,7 +15,7 @@
 - 错误类型应保留调用方需要判断的结构；不要为统一返回类型而丢失操作、路径或底层错误信息。路径使用 `Path` / `PathBuf`，不假定系统路径均可无损转换为 UTF-8。
 - 类型和模块采用 Rust 常规命名：类型、trait、枚举使用 `PascalCase`；模块、函数和变量使用 `snake_case`。公共 API 采用标准库类型或 kit 自有契约，不暴露消费仓领域模型。
 - 可选能力使用默认关闭的 Cargo feature，并按实际平台声明依赖。默认 feature 保持最小；调整 feature 时检查依赖解析图及目标平台行为。
-- crate 名称和依赖边遵循[分层与依赖](layering.md)。`cae-mesh`、`yuki-platform`、`yuki-xtask` 与 `xtask` 的职责以[架构说明](../architecture/README.md)和各 crate 文档为准。
+- crate 名称和依赖边遵循[分层与依赖](layering.md)。`yuki-agent-core`、`cae-mesh`、`yuki-platform`、`yuki-xtask` 与 `xtask` 的职责以[架构说明](../architecture/README.md)和各 crate 文档为准。
 
 ## 验证入口
 
