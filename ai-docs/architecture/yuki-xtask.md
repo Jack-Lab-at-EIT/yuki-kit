@@ -36,3 +36,9 @@ LLVM 和 Qt 分别由 `llvm`、`qt` feature 启用官方制品目录。默认构
 [`diagnostics`](../../crates/yuki-xtask/src/diagnostics.rs) 调度 Miri、依赖审计和覆盖率。覆盖率按生产入口与文件路径排除独立测试及构建入口，内联测试计入。共享源码只计一次，优先归属最深成员目录，外置入口按元数据中的首个声明者归属。缺失、矛盾或溢出的计数会中止汇总，保留上次有效摘要。
 
 库测试运行 `cargo test --locked -p yuki-xtask --all-features`。工作区命令、hooks 和制品安装参数由 [xtask](xtask.md) 定义。
+
+## Native 分层选测
+
+可选 feature `native-test-scope` 独立于 Qt 下载与工具链安装。产品从配置后的构建图导出 UTF-8 TSV，每行分别为 `module 名称`、`edge 提供方 消费方` 或 `test 模块 组名`，字段以单个制表符分隔。产品负责完整性、运行时边和测试组到执行器的映射。每个模块至少关联一个组。组名必须唯一标识一组可独立执行的测试，多模块可共享同组。
+
+`native_test_scope::Graph::select` 将生产输入及测试专用输入映射到 L1，生产输入的消费者和跨域下游输入及其消费者映射到 L2。测试专用输入不传播，重复组优先放入 L1。清单不合法或输入未知时调用方应全量回退或明确失败。空输入返回空计划，空 diff 的策略由产品决定。

@@ -17,6 +17,7 @@ harness = false
 
 [features]
 default = []
+native-test-scope = []
 download = ["dep:sha2"]
 llvm = ["download"]
 qt = ["download"]

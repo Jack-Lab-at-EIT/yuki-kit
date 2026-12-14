@@ -26,6 +26,7 @@ Panta 已接入平台库及工程工具。下表记录 kit 的实施和验收。
 | 020 | [批量质量计算保留数值越界单元编号](task/020-quality-cell.md) | done | 017 |
 | 021 | [承接 Panta 的进程和文件校验测试](task/021-shared-tests.md) | done | 018 |
 | 022 | [分层 CI 与共享 Actions](task/022-layered-ci.md) | done | 018、021 |
+| 023 | [Native 分层选测](task/023-native-test-scope.md) | done | 022 |
 
 ## 状态
 

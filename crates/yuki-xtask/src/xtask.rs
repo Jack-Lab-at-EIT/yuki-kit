@@ -20,6 +20,8 @@ pub mod directory;
 pub mod hooks;
 pub mod layering;
 pub mod metadata;
+#[cfg(feature = "native-test-scope")]
+pub mod native_test_scope;
 pub mod paths;
 pub mod test_scope;
 pub mod tools;
