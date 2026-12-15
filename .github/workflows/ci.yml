@@ -181,3 +181,27 @@ jobs:
       - *checkout
       - uses: ./.github/actions/project-toolchain
       - run: cargo ub-check
+
+  credentials:
+    needs: scope
+    if: contains(fromJSON(needs.scope.outputs.packages), 'yuki-platform')
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, windows-2025, macos-26]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    steps:
+      - *checkout
+      - uses: ./.github/actions/project-toolchain
+      - run: 'cargo test --locked -p yuki-platform --features credentials --lib credentials::'
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gnome-keyring dbus-daemon
+          dbus-run-session -- bash -eu -c '
+            printf "%s" ephemeral | gnome-keyring-daemon --unlock --components=secrets
+            cargo test --locked -p yuki-platform --features credentials --lib credentials::tests::temporary_system_entry -- --ignored --exact
+          '
+      - if: runner.os != 'Linux'
+        run: cargo test --locked -p yuki-platform --features credentials --lib credentials::tests::temporary_system_entry -- --ignored --exact
