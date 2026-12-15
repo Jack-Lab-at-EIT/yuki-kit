@@ -205,3 +205,118 @@ fn failed_serialization_preserves_previous_database() -> Result<(), String> {
     assert_eq!(read(&path)?, [replacement]);
     Ok(())
 }
+
+#[cfg(not(miri))]
+mod bound {
+    use super::*;
+    use crate::compile_database::read_bound;
+    use std::fs;
+
+    type Result = std::result::Result<(), Box<dyn std::error::Error>>;
+
+    fn entry(tool: &str) -> CompileCommand {
+        CompileCommand {
+            directory: "work".into(),
+            file: "main.cpp".into(),
+            arguments: Some(vec![tool.into(), "-O0".into()]),
+            command: None,
+            output: Some("debug.o".into()),
+        }
+    }
+
+    #[test]
+    fn merging_relative_inputs_preserves_bases_order_and_configurations() -> Result {
+        // 以相对路径读入，避免修改测试进程的工作目录。
+        let root = Staging::create(Path::new("."), "database test")?;
+        let relative = root.path().strip_prefix(std::env::current_dir()?)?;
+        let a = relative.join("first/compile_commands.json");
+        let b = relative.join("second/compile_commands.json");
+        let output = relative.join("merged/compile_commands.json");
+        for dir in ["first", "second", "merged"] {
+            fs::create_dir(relative.join(dir))?;
+        }
+        let debug = entry("tool chain/cc");
+        let mut release = entry("tool chain/cc");
+        release.arguments = Some(vec!["tool chain/cc".into(), "-O3".into()]);
+        release.output = Some("release.o".into());
+        let mut absolute = entry("cc");
+        absolute.directory = root.path().join("absolute work");
+        write(&a, &[debug.clone(), release.clone()])?;
+        write(&b, &[debug.clone(), absolute.clone()])?;
+        assert_eq!(read(&a)?, [debug.clone(), release.clone()]);
+        let mut merged = read_bound(&a)?;
+        merged.extend(read_bound(&b)?);
+        write(&output, &merged)?;
+
+        let entries = read(&output)?;
+        let first = root.path().join("first/work");
+        let second = root.path().join("second/work");
+        let mut other = debug.clone();
+        other.directory = second.clone();
+        let mut debug = debug;
+        debug.directory = first.clone();
+        release.directory = first.clone();
+        assert_eq!(entries, [debug, release, other, absolute]);
+        let out = root.path().join("merged");
+        for (entry, base) in entries.iter().zip([&first, &first, &second]) {
+            assert_eq!(entry.source(&out), base.join("main.cpp"));
+            assert_eq!(entry.compiler(&out)?, base.join("tool chain/cc"));
+        }
+        assert_eq!(entries[3].compiler(&out)?, Path::new("cc"));
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn binds_at_database_link_and_preserves_parent_after_directory_link() -> Result {
+        use std::os::unix::fs::symlink;
+
+        let root = temporary_directory()?;
+        let store = root.path().join("store");
+        let base = root.path().join("entry");
+        let out = root.path().join("merged");
+        for dir in [&store, &base, &out] {
+            fs::create_dir(dir)?;
+        }
+        fs::create_dir(store.join("child"))?;
+        symlink(store.join("child"), base.join("link"))?;
+        let mut linked = entry("./cc");
+        linked.directory = "link/..".into();
+        let input = base.join("compile_commands.json");
+        let real = store.join("compile_commands.json");
+        write(&real, &[entry("./cc"), linked])?;
+        symlink(real, &input)?;
+        let output = out.join("compile_commands.json");
+        write(&output, &read_bound(&input)?)?;
+        let entries = read(&output)?;
+        assert_eq!(entries[0].source(&out), base.join("work/main.cpp"));
+        assert_eq!(entries[0].compiler(&out)?, base.join("work/cc"));
+        assert_eq!(entries[1].directory, base.join("link/.."));
+        assert_eq!(entries[1].directory.canonicalize()?, store.canonicalize()?);
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_keeps_native_absolute_paths_and_rejects_drive_relative_workdirs() -> Result {
+        let root = temporary_directory()?;
+        let input = root.path().join("compile_commands.json");
+        let mut absolute = entry(r"C:\Program Files\LLVM\bin\clang.exe");
+        absolute.directory = r"D:\build tree".into();
+        write(&input, &[absolute.clone(), entry(r"tools dir\cc.exe")])?;
+        let entries = read_bound(&input)?;
+        assert_eq!(entries[0], absolute);
+        assert_eq!(
+            entries[0].compiler(root.path())?,
+            Path::new(r"C:\Program Files\LLVM\bin\clang.exe")
+        );
+        assert_eq!(
+            entries[1].compiler(root.path())?,
+            root.path().join(r"work\tools dir\cc.exe")
+        );
+        absolute.directory = r"C:work".into();
+        write(&input, &[absolute])?;
+        assert!(read_bound(&input).is_err());
+        Ok(())
+    }
+}
