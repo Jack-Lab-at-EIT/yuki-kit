@@ -8,38 +8,90 @@ fn key(mut face: Face) -> Face {
     face
 }
 
-fn exterior<T>(
+/// 四个外向面，顺序与其对顶点一致。
+pub fn oriented_faces([a, b, c, d]: Tet) -> [Face; 4] {
+    [[b, c, d], [a, d, c], [a, b, d], [a, c, b]]
+}
+
+// 用单元号和局部面号编码首个入射位置，空槽表示已经配对。
+#[derive(Clone, Copy)]
+pub(crate) struct Slot(std::num::NonZeroUsize);
+
+impl Slot {
+    pub(crate) fn cell(self) -> usize {
+        (self.0.get() - 1) / 4
+    }
+    pub(crate) fn side(self) -> usize {
+        (self.0.get() - 1) % 4
+    }
+    fn face<T>(self, cells: &[T], nodes: impl Fn(&T) -> Tet) -> Face {
+        oriented_faces(nodes(&cells[self.cell()]))[self.side()]
+    }
+}
+
+pub(crate) struct Exterior(HashMap<Face, Option<Slot>>);
+
+impl Exterior {
+    pub(crate) fn visit<F>(
+        mut self,
+        boundary: &[F],
+        face_nodes: impl Fn(&F) -> Face,
+        mut visit: impl FnMut(Slot, Face) -> Result<(), MeshError>,
+    ) -> Result<(), MeshError> {
+        for (triangle, item) in boundary.iter().enumerate() {
+            let face = face_nodes(item);
+            let slot = self
+                .0
+                .remove(&key(face))
+                .flatten()
+                .ok_or(MeshError::InvalidBoundary { triangle })?;
+            visit(slot, face)?;
+        }
+        if self.0.values().any(Option::is_some) {
+            return Err(MeshError::IncompleteBoundary);
+        }
+        Ok(())
+    }
+}
+
+pub(crate) fn pair_faces<T>(
     points: &[Point],
     cells: &[T],
     nodes: impl Fn(&T) -> Tet,
-) -> Result<HashMap<Face, Option<Face>>, MeshError> {
+    boundary_len: usize,
+    mut connect: impl FnMut(Face, Slot, Slot) -> Result<(), MeshError>,
+) -> Result<Exterior, MeshError> {
     if cells.is_empty() {
         return Err(MeshError::EmptyMesh);
     }
-    let mut faces = HashMap::new();
+    let capacity = cells.len().checked_mul(4).ok_or(MeshError::NumericRange)?;
+    // 每个内部面有两次入射。输入边界未校验，预分配最多按全部面均在外部估算。
+    let distinct = capacity / 2 + boundary_len.min(capacity) / 2;
+    let mut faces = HashMap::<Face, Option<Slot>>::with_capacity(distinct);
     for (index, item) in cells.iter().enumerate() {
         let cell = nodes(item);
         validate_cell(points, cell, index)?;
-        let [a, b, c, d] = cell;
-        for face in [[b, c, d], [a, d, c], [a, b, d], [a, c, b]] {
+        for (side, face) in oriented_faces(cell).into_iter().enumerate() {
+            let current = Slot(
+                std::num::NonZeroUsize::new(index * 4 + side + 1).ok_or(MeshError::NumericRange)?,
+            );
             match faces.entry(key(face)) {
                 Entry::Vacant(entry) => {
-                    entry.insert(Some(face));
+                    entry.insert(Some(current));
                 }
                 Entry::Occupied(mut entry) => {
-                    // 已经配对的面保留空槽，第三个入射单元不能把它重新变成外表面。
+                    let error = MeshError::InvalidIncidence { face: *entry.key() };
+                    let previous = entry.get_mut().take().ok_or(error)?;
                     let [x, y, z] = face;
-                    if !entry.get().is_some_and(|previous| {
-                        [[x, z, y], [z, y, x], [y, x, z]].contains(&previous)
-                    }) {
-                        return Err(MeshError::InvalidIncidence { face: *entry.key() });
+                    if ![[x, z, y], [z, y, x], [y, x, z]].contains(&previous.face(cells, &nodes)) {
+                        return Err(error);
                     }
-                    entry.insert(None);
+                    connect(face, current, previous)?;
                 }
             }
         }
     }
-    Ok(faces)
+    Ok(Exterior(faces))
 }
 
 /// 提取全部外向三角形，按每个面的无序节点键升序返回。
@@ -47,9 +99,11 @@ fn exterior<T>(
 /// # Errors
 /// 空网格、非法单元、同向共享面或超过两个单元共享面时返回错误。
 pub fn boundary_faces(points: &[Point], cells: &[Tet]) -> Result<Vec<Face>, MeshError> {
-    let mut faces: Vec<_> = exterior(points, cells, |cell| *cell)?
+    let mut faces: Vec<_> = pair_faces(points, cells, |cell| *cell, 0, |_, _, _| Ok(()))?
+        .0
         .into_values()
         .flatten()
+        .map(|slot| slot.face(cells, |cell| *cell))
         .collect();
     faces.sort_unstable_by_key(|face| key(*face));
     Ok(faces)
@@ -78,19 +132,12 @@ pub fn orient_boundary_by<T, F>(
     nodes: impl Fn(&T) -> Tet,
     face_nodes: impl Fn(&F) -> Face,
 ) -> Result<Vec<Face>, MeshError> {
-    let mut faces = exterior(points, cells, nodes)?;
+    let faces = pair_faces(points, cells, &nodes, boundary.len(), |_, _, _| Ok(()))?;
     let mut oriented = Vec::with_capacity(boundary.len());
-    for (triangle, item) in boundary.iter().enumerate() {
-        let face = face_nodes(item);
-        let outward = faces
-            .remove(&key(face))
-            .flatten()
-            .ok_or(MeshError::InvalidBoundary { triangle })?;
-        oriented.push(outward);
-    }
-    if faces.values().any(Option::is_some) {
-        return Err(MeshError::IncompleteBoundary);
-    }
+    faces.visit(boundary, face_nodes, |slot, _| {
+        oriented.push(slot.face(cells, &nodes));
+        Ok(())
+    })?;
     Ok(oriented)
 }
 
