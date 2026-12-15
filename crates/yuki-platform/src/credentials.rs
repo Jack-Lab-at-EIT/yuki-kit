@@ -23,7 +23,7 @@ fn entry(_: &str, _: &str) -> keyring_core::Result<Entry> {
 
 /// 不暴露账户、后端诊断或非 UTF-8 密钥内容。
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum ReadError {
+pub enum CredentialError {
     /// 服务或账户为空、含 NUL，或账户含 Windows 目标分隔符点号。
     InvalidIdentifier,
     /// 凭据不存在。
@@ -34,25 +34,39 @@ pub enum ReadError {
 
 /// 按服务与账户读取密码，不写入磁盘或回退到其他来源。
 /// 调用方负责授权、保管返回值和避免记录明文。
-pub fn read_password(service: &str, account: &str) -> Result<String, ReadError> {
-    read(service, account, || entry(service, account)?.get_password())
+pub fn read_password(service: &str, account: &str) -> Result<String, CredentialError> {
+    access(service, account, || entry(service, account)?.get_password())
 }
 
-fn read(
+/// 保存或替换系统条目，调用方须先确认覆盖范围。
+pub fn set_password(service: &str, account: &str, password: &str) -> Result<(), CredentialError> {
+    access(service, account, || {
+        entry(service, account)?.set_password(password)
+    })
+}
+
+/// 删除指定系统条目。不存在返回 CredentialError::Missing。
+pub fn delete_password(service: &str, account: &str) -> Result<(), CredentialError> {
+    access(service, account, || {
+        entry(service, account)?.delete_credential()
+    })
+}
+
+fn access<T>(
     service: &str,
     account: &str,
-    load: impl FnOnce() -> keyring_core::Result<String>,
-) -> Result<String, ReadError> {
+    load: impl FnOnce() -> keyring_core::Result<T>,
+) -> Result<T, CredentialError> {
     if account.contains('.')
         || [service, account]
             .iter()
             .any(|s| s.trim().is_empty() || s.contains('\0'))
     {
-        return Err(ReadError::InvalidIdentifier);
+        return Err(CredentialError::InvalidIdentifier);
     }
     load().map_err(|error| match error {
-        keyring_core::Error::NoEntry => ReadError::Missing,
-        _ => ReadError::Unavailable,
+        keyring_core::Error::NoEntry => CredentialError::Missing,
+        _ => CredentialError::Unavailable,
     })
 }
 
@@ -70,25 +84,28 @@ mod tests {
             ("s", "a\0"),
         ] {
             assert_eq!(
-                read(service, account, || panic!()),
-                Err(ReadError::InvalidIdentifier)
+                access::<()>(service, account, || panic!()),
+                Err(CredentialError::InvalidIdentifier)
             );
         }
     }
 
     #[test]
     fn backend_details_are_private() {
-        assert_eq!(read("s", "a", || Ok("sample".into())), Ok("sample".into()));
         assert_eq!(
-            read("s", "a", || Err(keyring_core::Error::NoEntry)),
-            Err(ReadError::Missing)
+            access::<String>("s", "a", || Ok("sample".into())),
+            Ok("sample".into())
         );
         assert_eq!(
-            read("s", "a", || Err(keyring_core::Error::Invalid(
+            access::<String>("s", "a", || Err(keyring_core::Error::NoEntry)),
+            Err(CredentialError::Missing)
+        );
+        assert_eq!(
+            access::<String>("s", "a", || Err(keyring_core::Error::Invalid(
                 "key".into(),
                 "private".into()
             ))),
-            Err(ReadError::Unavailable)
+            Err(CredentialError::Unavailable)
         );
     }
 
@@ -104,20 +121,18 @@ mod tests {
                 .as_nanos()
         );
         let service = "yuki-platform-ci";
-        let Ok(entry) = entry(service, &account) else {
-            panic!("store unavailable")
-        };
         assert!(matches!(
             read_password(service, &account),
-            Err(ReadError::Missing)
+            Err(CredentialError::Missing)
         ));
-        assert!(entry.set_password("temporary-test-value").is_ok());
+        assert!(set_password(service, &account, "first").is_ok());
+        assert!(set_password(service, &account, "temporary-test-value").is_ok());
         let matches = read_password(service, &account).is_ok_and(|v| v == "temporary-test-value");
-        assert!(entry.delete_credential().is_ok());
+        assert!(delete_password(service, &account).is_ok());
         assert!(matches);
         assert!(matches!(
             read_password(service, &account),
-            Err(ReadError::Missing)
+            Err(CredentialError::Missing)
         ));
     }
 }
