@@ -35,6 +35,7 @@ Panta 已接入平台库及工程工具。下表记录 kit 的实施和验收。
 | 029 | [目录恢复、CTest 分层运行与编译数据库合并](task/029-xtask-recovery.md) | done | 027 |
 | 030 | [补齐 Panta 四库接入和离线 Agent 验收说明](task/030-agent-consumers.md) | done | 027 |
 | 031 | [Agent Responses 纯协议适配](task/031-agent-responses-codec.md) | done | 025 |
+| 032 | [系统凭据管理](task/032-system-credentials.md) | done | 031 |
 
 ## 状态
 

@@ -9,6 +9,8 @@ pub mod chunked;
 #[cfg(all(feature = "crash-reporting", any(unix, windows)))]
 #[allow(unsafe_code)]
 pub mod crash;
+#[cfg(feature = "credentials")]
+pub mod credentials;
 pub mod execution;
 pub mod filesystem;
 pub mod host;
