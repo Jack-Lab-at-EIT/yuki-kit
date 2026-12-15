@@ -7,6 +7,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::test_scope::split_l1_l2;
 
+mod runner;
+pub use runner::{Levels, Runner, run};
+
 /// 已声明的模块、反向消费关系与各模块拥有的测试组。
 #[derive(Debug)]
 pub struct Graph {

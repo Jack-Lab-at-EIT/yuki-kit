@@ -71,7 +71,7 @@ impl CompileCommand {
     }
 }
 
-/// 读取并反序列化编译数据库。
+/// 原样反序列化编译数据库，保留相对工作目录。合并或异地写回前使用 [read_bound]。
 ///
 /// # Errors
 /// 文件无法读取或 JSON 无效时返回带路径上下文的错误。
@@ -79,6 +79,37 @@ pub fn read(path: &Path) -> Result<Vec<CompileCommand>, String> {
     let bytes =
         std::fs::read(path).map_err(|error| format!("reading {}: {error}", path.display()))?;
     serde_json::from_slice(&bytes).map_err(|error| format!("parsing {}: {error}", path.display()))
+}
+
+/// 将相对工作目录绑定到输入数据库所在目录，供调用方逐库读取后合并。
+///
+/// 相对输入路径以当前工作目录为基准。数据库本身是符号链接时以链接所在位置为准，
+/// 不解析链接或折叠 Unix 路径中的 `..`。绝对工作目录、其他字段和同源多配置均保留。
+///
+/// # Errors
+/// 除 [read] 的错误外，无法定位数据库父目录或工作目录仍依赖 Windows
+/// 盘符当前目录（例如 `C:work`）时返回带数据库路径的错误。
+pub fn read_bound(path: &Path) -> Result<Vec<CompileCommand>, String> {
+    let absolute = std::path::absolute(path)
+        .map_err(|error| format!("locating {}: {error}", path.display()))?;
+    let base = absolute
+        .parent()
+        .ok_or_else(|| format!("missing parent for {}", path.display()))?;
+    let mut commands = read(&absolute)?;
+    for command in &mut commands {
+        if command.directory.is_relative() {
+            let bound = base.join(&command.directory);
+            if !bound.is_absolute() {
+                return Err(format!(
+                    "cannot bind directory {} in {}",
+                    command.directory.display(),
+                    path.display()
+                ));
+            }
+            command.directory = bound;
+        }
+    }
+    Ok(commands)
 }
 
 /// 将缩进 JSON 暂存于目标目录，写入完成后再重命名发布。
