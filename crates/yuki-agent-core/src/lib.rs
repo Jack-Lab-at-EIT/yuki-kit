@@ -2,7 +2,7 @@
 //! 领取工具请求是调度交接点，宿主自行校验权限、跟踪任务并在实际完成后回收。
 
 mod conversation;
-pub use conversation::Conversation;
+pub use conversation::{BudgetReport, Conversation};
 
 use std::{
     collections::VecDeque,

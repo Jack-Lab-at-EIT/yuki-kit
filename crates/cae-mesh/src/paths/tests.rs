@@ -61,6 +61,7 @@ fn shared_edge_does_not_connect_regions_and_each_region_needs_a_source() -> Resu
     let mut paths = TetPaths::new_by(&points, &cells, &faces, |cell| *cell, |face| *face)?;
     assert_eq!(paths.max_distance(&[0], || false)?, None);
     assert!(paths.max_distance(&[0, 4], || false)?.is_some());
+    assert!(!paths.is_face_connected(|| false)?);
     assert_eq!(paths.max_distance(&[4], || false)?, None);
     Ok(())
 }
@@ -186,5 +187,85 @@ fn winding_preserves_small_residuals_across_extreme_coordinates() -> Result<(), 
             faces[0].swap(1, 2);
         }
     }
+    Ok(())
+}
+
+#[test]
+fn shared_vertex_does_not_connect_components() -> Result<(), MeshError> {
+    let mut points = POINTS.to_vec();
+    points.extend([[-12., 0., 0.], [0., -12., 0.]]);
+    let cells = [CELLS[0], [0, 6, 5, 4]];
+    let faces = boundary_faces(&points, &cells)?;
+    let mut paths =
+        TetPaths::new_by_cancellable(&points, &cells, &faces, |c| *c, |f| *f, || false)?;
+    assert!(!paths.is_face_connected(|| false)?);
+    Ok(())
+}
+
+#[test]
+fn cancellation_during_pairing_and_boundary_visit_discards_graph() -> Result<(), MeshError> {
+    use std::cell::Cell;
+    let faces = boundary_faces(&POINTS, &CELLS)?;
+    for during_pairing in [true, false] {
+        let stop = Cell::new(false);
+        let result = TetPaths::new_by_cancellable(
+            &POINTS,
+            &CELLS,
+            &faces,
+            |c| {
+                if during_pairing {
+                    stop.set(true);
+                }
+                *c
+            },
+            |f| {
+                stop.set(true);
+                *f
+            },
+            || stop.get(),
+        );
+        assert!(matches!(result, Err(MeshError::Cancelled)));
+    }
+    let mut graph =
+        TetPaths::new_by_cancellable(&POINTS, &CELLS, &faces, |c| *c, |f| *f, || false)?;
+    let expected = graph.max_distance(&[0, 1], || false)?;
+    let mut polls = 0;
+    assert_eq!(
+        graph.is_face_connected(|| {
+            polls += 1;
+            polls > 1
+        }),
+        Err(MeshError::Cancelled)
+    );
+    assert!(graph.is_face_connected(|| false)?);
+    assert_eq!(graph.max_distance(&[1, 0], || false)?, expected);
+    Ok(())
+}
+
+#[test]
+fn cancellation_stops_pairing_before_next_batch() -> Result<(), MeshError> {
+    use std::cell::Cell;
+    // 分离的单元不会触发共享面所需的额外节点访问。
+    let mut points = Vec::new();
+    let mut cells = Vec::new();
+    for _ in 0..=INTERVAL {
+        let n = u32::try_from(points.len()).map_err(|_| MeshError::NumericRange)?;
+        points.extend_from_slice(&POINTS[..4]);
+        cells.push([n, n + 1, n + 2, n + 3]);
+    }
+    let visits = Cell::new(0);
+    let graph = TetPaths::new_by_cancellable(
+        &points,
+        &cells,
+        &[] as &[Face],
+        |c| {
+            visits.set(visits.get() + 1);
+            *c
+        },
+        |f| *f,
+        || visits.get() > 0,
+    );
+    assert!(matches!(graph, Err(MeshError::Cancelled)));
+    assert_eq!(visits.get(), INTERVAL);
     Ok(())
 }
