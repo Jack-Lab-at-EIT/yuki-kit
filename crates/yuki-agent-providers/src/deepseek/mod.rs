@@ -1,7 +1,7 @@
 //! DeepSeek [Chat Completions](https://api-docs.deepseek.com/guides/tool_calls/)。
 //! 使用非流式模式，只保留一次串行工具调用与显式回执。
 
-use crate::{Error, MAX_ARGUMENTS, MAX_ID, MAX_TEXT, Tool, request};
+use crate::{Effort, Error, MAX_ARGUMENTS, MAX_ID, MAX_TEXT, Options, Tool, Usage, request};
 use serde::{Deserialize, de::IgnoredAny};
 use serde_json::json;
 use std::time::Instant;
@@ -10,8 +10,9 @@ use yuki_agent_core::{Event, Pair, ResponseId, Turn};
 const MAX_BODY: usize = 2 * 1024 * 1024;
 
 /// 首轮只传工具，续轮只传获准的完整调用与回执。宿主负责复核模型、工具和参数授权。
-/// 仅当携带回执且 `thinking` 为真时启用[回答思考](https://api-docs.deepseek.com/guides/thinking_mode/)。
-/// 回答轮不提供工具，也不回传思考内容。
+/// 两轮均使用 [DeepSeek 原生推理档位](https://api-docs.deepseek.com/guides/thinking_mode/)。
+/// 调用方应显式选择 Low、High 或 Max，通用默认值 Medium 不适用。
+/// 续轮不带工具，无需回传推理内容。历史只包含宿主获准的完整问答。
 ///
 /// # Errors
 /// 轮次或字段无效返回 [Error::Protocol]，超过请求预算返回 [Error::Limit]。
@@ -20,10 +21,14 @@ pub fn encode(
     input: &str,
     tool: Option<Tool<'_>>,
     pair: Option<&Pair>,
-    thinking: bool,
+    options: Options<'_>,
 ) -> Result<Vec<u8>, Error> {
     let function = request::validate(model, input, tool, pair)?;
-    let mut messages = vec![json!({"role": "user", "content": input})];
+    let effort = match options.effort {
+        Effort::Low | Effort::High | Effort::Max => options.effort.as_str(),
+        Effort::Medium | Effort::XHigh => return Err(Error::Protocol),
+    };
+    let mut messages = request::messages(input, options.history, pair)?;
     if let Some(pair) = pair {
         let call = &pair.call;
         messages.push(json!({
@@ -33,15 +38,11 @@ pub fn encode(
         }));
         messages.push(json!({"role":"tool", "tool_call_id":call.key.id, "content":pair.receipt}));
     }
-    let mode = if pair.is_some() && thinking {
-        "enabled"
-    } else {
-        "disabled"
-    };
     let mut body = json!({
         "model": model,
         "stream": false,
-        "thinking": {"type": mode},
+        "thinking": {"type":"enabled"},
+        "reasoning_effort": effort,
         "messages": messages,
     });
     if let Some(mut function) = function {
@@ -63,6 +64,16 @@ struct Completion {
     object: Option<String>,
     error: Option<IgnoredAny>,
     choices: Option<[Choice; 1]>,
+    usage: Option<PromptUsage>,
+    #[serde(flatten)]
+    _extra: IgnoredAny,
+}
+
+#[derive(Deserialize)]
+struct PromptUsage {
+    completion_tokens: Option<u64>,
+    prompt_tokens: Option<u64>,
+    prompt_cache_hit_tokens: Option<u64>,
     #[serde(flatten)]
     _extra: IgnoredAny,
 }
@@ -136,17 +147,13 @@ impl Completion {
         if text.len() > MAX_TEXT || reasoning.len() > MAX_TEXT {
             return Err(Error::Limit);
         }
-        if !reasoning.is_empty()
-            && (round != 2 || choice.finish_reason != "stop" || message.tool_calls.is_some())
-        {
-            return Err(Error::Protocol);
-        }
         if message.refusal.is_some() {
             return Err(Error::Provider);
         }
         match (round, choice.finish_reason.as_str(), &message.tool_calls) {
             (1 | 2, "stop", None) if !text.trim().is_empty() => Ok(Event::Text(text)),
-            (1, "tool_calls", Some([call])) if text.is_empty() => {
+            // DeepSeek 可在调用前附带说明。只交接调用，说明不作为回答或续轮输入。
+            (1, "tool_calls", Some([call])) => {
                 validate_id(&call.id)?;
                 request::validate_name(&call.function.name)?;
                 let args = &call.function.arguments;
@@ -185,6 +192,7 @@ fn parse(bytes: &[u8]) -> Result<Completion, Error> {
 
 /// 向绑定的采样提交完整响应，宿主应在读取时限制响应体为 2 MiB。
 /// 工具参数按原文交付，由宿主校验语义并通过 Turn::poll 决定调度。
+/// 返回本次响应报告的输入、输出和缓存命中用量，未报告的字段保持未知。
 ///
 /// # Errors
 /// 超限、断流、冲突或提供方失败时提交失败事件，返回无正文的分类。
@@ -193,14 +201,29 @@ pub fn deliver(
     turn: &mut Turn,
     response: ResponseId,
     now: Instant,
-) -> Result<(), Error> {
+) -> Result<Usage, Error> {
     let result = parse(bytes).and_then(|completion| {
         let event = completion.output(response.round)?;
+        let usage = completion
+            .usage
+            .as_ref()
+            .map_or_else(Usage::default, |reported| Usage {
+                input_tokens: reported.prompt_tokens,
+                output_tokens: reported.completion_tokens,
+                cached_tokens: reported.prompt_cache_hit_tokens,
+            });
+        if usage
+            .input_tokens
+            .zip(usage.cached_tokens)
+            .is_some_and(|(total, hits)| hits > total)
+        {
+            return Err(Error::Protocol);
+        }
         turn.model(response, event, now);
-        Ok(())
+        Ok(usage)
     });
     let terminal = match result {
-        Ok(()) => Event::Success,
+        Ok(_) => Event::Success,
         Err(Error::Disconnected) => Event::Disconnected,
         Err(_) => Event::Failed,
     };

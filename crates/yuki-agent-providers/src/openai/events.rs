@@ -8,6 +8,8 @@ use serde_json::Value;
 mod tests;
 
 pub(super) struct Events {
+    pub(super) usage: crate::Usage,
+    pub(super) continuation: Option<(String, String)>,
     round: usize,
     reasoning: Option<Reasoning>,
     response: Option<String>,
@@ -15,9 +17,10 @@ pub(super) struct Events {
     item: Option<Item>,
 }
 
-// 只保留推理项身份和完成状态，推理内容不进入 Turn。
+// 跨事件复核推理项，明文与摘要都不进入 Turn。
 struct Reasoning {
     id: String,
+    encrypted: Option<String>,
     done: bool,
 }
 
@@ -39,6 +42,30 @@ struct Item {
 
 fn require(condition: bool) -> Result<(), Error> {
     condition.then_some(()).ok_or(Error::Protocol)
+}
+
+fn usage(value: &Value) -> Result<crate::Usage, Error> {
+    fn count(value: &Value) -> Result<Option<u64>, Error> {
+        if value.is_null() {
+            return Ok(None);
+        }
+        value.as_u64().map(Some).ok_or(Error::Protocol)
+    }
+    let details = &value["input_tokens_details"];
+    require(value.is_null() || value.is_object())?;
+    require(details.is_null() || details.is_object())?;
+    let counts = crate::Usage {
+        input_tokens: count(&value["input_tokens"])?,
+        output_tokens: count(&value["output_tokens"])?,
+        cached_tokens: count(&details["cached_tokens"])?,
+    };
+    require(
+        !counts
+            .input_tokens
+            .zip(counts.cached_tokens)
+            .is_some_and(|(i, c)| c > i),
+    )?;
+    Ok(counts)
 }
 
 fn string(value: &Value) -> Result<&str, Error> {
@@ -181,6 +208,8 @@ impl Item {
 impl Events {
     pub(super) fn new(round: usize) -> Self {
         Self {
+            usage: crate::Usage::default(),
+            continuation: None,
             round,
             reasoning: None,
             response: None,
@@ -192,17 +221,27 @@ impl Events {
     fn reasoning(&mut self, value: &Value, done: bool) -> Result<(), Error> {
         let phase = if done { "completed" } else { "in_progress" };
         require(
-            self.round == 2
+            matches!(self.round, 1 | 2)
                 && value["type"] == "reasoning"
                 && value.get("status").is_none_or(|s| s == phase),
         )?;
         let id = identifier(&value["id"])?;
+        let encrypted = match &value["encrypted_content"] {
+            Value::Null => None,
+            Value::String(data) if !data.trim().is_empty() => Some(data.clone()),
+            _ => return Err(Error::Protocol),
+        };
         if let Some(known) = &self.reasoning {
             require(done && known.id == id)?;
+            require(known.encrypted.is_none() || known.encrypted == encrypted)?;
         } else {
             require(self.item.is_none())?;
         }
-        self.reasoning = Some(Reasoning { id, done });
+        self.reasoning = Some(Reasoning {
+            id,
+            done,
+            encrypted,
+        });
         Ok(())
     }
 
@@ -279,6 +318,14 @@ impl Events {
                 self.complete_item(output)?;
                 let item = self.item.take().ok_or(Error::Protocol)?;
                 let data = item.data.ok_or(Error::Protocol)?;
+                let counts = usage(&response["usage"])?;
+                if matches!(item.kind, Kind::Call { .. })
+                    && let Some(reasoning) = self.reasoning.take()
+                {
+                    self.continuation =
+                        Some((reasoning.id, reasoning.encrypted.ok_or(Error::Protocol)?));
+                }
+                self.usage = counts;
                 return Ok(Some(match item.kind {
                     Kind::Message => Output::Text(data),
                     Kind::Call { id, name } => Output::Call {

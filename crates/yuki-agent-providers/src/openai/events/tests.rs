@@ -155,7 +155,7 @@ fn answering() -> Events {
 }
 
 fn reasoning(id: &str) -> Value {
-    json!({"type":"reasoning","id":id,"summary":[{"type":"summary_text","text":"not for the user"}]})
+    json!({"type":"reasoning","id":id,"encrypted_content":"ciphertext","summary":[{"type":"summary_text","text":"not for the user"}]})
 }
 
 fn answer() -> Value {
@@ -167,16 +167,19 @@ fn completed_pair(first: Value, second: Value) -> Value {
 }
 
 #[test]
-fn reasoning_is_only_an_optional_prefix_to_a_second_round_message() {
+fn reasoning_can_prefix_an_answer_or_first_round_call() {
     let full = completed_pair(reasoning("rs"), answer());
-    assert!(matches!(
-        stream().accept(full.clone()),
-        Err(Error::Protocol)
-    ));
-    assert!(matches!(
-        stream().accept(item_event("added", reasoning("rs"))),
-        Err(Error::Protocol)
-    ));
+    assert!(matches!(stream().accept(full.clone()),Ok(Some(Output::Text(text))) if text=="result"));
+    let mut first = stream();
+    pending(&mut first, item_event("added", reasoning("rs")));
+    pending(&mut first, item_event("done", reasoning("rs")));
+    let mut function = item_event("done", call("{}"));
+    function["output_index"] = json!(1);
+    pending(&mut first, function);
+    assert!(
+        matches!(first.accept(completed_pair(reasoning("rs"), call("{}"))),
+        Ok(Some(Output::Call { id, name, args })) if id == "c" && name == "read" && args == "{}")
+    );
     assert!(matches!(answering().accept(full),Ok(Some(Output::Text(text))) if text=="result"));
     for event in [
         completed_pair(answer(), reasoning("rs")),
