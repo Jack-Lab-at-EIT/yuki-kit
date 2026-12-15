@@ -255,6 +255,15 @@ name = "yuki-agent-core"
 version = "0.1.0"
 
 [[package]]
+name = "yuki-agent-responses"
+version = "0.1.0"
+dependencies = [
+ "serde_core",
+ "serde_json",
+ "yuki-agent-core",
+]
+
+[[package]]
 name = "yuki-platform"
 version = "0.1.0"
 dependencies = [

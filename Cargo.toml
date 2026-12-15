@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/cae-mesh", "crates/yuki-agent-core", "crates/yuki-platform", "crates/yuki-xtask", "crates/xtask"]
+members = ["crates/cae-mesh", "crates/yuki-agent-core", "crates/yuki-agent-responses", "crates/yuki-platform", "crates/yuki-xtask", "crates/xtask"]
 resolver = "3"
 
 [workspace.package]

@@ -1,0 +1,17 @@
+[package]
+name = "yuki-agent-responses"
+description = "Bounded Responses streaming and request codec for yuki-agent-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+yuki-agent-core = { path = "../yuki-agent-core" }
+serde_json = "=1.0.157"
+serde_core = "=1.0.228"
+
+[lints]
+workspace = true
