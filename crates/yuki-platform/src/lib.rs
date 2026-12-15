@@ -5,6 +5,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 pub mod budget;
+pub mod chunked;
 #[cfg(all(feature = "crash-reporting", any(unix, windows)))]
 #[allow(unsafe_code)]
 pub mod crash;
@@ -14,6 +15,7 @@ pub mod host;
 pub mod process;
 #[cfg(feature = "sdk-discovery")]
 pub mod sdk;
+pub mod staging;
 
 /// 判断完整 stem 是否命中传统 Windows DOS 设备名。
 ///
@@ -112,17 +114,6 @@ pub fn canonicalize_within(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::{AtomicU64, Ordering};
-
-    static NEXT_ID: AtomicU64 = AtomicU64::new(0);
-
-    fn temp_dir() -> std::io::Result<PathBuf> {
-        let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!("yuki-platform-{}-{id}", std::process::id()));
-        std::fs::create_dir(&path)?;
-        Ok(path)
-    }
-
     #[test]
     fn preserves_distinct_device_name_contracts() {
         assert!(is_dos_device_name("con"));
@@ -136,7 +127,8 @@ mod tests {
 
     #[test]
     fn canonicalizes_existing_paths_and_reports_escape() -> std::io::Result<()> {
-        let base = temp_dir()?;
+        let fixture = staging::Staging::temporary()?;
+        let base = fixture.path();
         let root = base.join("root");
         let outside = base.join("outside");
         std::fs::create_dir(&root)?;
@@ -176,7 +168,7 @@ mod tests {
 
             // Junction 无需创建 Windows 符号链接的系统权限，CI 可直接复现。
             let result = std::process::Command::new("cmd.exe")
-                .current_dir(&base)
+                .current_dir(base)
                 .env("PANTA_TEST_JUNCTION_TARGET", &outside)
                 .args(["/d", "/v:off", "/c"])
                 .raw_arg(r#"mklink /j root\escape "%PANTA_TEST_JUNCTION_TARGET%""#)
@@ -193,6 +185,6 @@ mod tests {
             ));
             std::fs::remove_dir(junction)?;
         }
-        std::fs::remove_dir_all(base)
+        Ok(())
     }
 }

@@ -6,7 +6,7 @@
 | --- | --- | --- |
 | 宿主与进程 | 当前编译目标的 OS、架构、是否使用 MSVC ABI 及可执行文件命名，后台启动、进程替换或等待、超时清理、退出码转换 | 程序选择、启动参数、停止与回收、任务状态 |
 | 路径与文件 | 保留两种 Windows 设备名判断的输入语义，规范化现存目标并相对已规范化的根检查，提供可用的文件身份、权限和 macOS 文件复制 | 工程与 VTK 索引路径语法、错误映射、资源布局 |
-| `file-publication` | 发布与目标同目录的完整临时文件，目标已存在时保全源和目标，成功时源文件可能仍在 | 临时文件、同步、清理、事务提交与回退 |
+| `file-publication` | 同目录候选写入、同步与提交，支持替换或禁止覆盖 | 保持目录稳定、控制提交租约和产品回退 |
 | `crash-reporting` | 安装平台崩溃处理并输出记录，保持 Unix 信号和 Windows 异常后的退出语义 | 日志目录、应用标识与调用时机 |
 | `sdk-discovery` | 探测 macOS SDK 路径与 Windows MSVC 环境 | Qt 与重库的版本、下载、选择和部署 |
 | 有界后台执行 | `execution::Executor` 按调用方设定的 worker 数和在途容量接收作业，支持 panic 回执和关闭后排空 | 工程读写通道、取消、状态提交与终态回执 |
@@ -15,7 +15,7 @@
 
 `budget::ComputeBudget` 以 FIFO 顺序预约最小至最大额度，有取消源的调用用 `reserve` 在锁外定期检查取消，无取消源的调用用 `reserve_blocking` 等待通知。无取消源且队列为空时，在同一把锁下检查停用状态和可用额度，满足最低请求便直接授予，无需创建等待项。已有队首时小请求也必须排队。每个等待者有独立条件变量，归还或队首离队后仅通知额度足够的队首。将 `ComputePermit` 移交给实际负责回收的线程，销毁凭证后才归还额度。无法确认子进程退出时调用方可永久停用预算并唤醒等待者。
 
-`process::run_with_progress` 按指定正间隔报告 PID 与耗时，回调同步执行并计入时限。超时沿用进程树清理，终止失败时复查进程是否已经自行退出。
+`process::run_with_progress` 按指定正间隔报告 PID 与耗时，回调同步执行并计入时限。两个超时入口保留继承、文件重定向或丢弃输出，禁止传入 `Stdio::piped()`，不会检查或排空管道。超时沿用进程树清理，终止失败时复查进程是否已经自行退出。
 
 有界执行器按需启动 worker，短暂空闲时保留线程以复用，空闲超时后回收。显式关闭停止新的准入，唤醒等待中的 worker 并排空已接受作业。
 
@@ -36,3 +36,20 @@ Windows 依赖 `taskkill /T`，父进程提前退出可能使系统无法定位�
 原生边界沿用 `unsafe_code = "deny"`。现有窄作用域例外限于崩溃处理模块和文件发布模块中的 Win32 调用，复核每处 `SAFETY` 前提及相应平台测试。
 
 验证默认和可选能力分别运行 `cargo test --locked -p yuki-platform` 与 `cargo test --locked -p yuki-platform --all-features`。进程和文件行为以目标系统实测为准。
+
+## 流式读取与发布
+
+`chunked::visit` 读取已打开的输入。限额和可选的精确长度分别传入，预分配提示由调用方保留。达到边界后可允许多读一个字节确认 EOF，该字节不交给访问器。禁止探测时返回 `EofUnconfirmed`。取消、读取失败或长度不符后，调用方丢弃部分摘要或内容。
+
+`file_publication::StagedFile::prepare` 完成写入、刷新和文件同步。调用方持有租约复核后，在租约释放前调用 `commit`，选择 `Replace` 或 `NoReplace`。拒绝时丢弃候选。析构尽力清理，不保证断电后目录项持久化。直接调用 `publish_without_replace` 时仍由调用方负责同步和残留源文件清理。
+
+## 测试目录
+
+`staging::Staging` 与工程工具的 `tools::Staging` 共用独占创建和析构清理。传入可信且稳定的父目录，使用期间不要复用候选路径。使用工作区依赖的下游成员可移除引用公共测试文件的 `#[path]`，在成员清单添加以下测试依赖。
+
+```toml
+[dev-dependencies]
+yuki-platform = { workspace = true, features = ["test-support"] }
+```
+
+测试函数返回 `std::io::Result<()>` 时，用 `let fixture = yuki_platform::staging::Staging::temporary()?;` 创建夹具，通过 `fixture.path()` 访问目录。需要指定根目录时用 `Staging::create(parent, "case")`。产品数据和断言仍留在测试仓库。

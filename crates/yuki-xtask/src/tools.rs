@@ -3,8 +3,8 @@
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
+pub use yuki_platform::staging::Staging;
 
 use yuki_platform::host::{HOST_ARCH, HOST_OS_NAME, executable_name};
 use yuki_platform::is_windows_device_name;
@@ -32,7 +32,6 @@ pub const LLVM_COV: CargoTool = CargoTool {
 const LOCK_TIMEOUT: Duration = Duration::from_secs(120);
 const INSTALL_TIMEOUT: Duration = Duration::from_secs(900);
 const COMPLETE_MARKER: &str = ".complete";
-static NEXT_STAGING_ID: AtomicU64 = AtomicU64::new(0);
 
 /// 安装并缓存一个由调用者构建的工具目录。
 ///
@@ -120,8 +119,7 @@ pub fn install_directory_checked_at(
     fs::create_dir_all(&parent)?;
     let staging_path = parent.join(format!(".{identity}.staging"));
     remove_unpublished_path(&staging_path)?;
-    fs::create_dir(&staging_path)?;
-    let staging = Staging { path: staging_path };
+    let staging = Staging::create_at(staging_path)?;
     install(staging.path())?;
     if !valid(staging.path()) {
         return Err(format!("安装结果缺少必需文件：{name} {identity}").into());
@@ -347,41 +345,6 @@ mod lock_tests {
 
         let _lock = install_lock_in(fixture.path(), "abrupt-exit")?;
         Ok(())
-    }
-}
-
-/// 原子发布用的临时暂存目录；`Drop` 时自动清理未发布的残留目录。
-pub struct Staging {
-    path: PathBuf,
-}
-
-impl Staging {
-    /// 在 `parent` 下创建唯一暂存目录。
-    ///
-    /// # Errors
-    /// 目录创建失败时返回底层 I/O 错误。
-    pub fn create(parent: &Path, label: &str) -> io::Result<Self> {
-        fs::create_dir_all(parent)?;
-        loop {
-            let serial = NEXT_STAGING_ID.fetch_add(1, Ordering::Relaxed);
-            let path = parent.join(format!(".{label}.staging.{}-{serial}", std::process::id()));
-            match fs::create_dir(&path) {
-                Ok(()) => return Ok(Self { path }),
-                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
-                Err(error) => return Err(error),
-            }
-        }
-    }
-
-    /// 返回暂存目录路径。
-    pub fn path(&self) -> &Path {
-        &self.path
-    }
-}
-
-impl Drop for Staging {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.path);
     }
 }
 

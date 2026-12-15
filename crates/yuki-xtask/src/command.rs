@@ -125,6 +125,7 @@ fn output_with_label(command: &mut Command, label: Option<&str>) -> Result<Outpu
 }
 
 /// 在给定超时内运行子进程；超时时清理进程组或进程树并返回错误。
+/// 两路输出只允许继承、重定向到文件或丢弃，禁止配置管道。
 ///
 /// # Errors
 /// 子进程启动失败、超时或退出码非零时返回错误。

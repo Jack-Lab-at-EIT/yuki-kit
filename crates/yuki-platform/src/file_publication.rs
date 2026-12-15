@@ -2,7 +2,101 @@
 
 #![allow(unsafe_code)]
 
-use std::path::Path;
+use std::fs::{self, File};
+use std::io::{self, BufWriter, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+/// 提交时如何处理已存在的目标。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PublishMode {
+    /// 通过同目录重命名替换目标。
+    Replace,
+    /// 仅当目标不存在时才发布，保留并发写者创建的目标。
+    NoReplace,
+}
+
+/// 已写完并同步的同目录候选。放弃提交时直接丢弃，析构会尽力删除候选。
+///
+/// 父目录须可信、稳定，其他写者不得移动或复用本事务的候选路径。
+/// 文件内容同步不保证目录项在断电后持久化。
+#[must_use = "丢弃候选会取消发布"]
+#[derive(Debug)]
+pub struct StagedFile {
+    target: PathBuf,
+    candidate: PathBuf,
+    cleanup: bool,
+}
+
+impl StagedFile {
+    /// 在现存父目录中独占创建候选并缓冲写入，相对目标以本次调用的工作目录为基准。
+    /// 写入、刷新或同步失败时保留原错误并尽力清理，目标不变。
+    pub fn prepare(
+        target: &Path,
+        write: impl FnOnce(&mut dyn Write) -> io::Result<()>,
+    ) -> io::Result<Self> {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let name = target.file_name().ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidInput, "missing target filename")
+        })?;
+        // 使用不同的起始字符，避免候选路径本身就是尚不存在的目标。
+        let prefix = if name.as_encoded_bytes().starts_with(b".") {
+            "_"
+        } else {
+            "."
+        };
+        let target = std::path::absolute(target)?;
+        loop {
+            let id = NEXT.fetch_add(1, Ordering::Relaxed);
+            let candidate =
+                target.with_file_name(format!("{prefix}yuki-{}-{id}.tmp", std::process::id()));
+            let file = match File::create_new(&candidate) {
+                Ok(file) => file,
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(error) => return Err(error),
+            };
+            // 先声明路径守卫，确保错误和展开路径也会先关闭文件再删除。
+            let staged = Self {
+                target,
+                candidate,
+                cleanup: true,
+            };
+            let mut writer = BufWriter::new(file);
+            write(&mut writer)?;
+            writer.flush()?;
+            writer.get_ref().sync_all()?;
+            return Ok(staged);
+        }
+    }
+
+    /// 调用方在获得提交租约并完成复核后调用，租约应保持到本方法返回。
+    /// 失败返回原发布错误并尽力删除候选。硬链接发布成功后清理失败不回滚目标。
+    pub fn commit(mut self, mode: PublishMode) -> io::Result<()> {
+        self.cleanup = match mode {
+            PublishMode::Replace => {
+                fs::rename(&self.candidate, &self.target)?;
+                false
+            }
+            PublishMode::NoReplace => {
+                platform::publish_without_replace(&self.candidate, &self.target)?.source_retained
+            }
+        };
+        Ok(())
+    }
+}
+
+impl Drop for StagedFile {
+    fn drop(&mut self) {
+        if self.cleanup {
+            let _ = fs::remove_file(&self.candidate);
+        }
+    }
+}
+
+// 重命名后原路径已释放，不能再按名字删除后来创建的文件。
+struct Publication {
+    source_retained: bool,
+}
 
 /// 将同目录完整临时文件发布到目标，且不替换已存在目标。
 ///
@@ -11,21 +105,29 @@ use std::path::Path;
 /// 调用方负责清理；失败时源文件保持不变。Windows 路径含嵌入 NUL 时
 /// 返回 `InvalidInput`，因为该路径不能通过 Win32 UTF-16 接口表达。
 pub fn publish_without_replace(source: &Path, target: &Path) -> std::io::Result<()> {
-    platform::publish_without_replace(source, target)
+    platform::publish_without_replace(source, target).map(|_| ())
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod platform {
+    use super::Publication;
     use std::path::Path;
 
-    pub(super) fn publish_without_replace(source: &Path, target: &Path) -> std::io::Result<()> {
+    pub(super) fn publish_without_replace(
+        source: &Path,
+        target: &Path,
+    ) -> std::io::Result<Publication> {
         use rustix::fs::{CWD, RenameFlags, renameat_with};
         use std::fs;
         match renameat_with(CWD, source, CWD, target, RenameFlags::NOREPLACE) {
-            Ok(()) => Ok(()),
+            Ok(()) => Ok(Publication {
+                source_retained: false,
+            }),
             Err(
                 rustix::io::Errno::NOSYS | rustix::io::Errno::NOTSUP | rustix::io::Errno::INVAL,
-            ) => fs::hard_link(source, target),
+            ) => fs::hard_link(source, target).map(|_| Publication {
+                source_retained: true,
+            }),
             Err(error) => Err(error.into()),
         }
     }
@@ -33,6 +135,7 @@ mod platform {
 
 #[cfg(windows)]
 mod platform {
+    use super::Publication;
     use std::os::windows::ffi::OsStrExt;
     use std::path::Path;
     use windows_sys::Win32::Storage::FileSystem::MoveFileExW;
@@ -49,45 +152,109 @@ mod platform {
         Ok(units)
     }
 
-    pub(super) fn publish_without_replace(source: &Path, target: &Path) -> std::io::Result<()> {
+    pub(super) fn publish_without_replace(
+        source: &Path,
+        target: &Path,
+    ) -> std::io::Result<Publication> {
         let source = wide(source)?;
         let target = wide(target)?;
         // SAFETY: 缓冲区是有效的 NUL 结尾 UTF-16 路径，并在调用期间存活；零标志禁止覆盖。
         if unsafe { MoveFileExW(source.as_ptr(), target.as_ptr(), 0) } == 0 {
             Err(std::io::Error::last_os_error())
         } else {
-            Ok(())
+            Ok(Publication {
+                source_retained: false,
+            })
         }
     }
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
 mod platform {
+    use super::Publication;
     use std::path::Path;
 
-    pub(super) fn publish_without_replace(source: &Path, target: &Path) -> std::io::Result<()> {
-        std::fs::hard_link(source, target)
+    pub(super) fn publish_without_replace(
+        source: &Path,
+        target: &Path,
+    ) -> std::io::Result<Publication> {
+        std::fs::hard_link(source, target).map(|_| Publication {
+            source_retained: true,
+        })
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::{AtomicU64, Ordering};
+    use crate::staging::Staging;
 
-    static NEXT_ID: AtomicU64 = AtomicU64::new(0);
+    #[test]
+    fn failed_write_and_cancel_leave_no_candidate() -> io::Result<()> {
+        let fixture = Staging::temporary()?;
+        let dir = fixture.path();
+        let target = dir.join("data");
+        let error = StagedFile::prepare(&target, |writer| {
+            writer.write_all(b"partial")?;
+            writer.flush()?;
+            Err(io::Error::other("write interrupted"))
+        })
+        .unwrap_err();
+        assert_eq!(error.to_string(), "write interrupted");
+        assert_eq!(fs::read_dir(dir)?.count(), 0);
 
-    fn temp_dir() -> std::io::Result<std::path::PathBuf> {
-        let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
-        let path =
-            std::env::temp_dir().join(format!("yuki-platform-publish-{}-{id}", std::process::id()));
-        std::fs::create_dir(&path)?;
-        Ok(path)
+        fs::write(&target, b"old")?;
+        let staged = StagedFile::prepare(&target, |writer| writer.write_all(b"new"))?;
+        assert_eq!(fs::read(&staged.candidate)?, b"new");
+        assert_eq!(fs::read(&target)?, b"old");
+        drop(staged);
+        assert_eq!(fs::read(&target)?, b"old");
+        assert_eq!(fs::read_dir(dir)?.count(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn competing_commits_respect_mode_and_clean_up() -> io::Result<()> {
+        let fixture = Staging::temporary()?;
+        let dir = fixture.path();
+        let target = dir.join(".data file");
+        let prepare = |bytes: &[u8]| StagedFile::prepare(&target, |writer| writer.write_all(bytes));
+        let first = prepare(b"winner")?;
+        let second = prepare(b"loser")?;
+        first.commit(PublishMode::NoReplace)?;
+        assert_eq!(
+            second.commit(PublishMode::NoReplace).unwrap_err().kind(),
+            io::ErrorKind::AlreadyExists
+        );
+        assert_eq!(fs::read(&target)?, b"winner");
+        assert_eq!(fs::read_dir(dir)?.count(), 1);
+
+        let replacement = prepare(b"new")?;
+        let lock = std::sync::Mutex::new(());
+        let _lease = lock.lock().unwrap_or_else(|e| e.into_inner());
+        assert_eq!(fs::read(&target)?, b"winner");
+        replacement.commit(PublishMode::Replace)?;
+        assert_eq!(fs::read(&target)?, b"new");
+        assert_eq!(fs::read_dir(dir)?.count(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn failed_replace_preserves_directory() -> io::Result<()> {
+        let fixture = Staging::temporary()?;
+        let target = fixture.path().join("occupied");
+        fs::create_dir(&target)?;
+        let staged = StagedFile::prepare(&target, |writer| writer.write_all(b"data"))?;
+        assert!(staged.commit(PublishMode::Replace).is_err());
+        assert!(target.is_dir());
+        assert_eq!(fs::read_dir(fixture.path())?.count(), 1);
+        Ok(())
     }
 
     #[test]
     fn publishes_without_replacing_existing_target() -> std::io::Result<()> {
-        let dir = temp_dir()?;
+        let fixture = Staging::temporary()?;
+        let dir = fixture.path();
         let source = dir.join("source");
         let target = dir.join("target");
         std::fs::write(&source, b"new")?;
@@ -98,7 +265,7 @@ mod tests {
         assert!(publish_without_replace(&source2, &target).is_err());
         assert_eq!(std::fs::read(&target)?, b"new");
         assert_eq!(std::fs::read(&source2)?, b"replacement");
-        std::fs::remove_dir_all(dir)
+        Ok(())
     }
 
     #[cfg(windows)]
@@ -106,7 +273,8 @@ mod tests {
     fn rejects_embedded_nul_in_source_and_target() -> std::io::Result<()> {
         use std::os::windows::ffi::OsStringExt;
 
-        let dir = temp_dir()?;
+        let fixture = Staging::temporary()?;
+        let dir = fixture.path();
         let source = dir.join("source");
         let target = dir.join("target");
         std::fs::write(&source, b"new")?;
@@ -121,6 +289,6 @@ mod tests {
             std::io::ErrorKind::InvalidInput
         );
         assert_eq!(std::fs::read(&source)?, b"new");
-        std::fs::remove_dir_all(dir)
+        Ok(())
     }
 }
