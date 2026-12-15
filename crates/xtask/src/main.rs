@@ -25,6 +25,12 @@ const LAYERING_POLICY: LayeringPolicy = LayeringPolicy {
             package: "yuki-agent-core",
             rank: 1,
             allowed: &[],
+            zero_required_dependencies: true,
+        },
+        LayerSpec {
+            package: "yuki-agent-responses",
+            rank: 2,
+            allowed: &["yuki-agent-core"],
             zero_required_dependencies: false,
         },
         LayerSpec {
@@ -58,7 +64,12 @@ const LAYERING_POLICY: LayeringPolicy = LayeringPolicy {
 };
 
 const MIRI_SPEC: MiriSpec<'static> = MiriSpec {
-    lib_packages: &["cae-mesh", "yuki-agent-core", "yuki-xtask"],
+    lib_packages: &[
+        "cae-mesh",
+        "yuki-agent-core",
+        "yuki-agent-responses",
+        "yuki-xtask",
+    ],
     bin_targets: &[],
 };
 

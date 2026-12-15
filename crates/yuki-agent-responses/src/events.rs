@@ -1,0 +1,254 @@
+//! 一个本地请求只绑定一个远端响应。增量留在这里，直到完整响应核对成功。
+
+use crate::{Error, MAX_ARGUMENTS, MAX_ID, MAX_TEXT, Output};
+use serde_json::Value;
+
+#[cfg(test)]
+mod tests;
+
+#[derive(Default)]
+pub(super) struct Events {
+    response: Option<String>,
+    sequence: Option<u64>,
+    item: Option<Item>,
+}
+
+#[derive(PartialEq)]
+enum Kind {
+    Message,
+    Call { id: String, name: String },
+}
+
+struct Item {
+    id: String,
+    kind: Kind,
+    // 区分没有增量与已收到空增量，后者也必须逐字匹配终值。
+    data: Option<String>,
+    sealed: bool,
+    part_added: bool,
+    done: bool,
+}
+
+fn require(condition: bool) -> Result<(), Error> {
+    condition.then_some(()).ok_or(Error::Protocol)
+}
+
+fn string(value: &Value) -> Result<&str, Error> {
+    value.as_str().ok_or(Error::Protocol)
+}
+
+fn identifier(value: &Value) -> Result<String, Error> {
+    let id = string(value)?;
+    if id.len() > MAX_ID {
+        return Err(Error::Limit);
+    }
+    require(!id.is_empty() && !id.chars().any(|c| c.is_control() || c.is_whitespace()))?;
+    Ok(id.to_owned())
+}
+
+fn single(value: &Value) -> Result<&Value, Error> {
+    match value.as_array().map(Vec::as_slice) {
+        Some([one]) => Ok(one),
+        _ => Err(Error::Protocol),
+    }
+}
+
+fn text(part: &Value) -> Result<&str, Error> {
+    require(part["type"] == "output_text")?;
+    string(&part["text"])
+}
+
+impl Item {
+    fn read(value: &Value, full: bool) -> Result<Self, Error> {
+        let phase = if full { "completed" } else { "in_progress" };
+        require(value.get("status").is_none_or(|s| s == phase))?;
+        let (kind, data) = match string(&value["type"])? {
+            "function_call" => (
+                Kind::Call {
+                    id: identifier(&value["call_id"])?,
+                    name: {
+                        let name = string(&value["name"])?;
+                        crate::request::validate_name(name)?;
+                        name.to_owned()
+                    },
+                },
+                string(&value["arguments"])?,
+            ),
+            "message" => {
+                require(value["role"] == "assistant")?;
+                let content = &value["content"];
+                let body = if full {
+                    text(single(content)?)?
+                } else {
+                    require(content.as_array().is_some_and(Vec::is_empty))?;
+                    ""
+                };
+                (Kind::Message, body)
+            }
+            _ => return Err(Error::Protocol),
+        };
+        let mut item = Self {
+            id: identifier(&value["id"])?,
+            kind,
+            data: None,
+            sealed: full,
+            part_added: false,
+            done: full,
+        };
+        if full {
+            item.finish(data)?;
+        } else {
+            require(data.is_empty())?;
+        }
+        Ok(item)
+    }
+
+    fn limit(&self) -> usize {
+        match self.kind {
+            Kind::Call { .. } => MAX_ARGUMENTS,
+            Kind::Message => MAX_TEXT,
+        }
+    }
+
+    fn finish(&mut self, data: &str) -> Result<(), Error> {
+        if data.len() > self.limit() {
+            return Err(Error::Limit);
+        }
+        if let Some(previous) = &self.data {
+            require(previous == data)?;
+        } else {
+            self.data = Some(data.to_owned());
+        }
+        self.sealed = true;
+        Ok(())
+    }
+
+    fn fragment(&mut self, event: &Value, tag: &str) -> Result<(), Error> {
+        require(!self.done && event["item_id"] == self.id)?;
+        match &self.kind {
+            Kind::Message => {
+                require(event["content_index"].as_u64() == Some(0))?;
+                match tag {
+                    "response.content_part.added" => {
+                        require(
+                            !self.part_added
+                                && self.data.is_none()
+                                && text(&event["part"])?.is_empty(),
+                        )?;
+                        self.part_added = true;
+                        return Ok(());
+                    }
+                    "response.content_part.done" => return self.finish(text(&event["part"])?),
+                    "response.output_text.done" => return self.finish(string(&event["text"])?),
+                    "response.output_text.delta" => {}
+                    _ => return Err(Error::Protocol),
+                }
+            }
+            Kind::Call { id, name } => {
+                require(
+                    event.get("name").is_none_or(|v| v == name)
+                        && event.get("call_id").is_none_or(|v| v == id),
+                )?;
+                match tag {
+                    "response.function_call_arguments.done" => {
+                        return self.finish(string(&event["arguments"])?);
+                    }
+                    "response.function_call_arguments.delta" => {}
+                    _ => return Err(Error::Protocol),
+                }
+            }
+        }
+        require(!self.sealed)?;
+        let delta = string(&event["delta"])?;
+        let limit = self.limit();
+        let data = self.data.get_or_insert_default();
+        if delta.len() > limit - data.len() {
+            return Err(Error::Limit);
+        }
+        data.push_str(delta);
+        Ok(())
+    }
+}
+
+impl Events {
+    fn complete_item(&mut self, value: &Value) -> Result<(), Error> {
+        let full = Item::read(value, true)?;
+        if let Some(known) = &self.item {
+            require(
+                known.id == full.id
+                    && known.kind == full.kind
+                    && (known.data.is_none() || known.data == full.data),
+            )?;
+        }
+        self.item = Some(full);
+        Ok(())
+    }
+
+    pub(super) fn accept(&mut self, event: Value) -> Result<Option<Output>, Error> {
+        let tag = string(&event["type"])?;
+        if matches!(tag, "error" | "response.failed" | "response.incomplete") {
+            return Err(Error::Provider);
+        }
+        if let Some(sequence) = event.get("sequence_number") {
+            let next = sequence.as_u64().ok_or(Error::Protocol)?;
+            require(self.sequence.is_none_or(|last| next > last))?;
+            self.sequence = Some(next);
+        }
+        let response = &event["response"];
+        if tag == "response.created" {
+            require(self.response.is_none())?;
+            self.response = Some(identifier(&response["id"])?);
+        }
+        let remote = self.response.as_ref().ok_or(Error::Protocol)?;
+        require(event.get("response_id").is_none_or(|v| v == remote))?;
+        match tag {
+            "response.created" | "response.in_progress" => {
+                require(
+                    self.item.is_none()
+                        && response["id"] == *remote
+                        && response["error"].is_null()
+                        && response["incomplete_details"].is_null()
+                        && response.get("status").is_none_or(|s| s == "in_progress")
+                        && response
+                            .get("output")
+                            .is_none_or(|v| v.as_array().is_some_and(Vec::is_empty)),
+                )?;
+            }
+            "response.completed" => {
+                require(
+                    response["id"] == *remote
+                        && response["status"] == "completed"
+                        && response["error"].is_null()
+                        && response["incomplete_details"].is_null(),
+                )?;
+                self.complete_item(single(&response["output"])?)?;
+                let item = self.item.take().ok_or(Error::Protocol)?;
+                let data = item.data.ok_or(Error::Protocol)?;
+                return Ok(Some(match item.kind {
+                    Kind::Message => Output::Text(data),
+                    Kind::Call { id, name } => Output::Call {
+                        id,
+                        name,
+                        args: data,
+                    },
+                }));
+            }
+            _ => {
+                require(event["output_index"].as_u64() == Some(0))?;
+                match tag {
+                    "response.output_item.added" => {
+                        require(self.item.is_none())?;
+                        self.item = Some(Item::read(&event["item"], false)?);
+                    }
+                    "response.output_item.done" => self.complete_item(&event["item"])?,
+                    _ => self
+                        .item
+                        .as_mut()
+                        .ok_or(Error::Protocol)?
+                        .fragment(&event, tag)?,
+                }
+            }
+        }
+        Ok(None)
+    }
+}
