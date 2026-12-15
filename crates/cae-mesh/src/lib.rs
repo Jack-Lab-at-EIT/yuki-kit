@@ -15,6 +15,7 @@
 use std::fmt;
 
 pub mod boundary;
+pub mod paths;
 pub mod quality;
 pub mod section;
 
@@ -200,7 +201,7 @@ fn orientation_residual(a: Point, b: Point, c: Point) -> f64 {
 }
 
 // TwoSum 将本次求和的低位留在原位，高位继续与下一项相加。
-fn add_component(parts: &mut [f64; 24], len: usize, mut sum: f64) -> usize {
+fn add_component(parts: &mut [f64], len: usize, mut sum: f64) -> usize {
     let mut write = 0;
     for read in 0..len {
         let value = parts[read];

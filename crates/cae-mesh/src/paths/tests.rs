@@ -1,0 +1,190 @@
+use super::*;
+use crate::boundary::boundary_faces;
+
+// 右手坐标系，单位 mm。两个正向四面体在 z=0 共享面，单元中心为 (3,3,3)、(3,3,-6)。
+const POINTS: [Point; 5] = [
+    [0., 0., 0.],
+    [12., 0., 0.],
+    [0., 12., 0.],
+    [0., 0., 12.],
+    [0., 0., -24.],
+];
+const CELLS: [Tet; 2] = [[0, 1, 2, 3], [0, 2, 1, 4]];
+
+fn assert_distance(actual: Option<f64>, expected: f64) {
+    // 整数中心可精确表示，容许三次开方和两次加法产生的舍入误差。
+    let tolerance = 16. * f64::EPSILON * expected;
+    assert!(
+        actual.is_some_and(|value| (value - expected).abs() <= tolerance),
+        "expected {expected} mm, got {actual:?}"
+    );
+}
+
+#[test]
+fn borrowed_records_keep_boundary_order_and_route_through_face_centers() -> Result<(), MeshError> {
+    let cells = [(7, CELLS[1]), (2, CELLS[0])];
+    // 打乱面键、绕序和标签。源索引只对应输入行号。
+    let boundary = [
+        (9, [1, 3, 2]),
+        (3, [1, 2, 4]),
+        (8, [0, 1, 3]),
+        (1, [0, 2, 3]),
+        (5, [0, 1, 4]),
+        (4, [0, 2, 4]),
+    ];
+    assert!(is_face_connected_by(&POINTS, &cells, |cell| cell.1)?);
+    let mut paths = TetPaths::new_by(&POINTS, &cells, &boundary, |cell| cell.1, |face| face.1)?;
+
+    // 共享面中心为 (4,4,0)，不在两个单元中心的连线上。
+    let crossing = 11_f64.sqrt() + 38_f64.sqrt();
+    let upper = 3_f64.sqrt();
+    let lower = 6_f64.sqrt();
+    assert_distance(paths.max_distance(&[0], || false)?, upper + crossing);
+    assert_distance(paths.max_distance(&[1], || false)?, lower + crossing);
+    assert_distance(paths.max_distance(&[0, 1], || false)?, lower);
+    // 同一单元的多个源按最近距离初始化，重复源和顺序不影响结果。
+    for sources in [[2, 0, 0], [0, 0, 2]] {
+        assert_distance(paths.max_distance(&sources, || false)?, upper + crossing);
+    }
+    assert_eq!(paths.max_distance(&[], || false)?, None);
+    Ok(())
+}
+
+#[test]
+fn shared_edge_does_not_connect_regions_and_each_region_needs_a_source() -> Result<(), MeshError> {
+    let mut points = POINTS.to_vec();
+    points.push([0., -12., 0.]);
+    let cells = [CELLS[0], [0, 1, 5, 4]];
+    assert!(!is_face_connected_by(&points, &cells, |cell| *cell)?);
+    let mut faces = boundary_faces(&points, &cells)?;
+    faces.sort_unstable_by_key(|face| face.contains(&4) || face.contains(&5));
+    let mut paths = TetPaths::new_by(&points, &cells, &faces, |cell| *cell, |face| *face)?;
+    assert_eq!(paths.max_distance(&[0], || false)?, None);
+    assert!(paths.max_distance(&[0, 4], || false)?.is_some());
+    assert_eq!(paths.max_distance(&[4], || false)?, None);
+    Ok(())
+}
+
+#[test]
+fn cancellation_and_invalid_sources_leave_the_next_query_clean() -> Result<(), MeshError> {
+    let faces = boundary_faces(&POINTS, &CELLS)?;
+    let mut paths = TetPaths::new_by(&POINTS, &CELLS, &faces, |cell| *cell, |face| *face)?;
+    let last = faces.len() - 1;
+    let before = paths.max_distance(&[last], || false)?;
+    assert!(before.is_some());
+    assert_eq!(paths.max_distance(&[0], || true), Err(MeshError::Cancelled));
+    assert_eq!(paths.max_distance(&[last], || false)?, before);
+    let triangle = faces.len();
+    assert_eq!(
+        paths.max_distance(&[0, triangle], || false),
+        Err(MeshError::InvalidBoundary { triangle })
+    );
+    assert_eq!(paths.max_distance(&[last], || false)?, before);
+    Ok(())
+}
+
+#[test]
+fn rejects_invalid_mesh_before_traversal() {
+    let empty: &[Tet] = &[];
+    assert_eq!(
+        is_face_connected_by(&POINTS, empty, |cell| *cell),
+        Err(MeshError::EmptyMesh)
+    );
+    let mut points = POINTS;
+    points[4][2] = f64::NAN;
+    assert_eq!(
+        is_face_connected_by(&points, &CELLS, |cell| *cell),
+        Err(MeshError::NonFinitePoint { node: 4 })
+    );
+    for (bad, error) in [
+        ([0, 1, 2, 5], MeshError::MissingNode { cell: 1, node: 5 }),
+        ([0, 2, 2, 4], MeshError::InvalidTet { cell: 1 }),
+        ([0, 1, 2, 4], MeshError::InvalidTet { cell: 1 }),
+    ] {
+        let cells = [CELLS[0], bad];
+        assert_eq!(
+            is_face_connected_by(&POINTS, &cells, |cell| *cell),
+            Err(error)
+        );
+        assert_eq!(
+            TetPaths::new_by(
+                &POINTS,
+                &cells,
+                &[] as &[crate::Face],
+                |cell| *cell,
+                |face| *face
+            )
+            .err(),
+            Some(error)
+        );
+    }
+    assert!(matches!(
+        is_face_connected_by(&POINTS, &[CELLS[0]; 2], |cell| *cell),
+        Err(MeshError::InvalidIncidence { .. })
+    ));
+}
+
+#[test]
+fn rejects_missing_repeated_internal_and_unknown_boundary_faces() -> Result<(), MeshError> {
+    let mut faces = boundary_faces(&POINTS, &CELLS)?;
+    let error = |faces: &[crate::Face]| {
+        TetPaths::new_by(&POINTS, &CELLS, faces, |cell| *cell, |face| *face).err()
+    };
+    assert_eq!(error(&faces[1..]), Some(MeshError::IncompleteBoundary));
+    let [a, b, c] = faces[0];
+    for invalid in [[a, c, b], [0, 1, 2], [0, 1, 99]] {
+        faces[2] = invalid;
+        assert_eq!(
+            error(&faces),
+            Some(MeshError::InvalidBoundary { triangle: 2 })
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn translation_does_not_erase_the_center_distance() -> Result<(), MeshError> {
+    let offset = 2_f64.powi(52);
+    let points =
+        [[0., 0., 0.], [1., 0., 0.], [0., 1., 0.], [0., 0., 1.]].map(|p| p.map(|x| x + offset));
+    let cells = [[0, 1, 2, 3]];
+    let faces = boundary_faces(&points, &cells)?;
+    let mut paths = TetPaths::new_by(&points, &cells, &faces, |c| *c, |f| *f)?;
+    assert_distance(paths.max_distance(&[0], || false)?, 11_f64.sqrt() / 12.);
+    Ok(())
+}
+
+#[test]
+fn overflowing_return_edge_does_not_invalidate_a_finite_route() -> Result<(), MeshError> {
+    let points = [
+        [0.; 3],
+        [1e307, 0., 0.],
+        [0., 1e307, 0.],
+        [1.6e308; 3],
+        [-1.6e308; 3],
+    ];
+    let faces = boundary_faces(&points, &CELLS)?;
+    let mut paths = TetPaths::new_by(&points, &CELLS, &faces, |c| *c, |f| *f)?;
+    let source = faces
+        .iter()
+        .position(|f| !f.contains(&0) && f.contains(&3))
+        .ok_or(MeshError::IncompleteBoundary)?;
+    let result = paths.max_distance(&[source], || false)?;
+    assert!(result.is_some_and(|d| (1.6e308..1.65e308).contains(&d)));
+    Ok(())
+}
+
+#[test]
+fn winding_preserves_small_residuals_across_extreme_coordinates() -> Result<(), MeshError> {
+    for x in [1e16, 1e308] {
+        let points = [[0.; 3], [x, 0., 0.], [-x, 1., 0.], [1., 0., 1.]];
+        let cells = [[0, 1, 2, 3]];
+        let mut faces = crate::boundary::oriented_faces(cells[0]);
+        for _ in 0..2 {
+            let mut paths = TetPaths::new_by(&points, &cells, &faces, |c| *c, |f| *f)?;
+            assert_distance(paths.max_distance(&[0], || false)?, 3_f64.sqrt() / 12.);
+            faces[0].swap(1, 2);
+        }
+    }
+    Ok(())
+}
