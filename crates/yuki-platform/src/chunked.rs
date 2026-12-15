@@ -70,7 +70,8 @@ impl std::error::Error for ReadError {
 
 /// 从当前位置按顺序访问非空块，仅在输入返回 EOF 且满足长度约束时返回总字节数。
 ///
-/// 每次读取（包括探测和重试）前检查取消，无法打断阻塞中的读取或访问器。
+/// 仅在每次读取（包括探测和重试）前检查取消。读中取消仍可能交付当前块，
+/// 最后一次读取期间取消仍可能返回成功。需要读后检查时使用 [visit_checked]。
 /// 非零短读继续，输入的 [io::ErrorKind::Interrupted] 会重试。EOF 只针对传入的
 /// reader；需要核对底层输入时不要用 [Read::take] 限制该 reader。
 ///
@@ -80,8 +81,35 @@ impl std::error::Error for ReadError {
 pub fn visit(
     input: &mut (impl Read + ?Sized),
     budget: ReadBudget,
+    cancelled: impl FnMut() -> bool,
+    visitor: impl FnMut(&[u8]) -> io::Result<()>,
+) -> Result<u64, ReadError> {
+    visit_impl(input, budget, cancelled, visitor, false)
+}
+
+/// 在 [visit] 的读前检查之外，每次交付非空块前和确认 EOF 成功后再检查取消。
+///
+/// 无法打断阻塞的读取或访问器。取消时已读取的字节和访问器副作用不会回滚。
+/// 若发布也要求响应取消，调用方仍需在发布前复核。
+///
+/// # Errors
+/// 沿用 [visit] 的错误。读取失败、非法计数、长度不足或超出边界优先于读后取消。
+/// [io::ErrorKind::Interrupted] 仍在下次读前检查取消，访问器错误直接返回。
+pub fn visit_checked(
+    input: &mut (impl Read + ?Sized),
+    budget: ReadBudget,
+    cancelled: impl FnMut() -> bool,
+    visitor: impl FnMut(&[u8]) -> io::Result<()>,
+) -> Result<u64, ReadError> {
+    visit_impl(input, budget, cancelled, visitor, true)
+}
+
+fn visit_impl(
+    input: &mut (impl Read + ?Sized),
+    budget: ReadBudget,
     mut cancelled: impl FnMut() -> bool,
     mut visitor: impl FnMut(&[u8]) -> io::Result<()>,
+    check_after_read: bool,
 ) -> Result<u64, ReadError> {
     let boundary = budget.expected_bytes.unwrap_or(budget.max_bytes);
     if boundary > budget.max_bytes {
@@ -114,9 +142,10 @@ pub fn visit(
             Ok(0) if budget.expected_bytes.is_some() && !probing => {
                 return Err(ReadError::Short(total));
             }
+            Ok(1) if probing && budget.expected_bytes.is_some() => return Err(ReadError::Grew),
+            Ok(1) if probing => return Err(ReadError::LimitExceeded),
+            Ok(_) if check_after_read && cancelled() => return Err(ReadError::Cancelled),
             Ok(0) => return Ok(total),
-            Ok(_) if probing && budget.expected_bytes.is_some() => return Err(ReadError::Grew),
-            Ok(_) if probing => return Err(ReadError::LimitExceeded),
             Ok(count) => {
                 visitor(&buffer[..count]).map_err(ReadError::Visitor)?;
                 total += count as u64;
@@ -151,6 +180,149 @@ mod tests {
             }
             let size = output.len().min(2);
             self.bytes.read(&mut output[..size])
+        }
+    }
+
+    struct CancelOnRead<'a> {
+        input: &'static [u8],
+        remaining: usize,
+        cancelled: &'a Cell<bool>,
+        error: Option<io::ErrorKind>,
+    }
+
+    impl Read for CancelOnRead<'_> {
+        fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+            self.remaining -= 1;
+            if self.remaining == 0 {
+                self.cancelled.set(true);
+                if let Some(kind) = self.error {
+                    return Err(kind.into());
+                }
+            }
+            self.input.read(buffer)
+        }
+    }
+
+    #[test]
+    fn cancellation_during_read_distinguishes_delivery_and_eof_policies() {
+        for expected_bytes in [None, Some(1)] {
+            for remaining in [1, 2] {
+                for checked in [false, true] {
+                    let flag = Cell::new(false);
+                    let mut reader = CancelOnRead {
+                        input: b"x",
+                        remaining,
+                        cancelled: &flag,
+                        error: None,
+                    };
+                    let mut seen = Vec::new();
+                    let budget = ReadBudget {
+                        expected_bytes,
+                        ..LIMIT
+                    };
+                    let cancelled = || flag.get();
+                    let visitor = |chunk: &[u8]| {
+                        seen.extend_from_slice(chunk);
+                        Ok(())
+                    };
+                    let result = if checked {
+                        visit_checked(&mut reader, budget, cancelled, visitor)
+                    } else {
+                        visit(&mut reader, budget, cancelled, visitor)
+                    };
+                    assert!(reader.input.is_empty());
+                    assert_eq!(seen.is_empty(), checked && remaining == 1);
+                    if !checked && remaining == 2 {
+                        assert!(matches!(result, Ok(1)));
+                    } else {
+                        assert!(matches!(result, Err(ReadError::Cancelled)));
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn checked_reads_preserve_errors_and_cancel_before_retry() {
+        let flag = Cell::new(false);
+        let mut short = CancelOnRead {
+            input: b"",
+            remaining: 1,
+            cancelled: &flag,
+            error: None,
+        };
+        assert!(matches!(
+            visit_checked(
+                &mut short,
+                ReadBudget {
+                    expected_bytes: Some(1),
+                    ..LIMIT
+                },
+                || flag.get(),
+                |_| panic!("EOF must not be delivered")
+            ),
+            Err(ReadError::Short(0))
+        ));
+        let read = |expected_bytes, error| {
+            let flag = Cell::new(false);
+            let mut reader = CancelOnRead {
+                input: b"x",
+                remaining: 1,
+                cancelled: &flag,
+                error,
+            };
+            visit_checked(
+                &mut reader,
+                ReadBudget {
+                    expected_bytes,
+                    max_bytes: 0,
+                    ..LIMIT
+                },
+                || flag.get(),
+                |_| panic!("probe must not be delivered"),
+            )
+        };
+        assert!(matches!(read(None, None), Err(ReadError::LimitExceeded)));
+        assert!(matches!(read(Some(0), None), Err(ReadError::Grew)));
+        assert!(matches!(
+            read(None, Some(io::ErrorKind::Interrupted)),
+            Err(ReadError::Cancelled)
+        ));
+        assert!(
+            matches!(read(None, Some(io::ErrorKind::PermissionDenied)), Err(ReadError::Input(e)) if e.kind() == io::ErrorKind::PermissionDenied)
+        );
+    }
+
+    #[test]
+    fn checked_reads_keep_short_chunks_and_strict_probe_budget() {
+        for probe in [Probe::Allow, Probe::Forbid] {
+            let mut input = Segments {
+                bytes: b"abcde",
+                failure: Some(io::ErrorKind::Interrupted),
+                ..Segments::default()
+            };
+            let mut seen = Vec::new();
+            let result = visit_checked(
+                &mut input,
+                ReadBudget {
+                    probe,
+                    expected_bytes: Some(5),
+                    ..LIMIT
+                },
+                || false,
+                |chunk| {
+                    seen.extend_from_slice(chunk);
+                    Ok(())
+                },
+            );
+            assert_eq!(seen, b"abcde");
+            if probe == Probe::Allow {
+                assert!(matches!(result, Ok(5)));
+                assert_eq!(input.requests, [5, 5, 3, 1, 1]);
+            } else {
+                assert!(matches!(result, Err(ReadError::EofUnconfirmed)));
+                assert_eq!(input.requests, [5, 5, 3, 1]);
+            }
         }
     }
 
@@ -240,14 +412,16 @@ mod tests {
 
     #[test]
     fn invalid_count_cannot_bypass_limit() {
-        struct InvalidCount;
-        impl Read for InvalidCount {
+        struct InvalidCount<'a>(&'a Cell<bool>);
+        impl Read for InvalidCount<'_> {
             fn read(&mut self, output: &mut [u8]) -> io::Result<usize> {
+                self.0.set(true);
                 Ok(output.len() + 1)
             }
         }
+        let flag = Cell::new(false);
         let result = visit(
-            &mut InvalidCount,
+            &mut InvalidCount(&flag),
             LIMIT,
             || false,
             |_| panic!("invalid chunk"),
@@ -255,6 +429,27 @@ mod tests {
         assert!(
             matches!(result, Err(ReadError::Input(e)) if e.kind() == io::ErrorKind::InvalidData)
         );
+        flag.set(false);
+        let result = visit_checked(
+            &mut InvalidCount(&flag),
+            LIMIT,
+            || flag.get(),
+            |_| panic!("invalid chunk"),
+        );
+        assert!(
+            matches!(result, Err(ReadError::Input(e)) if e.kind() == io::ErrorKind::InvalidData)
+        );
+        flag.set(false);
+        let result = visit_checked(
+            &mut &b"x"[..],
+            LIMIT,
+            || flag.get(),
+            |_| {
+                flag.set(true);
+                Err(io::ErrorKind::Interrupted.into())
+            },
+        );
+        assert!(matches!(result, Err(ReadError::Visitor(_))));
     }
 
     #[test]

@@ -29,29 +29,53 @@ impl Slot {
     }
 }
 
-pub(crate) struct Exterior(HashMap<Face, Option<Slot>>);
+pub(crate) struct Exterior {
+    faces: HashMap<Face, Option<Slot>>,
+    count: usize,
+}
 
 impl Exterior {
     pub(crate) fn visit<F>(
         mut self,
         boundary: &[F],
         face_nodes: impl Fn(&F) -> Face,
+        mut cancelled: impl FnMut() -> bool,
         mut visit: impl FnMut(Slot, Face) -> Result<(), MeshError>,
     ) -> Result<(), MeshError> {
         for (triangle, item) in boundary.iter().enumerate() {
+            checkpoint(triangle, &mut cancelled)?;
             let face = face_nodes(item);
             let slot = self
-                .0
+                .faces
                 .remove(&key(face))
                 .flatten()
                 .ok_or(MeshError::InvalidBoundary { triangle })?;
             visit(slot, face)?;
         }
-        if self.0.values().any(Option::is_some) {
+        if self.count != boundary.len() {
             return Err(MeshError::IncompleteBoundary);
         }
         Ok(())
     }
+}
+
+pub(crate) const INTERVAL: usize = 4096;
+
+pub(crate) fn checkpoint(
+    index: usize,
+    cancelled: &mut impl FnMut() -> bool,
+) -> Result<(), MeshError> {
+    if index.is_multiple_of(INTERVAL) {
+        check_cancelled(cancelled)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn check_cancelled(cancelled: &mut impl FnMut() -> bool) -> Result<(), MeshError> {
+    if cancelled() {
+        return Err(MeshError::Cancelled);
+    }
+    Ok(())
 }
 
 pub(crate) fn pair_faces<T>(
@@ -59,6 +83,7 @@ pub(crate) fn pair_faces<T>(
     cells: &[T],
     nodes: impl Fn(&T) -> Tet,
     boundary_len: usize,
+    mut cancelled: impl FnMut() -> bool,
     mut connect: impl FnMut(Face, Slot, Slot) -> Result<(), MeshError>,
 ) -> Result<Exterior, MeshError> {
     if cells.is_empty() {
@@ -67,8 +92,10 @@ pub(crate) fn pair_faces<T>(
     let capacity = cells.len().checked_mul(4).ok_or(MeshError::NumericRange)?;
     // 每个内部面有两次入射。输入边界未校验，预分配最多按全部面均在外部估算。
     let distinct = capacity / 2 + boundary_len.min(capacity) / 2;
+    check_cancelled(&mut cancelled)?;
     let mut faces = HashMap::<Face, Option<Slot>>::with_capacity(distinct);
     for (index, item) in cells.iter().enumerate() {
+        checkpoint(index, &mut cancelled)?;
         let cell = nodes(item);
         validate_cell(points, cell, index)?;
         for (side, face) in oriented_faces(cell).into_iter().enumerate() {
@@ -91,7 +118,12 @@ pub(crate) fn pair_faces<T>(
             }
         }
     }
-    Ok(Exterior(faces))
+    // 每个不同面计一次，扣除有两次入射的内部面，避免再扫描整张散列表。
+    let exterior = faces.len() - (capacity - faces.len());
+    Ok(Exterior {
+        faces,
+        count: exterior,
+    })
 }
 
 /// 提取全部外向三角形，按每个面的无序节点键升序返回。
@@ -99,8 +131,8 @@ pub(crate) fn pair_faces<T>(
 /// # Errors
 /// 空网格、非法单元、同向共享面或超过两个单元共享面时返回错误。
 pub fn boundary_faces(points: &[Point], cells: &[Tet]) -> Result<Vec<Face>, MeshError> {
-    let mut faces: Vec<_> = pair_faces(points, cells, |cell| *cell, 0, |_, _, _| Ok(()))?
-        .0
+    let mut faces: Vec<_> = pair_faces(points, cells, |cell| *cell, 0, || false, |_, _, _| Ok(()))?
+        .faces
         .into_values()
         .flatten()
         .map(|slot| slot.face(cells, |cell| *cell))
@@ -132,12 +164,24 @@ pub fn orient_boundary_by<T, F>(
     nodes: impl Fn(&T) -> Tet,
     face_nodes: impl Fn(&F) -> Face,
 ) -> Result<Vec<Face>, MeshError> {
-    let faces = pair_faces(points, cells, &nodes, boundary.len(), |_, _, _| Ok(()))?;
+    let faces = pair_faces(
+        points,
+        cells,
+        &nodes,
+        boundary.len(),
+        || false,
+        |_, _, _| Ok(()),
+    )?;
     let mut oriented = Vec::with_capacity(boundary.len());
-    faces.visit(boundary, face_nodes, |slot, _| {
-        oriented.push(slot.face(cells, &nodes));
-        Ok(())
-    })?;
+    faces.visit(
+        boundary,
+        face_nodes,
+        || false,
+        |slot, _| {
+            oriented.push(slot.face(cells, &nodes));
+            Ok(())
+        },
+    )?;
     Ok(oriented)
 }
 

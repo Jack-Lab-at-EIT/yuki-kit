@@ -1,7 +1,7 @@
 //! 四面体共享面图和从外边界出发的最短路径。长度与输入坐标同单位。
 use crate::{
     Face, MeshError, Point, Tet,
-    boundary::{Slot, pair_faces},
+    boundary::{INTERVAL, Slot, check_cancelled, checkpoint, pair_faces},
     norm,
 };
 use std::cmp::Ordering;
@@ -17,11 +17,18 @@ pub fn is_face_connected_by<T>(
     nodes: impl Fn(&T) -> Tet,
 ) -> Result<bool, MeshError> {
     let mut neighbors = vec![[usize::MAX; 4]; cells.len()];
-    pair_faces(points, cells, nodes, 0, |_, a, b| {
-        neighbors[a.cell()][a.side()] = b.cell();
-        neighbors[b.cell()][b.side()] = a.cell();
-        Ok(())
-    })?;
+    pair_faces(
+        points,
+        cells,
+        nodes,
+        0,
+        || false,
+        |_, a, b| {
+            neighbors[a.cell()][a.side()] = b.cell();
+            neighbors[b.cell()][b.side()] = a.cell();
+            Ok(())
+        },
+    )?;
     let mut seen = vec![false; neighbors.len()];
     let mut pending = vec![0];
     seen[0] = true;
@@ -111,13 +118,33 @@ impl TetPaths {
         nodes: impl Fn(&T) -> Tet,
         face_nodes: impl Fn(&F) -> Face,
     ) -> Result<Self, MeshError> {
-        let mut neighbors = vec![
-            CellNeighbors {
-                steps: [NO_NEIGHBOR; 4],
-                count: 0
-            };
-            cells.len()
-        ];
+        Self::new_by_cancellable(points, cells, boundary, nodes, face_nodes, || false)
+    }
+
+    /// 与 [Self::new_by] 使用相同的边界顺序，分批检查取消。单次分配和访问器不可抢占。
+    ///
+    /// # Errors
+    /// 除 [Self::new_by] 的错误，取消时返回 [MeshError::Cancelled]，不交付部分图。
+    pub fn new_by_cancellable<T, F>(
+        points: &[Point],
+        cells: &[T],
+        boundary: &[F],
+        nodes: impl Fn(&T) -> Tet,
+        face_nodes: impl Fn(&F) -> Face,
+        mut cancelled: impl FnMut() -> bool,
+    ) -> Result<Self, MeshError> {
+        check_cancelled(&mut cancelled)?;
+        let mut neighbors = Vec::with_capacity(cells.len());
+        for chunk in cells.chunks(INTERVAL) {
+            check_cancelled(&mut cancelled)?;
+            neighbors.resize(
+                neighbors.len() + chunk.len(),
+                CellNeighbors {
+                    steps: [NO_NEIGHBOR; 4],
+                    count: 0,
+                },
+            );
+        }
         let segment = |slot: Slot, face: Face| {
             let cell = slot.cell();
             let node = nodes(&cells[cell])[slot.side()];
@@ -126,34 +153,79 @@ impl TetPaths {
                 .ok_or(MeshError::MissingNode { cell, node })?;
             center_distance(face.map(|i| points[i as usize]), opposite)
         };
-        let faces = pair_faces(points, cells, &nodes, boundary.len(), |face, a, b| {
-            let length = finite(segment(a, face)? + segment(b, face)?)?;
-            neighbors[a.cell()].steps[a.side()] = Step {
-                cell: b.cell(),
-                length,
-            };
-            neighbors[b.cell()].steps[b.side()] = Step {
-                cell: a.cell(),
-                length,
-            };
-            Ok(())
-        })?;
+        let faces = pair_faces(
+            points,
+            cells,
+            &nodes,
+            boundary.len(),
+            &mut cancelled,
+            |face, a, b| {
+                let length = finite(segment(a, face)? + segment(b, face)?)?;
+                neighbors[a.cell()].steps[a.side()] = Step {
+                    cell: b.cell(),
+                    length,
+                };
+                neighbors[b.cell()].steps[b.side()] = Step {
+                    cell: a.cell(),
+                    length,
+                };
+                Ok(())
+            },
+        )?;
+        check_cancelled(&mut cancelled)?;
         let mut entrances = Vec::with_capacity(boundary.len());
-        faces.visit(boundary, face_nodes, |slot, face| {
+        faces.visit(boundary, face_nodes, &mut cancelled, |slot, face| {
             let cell = slot.cell();
             let length = segment(slot, face)?;
             entrances.push(Step { cell, length });
             Ok(())
         })?;
-        for row in &mut neighbors {
-            row.pack();
+        check_cancelled(&mut cancelled)?;
+        let mut distances = Vec::with_capacity(cells.len());
+        for chunk in neighbors.chunks_mut(INTERVAL) {
+            check_cancelled(&mut cancelled)?;
+            for row in &mut *chunk {
+                row.pack();
+            }
+            distances.resize(distances.len() + chunk.len(), f64::INFINITY);
         }
+        check_cancelled(&mut cancelled)?;
         Ok(Self {
             neighbors,
             entrances,
-            distances: vec![f64::INFINITY; cells.len()],
+            distances,
             queue: BinaryHeap::new(),
         })
+    }
+
+    /// 从首个单元沿已配对的共享面做无权遍历。多入口覆盖所有单元并不保证连通。
+    /// 复用距离数组标记访问状态，取消后可以重新判定或查询路径。
+    ///
+    /// # Errors
+    /// 调用者取消时返回 [MeshError::Cancelled]。
+    pub fn is_face_connected(
+        &mut self,
+        mut cancelled: impl FnMut() -> bool,
+    ) -> Result<bool, MeshError> {
+        for chunk in self.distances.chunks_mut(INTERVAL) {
+            check_cancelled(&mut cancelled)?;
+            chunk.fill(f64::INFINITY);
+        }
+        let mut pending = std::collections::VecDeque::from([0]);
+        self.distances[0] = 0.;
+        let mut reached = 0;
+        while let Some(cell) = pending.pop_front() {
+            checkpoint(reached, &mut cancelled)?;
+            reached += 1;
+            let row = &self.neighbors[cell];
+            for step in &row.steps[..row.count] {
+                if self.distances[step.cell].is_infinite() {
+                    self.distances[step.cell] = 0.;
+                    pending.push_back(step.cell);
+                }
+            }
+        }
+        Ok(reached == self.neighbors.len())
     }
 
     /// 返回各单元到最近入口的图距离最大值。入口用零基边界面号指定。
@@ -186,9 +258,7 @@ impl TetPaths {
             }
             finite(length)?;
             // 大网格的一次最短路搜索也应能响应取消，避免每个单元都跨线程报告进度。
-            if reached % 4096 == 0 && cancelled() {
-                return Err(MeshError::Cancelled);
-            }
+            checkpoint(reached, &mut cancelled)?;
             reached += 1;
             longest = length;
             let row = &self.neighbors[cell];

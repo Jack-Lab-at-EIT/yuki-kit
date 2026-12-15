@@ -42,6 +42,9 @@ Panta 已接入平台库及工程工具。下表记录 kit 的实施和验收。
 | 036 | [会话窗口与自动压缩](task/036-agent-compaction.md) | done | 034 |
 | 037 | [四面体面连通与多源路径](task/037-tet-paths.md) | done | 017 |
 | 038 | [Git 依赖版本变更选测](task/038-git-dependency-scope.md) | done | 017 |
+| 039 | [区分历史预算裁剪与摘要压缩](task/039-history-budget.md) | done | 036 |
+| 040 | [可取消建图与复用邻接判连通](task/040-mesh-cancellation.md) | done | 037 |
+| 041 | [分块读取的读后取消契约](task/041-read-cancellation.md) | done | 无 |
 
 ## 状态
 
