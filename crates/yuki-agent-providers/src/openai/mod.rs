@@ -6,7 +6,7 @@ mod json;
 mod request;
 use crate::Error;
 
-pub use request::{encode, encode_with_reasoning};
+pub use request::{encode, encode_summary, encode_with_reasoning};
 
 use std::time::Instant;
 use yuki_agent_core::{Event, ResponseId, Turn};

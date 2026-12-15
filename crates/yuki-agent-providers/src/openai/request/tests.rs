@@ -226,3 +226,25 @@ fn session_cache_key_follows_each_sample_without_changing_the_prefix() -> Result
     }
     Ok(())
 }
+
+#[test]
+fn summary_uses_authorized_history_without_tools() -> Result<(), Error> {
+    let mut options = Options {
+        effort: Effort::High,
+        prompt_cache_key: Some("chat-1"),
+        ..Options::default()
+    };
+    assert_eq!(encode_summary("m", options), Err(Error::Protocol));
+    let history = [("question".into(), "answer".into())];
+    options.history = &history;
+    let body: Value =
+        serde_json::from_slice(&encode_summary("m", options)?).map_err(|_| Error::Protocol)?;
+    let messages = &body["input"];
+    assert_eq!(messages[0]["content"], "question");
+    assert_eq!(messages[2]["content"], crate::SUMMARY_PROMPT);
+    assert_eq!(body["tools"], json!([]));
+    assert_eq!(body["tool_choice"], "none");
+    assert_eq!(body["prompt_cache_key"], "chat-1");
+    assert!(body.get("include").is_none());
+    Ok(())
+}

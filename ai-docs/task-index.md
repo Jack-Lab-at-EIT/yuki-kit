@@ -39,6 +39,7 @@ Panta 已接入平台库及工程工具。下表记录 kit 的实施和验收。
 | 033 | [按厂商组织 Agent 协议](task/033-agent-providers.md) | done | 032 |
 | 034 | [会话前缀、缓存统计与模型推理强度](task/034-agent-context.md) | done | 033 |
 | 035 | [系统凭据的构建和打包成本](task/035-credential-costs.md) | done | 034 |
+| 036 | [会话窗口与自动压缩](task/036-agent-compaction.md) | done | 034 |
 
 ## 状态
 

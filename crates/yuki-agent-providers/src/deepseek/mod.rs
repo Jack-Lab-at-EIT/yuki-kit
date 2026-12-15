@@ -24,6 +24,26 @@ pub fn encode(
     options: Options<'_>,
 ) -> Result<Vec<u8>, Error> {
     let function = request::validate(model, input, tool, pair)?;
+    encode_request(model, input, function, pair, options)
+}
+
+/// 仅对宿主已授权的历史前缀生成摘要，不提供工具或重放工具回执。
+/// 调用方必须单独授权本次请求，校验摘要后再替换历史。
+///
+/// # Errors
+/// 空历史或无效字段返回 [Error::Protocol]，超过请求预算返回 [Error::Limit]。
+pub fn encode_summary(model: &str, options: Options<'_>) -> Result<Vec<u8>, Error> {
+    let input = crate::request::summary_input(model, options)?;
+    encode_request(model, input, None, None, options)
+}
+
+fn encode_request(
+    model: &str,
+    input: &str,
+    function: Option<serde_json::Value>,
+    pair: Option<&Pair>,
+    options: Options<'_>,
+) -> Result<Vec<u8>, Error> {
     let effort = match options.effort {
         Effort::Low | Effort::High | Effort::Max => options.effort.as_str(),
         Effort::Medium | Effort::XHigh => return Err(Error::Protocol),
