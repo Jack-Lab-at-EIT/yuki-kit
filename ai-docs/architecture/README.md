@@ -4,7 +4,7 @@
 
 ```mermaid
 flowchart LR
-    R["yuki-agent-responses"] --> A["yuki-agent-core"]
+    R["yuki-agent-providers"] --> A["yuki-agent-core"]
     M["cae-mesh"]
     T["xtask"] --> X["yuki-xtask"] --> P["yuki-platform"]
 ```
@@ -12,7 +12,7 @@ flowchart LR
 | Crate | 主要职责 | 工作区依赖 |
 | --- | --- | --- |
 | [`yuki-agent-core`](yuki-agent-core.md) | 离线对话、工具串行调度与预算 | 无 |
-| [`yuki-agent-responses`](agent-responses.md) | Responses 有界流解码和显式续轮 | `yuki-agent-core` |
+| [`yuki-agent-providers`](agent-providers.md) | OpenAI 与 DeepSeek 协议编解码 | `yuki-agent-core` |
 | [`cae-mesh`](cae-mesh.md) | 线性四面体质量、外边界和截面 · [性能基准](../benchmark/cae-mesh/README.md) | 无 |
 | [`yuki-platform`](yuki-platform.md) | 宿主、文件、进程、执行器和计算配额 | 无 |
 | [`yuki-xtask`](yuki-xtask.md) | Cargo 元数据、依赖分层、选测、诊断和工具供给 | `yuki-platform` |

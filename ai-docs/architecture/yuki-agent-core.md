@@ -10,4 +10,4 @@ poll 每次交付一个采样、工具请求或终态。文本通过 text 借用
 
 内核不绑定网络、SDK 或异步运行时。Panta 的产品工具、模型接入和会话持久化由下游维护。
 
-[Responses 纯协议适配](agent-responses.md)保留 core 无网络、无 SDK 及宿主拥有实际工具的边界。
+[厂商协议适配](agent-providers.md)保留 core 无网络、无 SDK 及宿主拥有实际工具的边界。

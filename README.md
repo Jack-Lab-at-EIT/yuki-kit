@@ -5,7 +5,7 @@
 | Crate | 职责 |
 | --- | --- |
 | [`yuki-agent-core`](ai-docs/architecture/yuki-agent-core.md) | 离线对话、工具串行调度与预算 |
-| [`yuki-agent-responses`](ai-docs/architecture/agent-responses.md) | Responses 有界流解码和显式续轮 |
+| [`yuki-agent-providers`](ai-docs/architecture/agent-providers.md) | OpenAI 与 DeepSeek 协议编解码 |
 | [`cae-mesh`](ai-docs/architecture/cae-mesh.md) | 线性四面体质量、外边界和截面 |
 | [`yuki-platform`](ai-docs/architecture/yuki-platform.md) | 宿主、文件、进程及可选系统能力 |
 | [`yuki-xtask`](ai-docs/architecture/yuki-xtask.md) | Cargo 元数据、依赖分层、增量验证和开发工具 |

@@ -1,4 +1,7 @@
 use super::*;
+use crate::{MAX_ARGUMENTS, MAX_ID};
+use serde_json::Value;
+use yuki_agent_core::Limits;
 use yuki_agent_core::{Call, Key, ResponseId};
 
 fn tool() -> Tool<'static> {
@@ -25,13 +28,17 @@ fn pair() -> Pair {
 
 #[test]
 fn continuation_preserves_wire_identity_and_excludes_server_history() -> Result<(), Error> {
-    let request = |tool, pair| {
-        let body = encode("sample", "查\n询", tool, pair)?;
+    let request = |tool, pair, thinking| {
+        let body = encode("sample", "查\n询", tool, pair, thinking)?;
         serde_json::from_slice::<Value>(&body).map_err(|_| Error::Protocol)
     };
-    let first = request(Some(tool()), None)?;
+    let first = request(Some(tool()), None, true)?;
     let pair = pair();
-    let next = request(None, Some(&pair))?;
+    let next = request(None, Some(&pair), true)?;
+    let disabled = request(None, Some(&pair), false)?;
+    assert_eq!(first["reasoning"]["effort"], "none");
+    assert_eq!(next["reasoning"]["effort"], "medium");
+    assert_eq!(disabled["reasoning"]["effort"], "none");
     for body in [&first, &next] {
         assert_eq!(body["input"][0], json!({"role":"user","content":"查\n询"}));
         assert_eq!(body["model"], "sample");
@@ -60,9 +67,12 @@ fn continuation_preserves_wire_identity_and_excludes_server_history() -> Result<
 #[test]
 fn rejects_ambiguous_round_unknown_schema_and_invalid_names() {
     let mut pair = pair();
-    assert!(matches!(encode("m", "i", None, None), Err(Error::Protocol)));
     assert!(matches!(
-        encode("m", "i", Some(tool()), Some(&pair)),
+        encode("m", "i", None, None, false),
+        Err(Error::Protocol)
+    ));
+    assert!(matches!(
+        encode("m", "i", Some(tool()), Some(&pair), false),
         Err(Error::Protocol)
     ));
     for invalid in [
@@ -80,19 +90,19 @@ fn rejects_ambiguous_round_unknown_schema_and_invalid_names() {
         },
     ] {
         assert!(matches!(
-            encode("m", "i", Some(invalid), None),
+            encode("m", "i", Some(invalid), None, false),
             Err(Error::Protocol)
         ));
     }
     pair.call.key.response.round = 2;
     assert!(matches!(
-        encode("m", "i", None, Some(&pair)),
+        encode("m", "i", None, Some(&pair), false),
         Err(Error::Protocol)
     ));
     pair.call.key.response.round = 1;
     pair.call.key.id.clear();
     assert!(matches!(
-        encode("m", "i", None, Some(&pair)),
+        encode("m", "i", None, Some(&pair), false),
         Err(Error::Protocol)
     ));
 }
@@ -102,7 +112,7 @@ fn rejects_oversized_fields_before_encoding() {
     let limits = Limits::default();
     let input = "温".repeat(limits.input / 3 + 1);
     assert!(matches!(
-        encode("m", &input, Some(tool()), None),
+        encode("m", &input, Some(tool()), None, false),
         Err(Error::Limit)
     ));
     let large = Tool {
@@ -110,15 +120,16 @@ fn rejects_oversized_fields_before_encoding() {
         ..tool()
     };
     assert!(matches!(
-        encode("m", "i", Some(large), None),
+        encode("m", "i", Some(large), None, false),
         Err(Error::Limit)
     ));
     let mut pair = pair();
-    let check = |pair: &Pair| matches!(encode("m", "i", None, Some(pair)), Err(Error::Limit));
+    let check =
+        |pair: &Pair| matches!(encode("m", "i", None, Some(pair), false), Err(Error::Limit));
     pair.receipt = "x".repeat(limits.receipt + 1);
     assert!(check(&pair));
     pair.receipt.pop();
-    assert!(encode("m", "i", None, Some(&pair)).is_ok());
+    assert!(encode("m", "i", None, Some(&pair), false).is_ok());
     pair.call.args = "x".repeat(MAX_ARGUMENTS + 1);
     assert!(check(&pair));
     pair.call.args = "{}".into();
