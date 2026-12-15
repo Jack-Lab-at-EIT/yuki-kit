@@ -41,6 +41,7 @@ Panta 已接入平台库及工程工具。下表记录 kit 的实施和验收。
 | 035 | [系统凭据的构建和打包成本](task/035-credential-costs.md) | done | 034 |
 | 036 | [会话窗口与自动压缩](task/036-agent-compaction.md) | done | 034 |
 | 037 | [四面体面连通与多源路径](task/037-tet-paths.md) | done | 017 |
+| 038 | [Git 依赖版本变更选测](task/038-git-dependency-scope.md) | done | 017 |
 
 ## 状态
 

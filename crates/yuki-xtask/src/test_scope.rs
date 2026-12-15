@@ -1,5 +1,8 @@
 //! 按变更路径与 Cargo 反向依赖闭包计算最小测试与验证范围。
 
+mod git_dependency;
+pub use git_dependency::git_dependency_consumers;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
