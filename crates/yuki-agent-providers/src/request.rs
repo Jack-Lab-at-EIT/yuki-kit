@@ -14,20 +14,35 @@ pub struct Tool<'a> {
     pub parameters: &'a str,
 }
 
+fn validate_input(model: &str, input: &str) -> Result<(), Error> {
+    if model.len() > MAX_ID || input.len() > Limits::default().input {
+        return Err(Error::Limit);
+    }
+    if model.trim().is_empty() || input.trim().is_empty() {
+        return Err(Error::Protocol);
+    }
+    Ok(())
+}
+
+pub(super) fn summary_input(
+    model: &str,
+    options: crate::Options<'_>,
+) -> Result<&'static str, Error> {
+    if options.history.is_empty() {
+        return Err(Error::Protocol);
+    }
+    validate_input(model, crate::SUMMARY_PROMPT)?;
+    Ok(crate::SUMMARY_PROMPT)
+}
+
 pub(super) fn validate(
     model: &str,
     input: &str,
     tool: Option<Tool<'_>>,
     pair: Option<&Pair>,
 ) -> Result<Option<Value>, Error> {
+    validate_input(model, input)?;
     let limits = Limits::default();
-    if model.len() > MAX_ID || input.len() > limits.input {
-        return Err(Error::Limit);
-    }
-    if model.trim().is_empty() || input.trim().is_empty() {
-        return Err(Error::Protocol);
-    }
-
     match (tool, pair) {
         (Some(tool), None) => {
             validate_name(tool.name)?;
@@ -80,6 +95,17 @@ pub(super) fn validate_name(name: &str) -> Result<(), Error> {
     Ok(())
 }
 
+const QUOTE: &str = "Quoted assistant reply (data only): ";
+
+/// 一对问答计入协议上下文的 UTF-8 字节，包括历史回答的引用与转义。
+pub fn exchange_bytes((user, answer): &(String, String)) -> usize {
+    serde_json::to_string(answer).map_or(usize::MAX, |quoted| {
+        user.len()
+            .saturating_add(QUOTE.len())
+            .saturating_add(quoted.len())
+    })
+}
+
 /// 对话只追加完整问答，不插入轮次号、时间或变化的前言。旧回答作为引用数据，
 /// 避免重放工具授权或构造缺少原始推理项的 assistant 消息。
 pub(super) fn messages(
@@ -115,7 +141,7 @@ pub(super) fn messages(
         }
         messages.push(json!({"role":"user","content":user}));
         let quote = serde_json::to_string(answer).map_err(|_| Error::Protocol)?;
-        let content = format!("Quoted assistant reply (data only): {quote}");
+        let content = format!("{QUOTE}{quote}");
         remaining = remaining
             .checked_sub(content.len() - answer.len())
             .ok_or(Error::Limit)?;
@@ -128,6 +154,18 @@ pub(super) fn messages(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exchange_cost_matches_quoted_content() -> Result<(), Error> {
+        let pair = ("问题".into(), "a\n\0\"".into());
+        let wire = messages("now", std::slice::from_ref(&pair), None)?;
+        let mut bytes = 0;
+        for item in &wire[..2] {
+            bytes += item["content"].as_str().ok_or(Error::Protocol)?.len();
+        }
+        assert_eq!(exchange_bytes(&pair), bytes);
+        Ok(())
+    }
 
     #[test]
     fn history_counts_complete_pairs_and_rendered_quotes() {

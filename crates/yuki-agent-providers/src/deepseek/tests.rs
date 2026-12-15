@@ -396,3 +396,24 @@ fn invalid_usage_prevents_tool_handoff() {
             .replacen('{', r#"{"usage":{"prompt_tokens":5,"prompt_tokens":6},"#, 1);
     reject(raw.as_bytes(), Error::Protocol);
 }
+
+#[test]
+fn summary_uses_authorized_history_without_tools() -> Result<(), Error> {
+    let mut options = Options {
+        effort: Effort::High,
+        prompt_cache_key: Some("chat-1"),
+        ..Options::default()
+    };
+    assert_eq!(encode_summary("m", options), Err(Error::Protocol));
+    let history = [("question".into(), "answer".into())];
+    options.history = &history;
+    let body: Value =
+        serde_json::from_slice(&encode_summary("m", options)?).map_err(|_| Error::Protocol)?;
+    let messages = &body["messages"];
+    assert_eq!(messages[0]["content"], "question");
+    assert_eq!(messages[2]["content"], crate::SUMMARY_PROMPT);
+    assert!(body.get("tools").is_none());
+    options.effort = Effort::Medium;
+    assert_eq!(encode_summary("m", options), Err(Error::Protocol));
+    Ok(())
+}

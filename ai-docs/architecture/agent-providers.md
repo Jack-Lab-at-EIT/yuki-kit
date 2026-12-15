@@ -58,3 +58,9 @@ Panta [任务 213](https://github.com/Jack-Lab-at-EIT/panta/issues/251) 使用�
 | 合成两轮、旧历史达到上限、本地取消与迟到回执 | 无孤儿回执、无重放、core 不依赖网络。 |
 
 协议依据为[流事件](https://developers.openai.com/api/reference/resources/responses/streaming-events)与[函数调用](https://developers.openai.com/api/docs/guides/function-calling)。kit CI 只使用合成流，产品负责假端点验证。
+
+## 模型窗口与摘要
+
+`model(id)` 提供 [GPT-6 Luna](https://developers.openai.com/api/docs/models/gpt-6-luna) 的 1,050,000 token 窗口及 [DeepSeek](https://api-docs.deepseek.com/quick_start/pricing/) 两种 API 模型的 1M 窗口（按十进制 1,000,000）。未知标识没有默认窗口。产品维护自己的允许清单。
+
+`exchange_bytes` 计入历史引用开销。两家 `encode_summary` 仅接受非空历史和固定摘要指令，不提供工具。宿主复核授权，使用相同模型和匿名会话键，按额外采样计入用量；真实命中由服务端决定。常规请求仍须提供工具或配对回执。

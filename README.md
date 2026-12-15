@@ -21,3 +21,7 @@ cargo quality
 `cargo verify-changed` 检查本地变更涉及的 Rust 包和消费者。`cargo quality` 执行工作区格式、分层、Clippy、测试及 hooks 编译检查。默认工作区验证用锁定的 Rust 工具链和 Cargo 依赖。
 
 [协作指南](AGENTS.md) · [架构](ai-docs/architecture/README.md) · [性能基准](ai-docs/benchmark/README.md) · [任务进度](ai-docs/task-index.md)
+
+## 致谢
+
+yuki-kit 的 Agent 会话管理、上下文压缩和提示缓存设计参考了 [OpenAI Codex](https://github.com/openai/codex)。感谢 Codex 的维护者和贡献者公开实现与测试，让我们能学习这些设计在实际对话中的取舍。

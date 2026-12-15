@@ -1,6 +1,9 @@
 //! 单所有者逐帧驱动的离线对话。宿主串行提交事件，在等待期间也须定时 poll。
 //! 领取工具请求是调度交接点，宿主自行校验权限、跟踪任务并在实际完成后回收。
 
+mod conversation;
+pub use conversation::Conversation;
+
 use std::{
     collections::VecDeque,
     time::{Duration, Instant},

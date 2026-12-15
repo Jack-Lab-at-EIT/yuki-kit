@@ -1,8 +1,10 @@
 //! 按厂商组织的有界协议编解码。传输、授权和工具执行归调用方。
 pub mod deepseek;
+mod models;
 pub mod openai;
 mod request;
-pub use request::Tool;
+pub use models::{Model, Provider, SUMMARY_PROMPT, model};
+pub use request::{Tool, exchange_bytes};
 
 const MAX_ARGUMENTS: usize = 8192;
 const MAX_TEXT: usize = 65536;

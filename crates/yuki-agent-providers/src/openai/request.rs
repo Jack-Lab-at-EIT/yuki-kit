@@ -24,7 +24,14 @@ pub fn encode(
     pair: Option<&Pair>,
     options: Options<'_>,
 ) -> Result<Vec<u8>, Error> {
-    encode_request(model, input, tool, pair, options, None)
+    encode_request(
+        model,
+        input,
+        validate(model, input, tool, pair)?,
+        pair,
+        options,
+        None,
+    )
 }
 
 /// 将 [super::Decoder::take_reasoning] 返回的加密项放回同一轮的调用之前。
@@ -40,18 +47,34 @@ pub fn encode_with_reasoning(
     options: Options<'_>,
     reasoning: &Reasoning,
 ) -> Result<Vec<u8>, Error> {
-    encode_request(model, input, tool, pair, options, Some(reasoning))
+    encode_request(
+        model,
+        input,
+        validate(model, input, tool, pair)?,
+        pair,
+        options,
+        Some(reasoning),
+    )
+}
+
+/// 仅对宿主已授权的历史前缀生成摘要，不提供工具或重放工具回执。
+/// 调用方必须单独授权本次请求，校验摘要后再替换历史。
+///
+/// # Errors
+/// 空历史或无效字段返回 [Error::Protocol]，超过请求预算返回 [Error::Limit]。
+pub fn encode_summary(model: &str, options: Options<'_>) -> Result<Vec<u8>, Error> {
+    let input = crate::request::summary_input(model, options)?;
+    encode_request(model, input, None, None, options, None)
 }
 
 fn encode_request(
     model: &str,
     input: &str,
-    tool: Option<Tool<'_>>,
+    function: Option<serde_json::Value>,
     pair: Option<&Pair>,
     options: Options<'_>,
     reasoning: Option<&Reasoning>,
 ) -> Result<Vec<u8>, Error> {
-    let function = validate(model, input, tool, pair)?;
     let mut items = messages(input, options.history, pair)?;
     if let Some(item) = reasoning {
         let call = &pair.ok_or(Error::Protocol)?.call;
@@ -98,7 +121,7 @@ fn encode_request(
         crate::request::validate_name(key)?;
         body["prompt_cache_key"] = json!(key);
     }
-    if pair.is_none() {
+    if choice == "auto" {
         body["include"] = json!(["reasoning.encrypted_content"]);
     }
     serde_json::to_vec(&body).map_err(|_| Error::Protocol)
