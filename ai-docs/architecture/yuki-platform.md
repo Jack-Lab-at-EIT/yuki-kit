@@ -54,3 +54,7 @@ yuki-platform = { workspace = true, features = ["test-support"] }
 ```
 
 测试函数返回 `std::io::Result<()>` 时，用 `let fixture = yuki_platform::staging::Staging::temporary()?;` 创建夹具，通过 `fixture.path()` 访问目录。需要指定根目录时用 `Staging::create(parent, "case")`。产品数据和断言仍留在测试仓库。
+
+## 凭据依赖
+
+Windows 只按目标名访问，停用 windows-native-keyring-store 的默认 search，保留原生读写、缓冲清理和目标名。Linux 采用 crypto-rust 与 vendored libdbus，运行仍需可访问的 Secret Service。两种链接方式的依赖、产物及临时账号对照见[测量记录](../task/035-credential-costs.md)。

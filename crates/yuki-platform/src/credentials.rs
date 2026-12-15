@@ -92,6 +92,13 @@ mod tests {
 
     #[test]
     fn backend_details_are_private() {
+        let denied = std::io::Error::new(std::io::ErrorKind::PermissionDenied, "private");
+        assert_eq!(
+            access::<String>("s", "a", || Err(keyring_core::Error::NoStorageAccess(
+                Box::new(denied)
+            ))),
+            Err(CredentialError::Unavailable)
+        );
         assert_eq!(
             access::<String>("s", "a", || Ok("sample".into())),
             Ok("sample".into())
