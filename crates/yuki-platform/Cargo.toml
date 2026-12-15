@@ -37,7 +37,3 @@ windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem"], optio
 
 [lints.rust]
 unsafe_code = "deny"
-
-[[example]]
-name = "credential_probe"
-required-features = ["credentials"]

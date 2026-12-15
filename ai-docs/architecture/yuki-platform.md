@@ -58,3 +58,5 @@ yuki-platform = { workspace = true, features = ["test-support"] }
 ## 凭据依赖
 
 Windows 只按目标名访问，停用 windows-native-keyring-store 的默认 search，保留原生读写、缓冲清理和目标名。Linux 采用 crypto-rust 与 vendored libdbus，运行仍需可访问的 Secret Service。两种链接方式的依赖、产物及临时账号对照见[测量记录](../task/035-credential-costs.md)。
+
+系统链接在 Ubuntu 24.04 的独立 Release 样例中减少 212432 字节，冷构建中位数缩短约 6 秒，但增加 libdbus-1.so.3 运行要求。当前可搬迁应用没有统一安装该库的机制。保留 vendored，只有能管理构建和安装依赖的分发渠道才考虑显式切换。Windows 关闭搜索后仍使用同一版本后端和 account.service 目标，无需凭据迁移。
