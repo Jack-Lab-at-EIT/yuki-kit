@@ -31,7 +31,7 @@ Panta 已接入平台库及工程工具。下表记录 kit 的实施和验收。
 | 025 | [离线 Agent 运行时](task/025-agent-core.md) | done | 022 |
 | 026 | [无竞争预算申请与执行器完成回执](task/026-platform-budget-completion.md) | done | 012、024 |
 | 027 | [验证范围与 Panta 升降级清单](task/027-validation-consumers.md) | done | 024、025 |
-| 028 | [平台文件事务、测试目录与读取边界](task/028-platform-io.md) | in-progress | 027 |
+| 028 | [平台文件事务、测试目录与读取边界](task/028-platform-io.md) | done | 027 |
 
 ## 状态
 

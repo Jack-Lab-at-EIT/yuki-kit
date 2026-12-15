@@ -1,6 +1,6 @@
 # 028 · 平台文件事务、测试目录与读取边界
 
-- 状态：in-progress
+- 状态：done
 - 依赖：[027](027-validation-consumers.md)
 - 创建 / 更新：2026-12-15 / 2026-12-15
 
@@ -15,3 +15,7 @@
 ## 验证与评审
 
 2026-12-15，仓库根，macOS arm64，Rust 1.100.1。cargo test-plan、cargo verify-changed、cargo quality、cargo metadata --locked --no-deps --format-version 1、cargo tree --locked -p yuki-platform -e features 通过。平台默认无依赖。测试及工具共用 Staging，移除发布、路径和权限测试的独立目录序号。持有者负责防止暂存路径被复用。进程测试两路各写 1 MiB。
+
+cargo ub-check（nightly-2026-11-19）与 cargo dependency-audit 均退出 0。平台默认和全 feature 由质量入口覆盖。未在本机验证 Linux、Windows 或强制触发硬链接回退。Panta 迁移由下游验收。
+
+实施代理分别负责文件发布、读取和进程。两组只读检查分别覆盖发布与目录所有权、读取与进程及分层和文档。独立终审检查全部 12 文件，均无阻塞发现，无需修订。各代理模型与推理强度未知。
