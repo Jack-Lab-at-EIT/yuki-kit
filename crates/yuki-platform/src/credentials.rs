@@ -4,10 +4,10 @@ use keyring_core::Entry;
 
 #[cfg(target_os = "macos")]
 use apple_native_keyring_store::keychain::Store;
+#[cfg(target_os = "linux")]
+use dbus_secret_service_keyring_store::Store;
 #[cfg(target_os = "windows")]
 use windows_native_keyring_store::Store;
-#[cfg(target_os = "linux")]
-use zbus_secret_service_keyring_store::Store;
 
 // 使用显式后端，避免依赖或改变宿主的进程级默认存储。
 #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]

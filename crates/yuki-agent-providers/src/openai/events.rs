@@ -1,16 +1,24 @@
 //! 一个本地请求只绑定一个远端响应。增量留在这里，直到完整响应核对成功。
 
-use crate::{Error, MAX_ARGUMENTS, MAX_ID, MAX_TEXT, Output};
+use super::Output;
+use crate::{Error, MAX_ARGUMENTS, MAX_ID, MAX_TEXT};
 use serde_json::Value;
 
 #[cfg(test)]
 mod tests;
 
-#[derive(Default)]
 pub(super) struct Events {
+    round: usize,
+    reasoning: Option<Reasoning>,
     response: Option<String>,
     sequence: Option<u64>,
     item: Option<Item>,
+}
+
+// 只保留推理项身份和完成状态，推理内容不进入 Turn。
+struct Reasoning {
+    id: String,
+    done: bool,
 }
 
 #[derive(PartialEq)]
@@ -171,8 +179,46 @@ impl Item {
 }
 
 impl Events {
+    pub(super) fn new(round: usize) -> Self {
+        Self {
+            round,
+            reasoning: None,
+            response: None,
+            sequence: None,
+            item: None,
+        }
+    }
+
+    fn reasoning(&mut self, value: &Value, done: bool) -> Result<(), Error> {
+        let phase = if done { "completed" } else { "in_progress" };
+        require(
+            self.round == 2
+                && value["type"] == "reasoning"
+                && value.get("status").is_none_or(|s| s == phase),
+        )?;
+        let id = identifier(&value["id"])?;
+        if let Some(known) = &self.reasoning {
+            require(done && known.id == id)?;
+        } else {
+            require(self.item.is_none())?;
+        }
+        self.reasoning = Some(Reasoning { id, done });
+        Ok(())
+    }
+
+    fn read_item(&self, value: &Value, full: bool) -> Result<Item, Error> {
+        let item = Item::read(value, full)?;
+        require(self.round == 1 || (self.round == 2 && item.kind == Kind::Message))?;
+        require(
+            self.reasoning
+                .as_ref()
+                .is_none_or(|r| r.done && r.id != item.id),
+        )?;
+        Ok(item)
+    }
+
     fn complete_item(&mut self, value: &Value) -> Result<(), Error> {
-        let full = Item::read(value, true)?;
+        let full = self.read_item(value, true)?;
         if let Some(known) = &self.item {
             require(
                 known.id == full.id
@@ -205,6 +251,7 @@ impl Events {
             "response.created" | "response.in_progress" => {
                 require(
                     self.item.is_none()
+                        && self.reasoning.is_none()
                         && response["id"] == *remote
                         && response["error"].is_null()
                         && response["incomplete_details"].is_null()
@@ -221,7 +268,15 @@ impl Events {
                         && response["error"].is_null()
                         && response["incomplete_details"].is_null(),
                 )?;
-                self.complete_item(single(&response["output"])?)?;
+                let output = match response["output"].as_array().map(Vec::as_slice) {
+                    Some([item]) if self.reasoning.is_none() => item,
+                    Some([reasoning, item]) => {
+                        self.reasoning(reasoning, true)?;
+                        item
+                    }
+                    _ => return Err(Error::Protocol),
+                };
+                self.complete_item(output)?;
                 let item = self.item.take().ok_or(Error::Protocol)?;
                 let data = item.data.ok_or(Error::Protocol)?;
                 return Ok(Some(match item.kind {
@@ -234,11 +289,21 @@ impl Events {
                 }));
             }
             _ => {
-                require(event["output_index"].as_u64() == Some(0))?;
+                let index = event["output_index"].as_u64().ok_or(Error::Protocol)?;
+                if matches!(
+                    tag,
+                    "response.output_item.added" | "response.output_item.done"
+                ) && event["item"]["type"] == "reasoning"
+                {
+                    require(index == 0 && self.item.is_none())?;
+                    self.reasoning(&event["item"], tag == "response.output_item.done")?;
+                    return Ok(None);
+                }
+                require(index == u64::from(self.reasoning.is_some()))?;
                 match tag {
                     "response.output_item.added" => {
                         require(self.item.is_none())?;
-                        self.item = Some(Item::read(&event["item"], false)?);
+                        self.item = Some(self.read_item(&event["item"], false)?);
                     }
                     "response.output_item.done" => self.complete_item(&event["item"])?,
                     _ => self

@@ -28,7 +28,7 @@ const LAYERING_POLICY: LayeringPolicy = LayeringPolicy {
             zero_required_dependencies: true,
         },
         LayerSpec {
-            package: "yuki-agent-responses",
+            package: "yuki-agent-providers",
             rank: 2,
             allowed: &["yuki-agent-core"],
             zero_required_dependencies: false,
@@ -67,7 +67,7 @@ const MIRI_SPEC: MiriSpec<'static> = MiriSpec {
     lib_packages: &[
         "cae-mesh",
         "yuki-agent-core",
-        "yuki-agent-responses",
+        "yuki-agent-providers",
         "yuki-xtask",
     ],
     bin_targets: &[],

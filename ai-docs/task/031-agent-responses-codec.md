@@ -6,7 +6,7 @@
 
 ## 目标与范围
 
-保持离线 core 的依赖和行为，验证适配器能在无网络环境把 Responses 流转换成同一个 turn 的事件，并编码明确的工具续轮。方案见[架构设计](../architecture/agent-responses.md)。Panta 的[任务 213](https://github.com/Jack-Lab-at-EIT/panta/blob/main/ai-docs/task/213-agent-responses-provider.md)负责真实传输、凭据、数据授权和工程工具。
+保持离线 core 的依赖和行为，验证适配器能在无网络环境把 Responses 流转换成同一个 turn 的事件，并编码明确的工具续轮。方案见[架构设计](../architecture/agent-providers.md)。Panta 的[任务 213](https://github.com/Jack-Lab-at-EIT/panta/blob/main/ai-docs/task/213-agent-responses-provider.md)负责真实传输、凭据、数据授权和工程工具。
 
 ## 实施与验收
 

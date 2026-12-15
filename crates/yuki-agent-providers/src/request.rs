@@ -14,20 +14,12 @@ pub struct Tool<'a> {
     pub parameters: &'a str,
 }
 
-/// 编码首轮（仅传工具）或仅回答的第二轮（仅传首轮调用与回执对）。
-///
-/// 宿主每次都要重新授权模型、输入和待发送数据，检查调用所属 turn、
-/// 函数白名单、参数语义与回执。函数名和参数按协议原文保留。
-///
-/// # Errors
-/// 轮次或协议字段不合法返回 [Error::Protocol]。输入和回执按 core 默认预算，
-/// 模型和调用 ID 各限 256 字节，参数限 8192 字节。超限返回 [Error::Limit]。
-pub fn encode(
+pub(super) fn validate(
     model: &str,
     input: &str,
     tool: Option<Tool<'_>>,
     pair: Option<&Pair>,
-) -> Result<Vec<u8>, Error> {
+) -> Result<Option<Value>, Error> {
     let limits = Limits::default();
     if model.len() > MAX_ID || input.len() > limits.input {
         return Err(Error::Limit);
@@ -36,8 +28,7 @@ pub fn encode(
         return Err(Error::Protocol);
     }
 
-    let mut items = vec![json!({"role": "user", "content": input})];
-    let (tools, choice) = match (tool, pair) {
+    match (tool, pair) {
         (Some(tool), None) => {
             validate_name(tool.name)?;
             if tool.description.len() > 4096 || tool.parameters.len() > 16384 {
@@ -55,7 +46,7 @@ pub fn encode(
                 "parameters": schema,
                 "strict": true
             });
-            (vec![function], "auto")
+            Ok(Some(function))
         }
         (None, Some(pair)) => {
             let call = &pair.call;
@@ -70,34 +61,11 @@ pub fn encode(
             if call.key.response.round != 1 || id.trim().is_empty() || call.args.trim().is_empty() {
                 return Err(Error::Protocol);
             }
-            items.push(json!({
-                "type": "function_call",
-                "call_id": id,
-                "name": call.name,
-                "arguments": call.args
-            }));
-            items.push(json!({
-                "type": "function_call_output",
-                "call_id": id,
-                "output": pair.receipt
-            }));
-            (vec![], "none")
+            Ok(None)
         }
-        _ => return Err(Error::Protocol),
-    };
-
-    serde_json::to_vec(&json!({
-        "model": model,
-        "input": items,
-        "store": false,
-        "stream": true,
-        "parallel_tool_calls": false,
-        "tools": tools,
-        "tool_choice": choice
-    }))
-    .map_err(|_| Error::Protocol)
+        _ => Err(Error::Protocol),
+    }
 }
-
 pub(super) fn validate_name(name: &str) -> Result<(), Error> {
     if name.len() > 64 {
         return Err(Error::Limit);
@@ -111,6 +79,3 @@ pub(super) fn validate_name(name: &str) -> Result<(), Error> {
     }
     Ok(())
 }
-
-#[cfg(test)]
-mod tests;

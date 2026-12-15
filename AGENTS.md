@@ -1,6 +1,6 @@
 # 仓库协作指南
 
-`yuki-kit` 是采用 Apache-2.0 许可的 Rust 工作区。五个共享库分别提供离线 Agent 运行时、Responses 协议适配、CAE 网格算法、跨平台系统能力和工程工具，仓库 CLI 负责本地与 CI 检查。各 crate 的职责见[架构总览](ai-docs/architecture/README.md)，实施与验收进度见[任务索引](ai-docs/task-index.md)。
+`yuki-kit` 是采用 Apache-2.0 许可的 Rust 工作区。五个共享库分别提供离线 Agent 运行时、厂商协议适配、CAE 网格算法、跨平台系统能力和工程工具，仓库 CLI 负责本地与 CI 检查。各 crate 的职责见[架构总览](ai-docs/architecture/README.md)，实施与验收进度见[任务索引](ai-docs/task-index.md)。
 
 ## 工作入口
 

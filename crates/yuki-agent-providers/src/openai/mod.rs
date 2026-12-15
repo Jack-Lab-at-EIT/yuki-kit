@@ -4,31 +4,16 @@
 mod events;
 mod json;
 mod request;
+use crate::Error;
 
-pub use request::{Tool, encode};
+pub use request::encode;
 
 use std::time::Instant;
 use yuki_agent_core::{Event, ResponseId, Turn};
 
-const MAX_ARGUMENTS: usize = 8192;
-const MAX_TEXT: usize = 65536;
-const MAX_ID: usize = 256;
 const MAX_FRAME: usize = 256 * 1024;
 const MAX_TOTAL: usize = 2 * 1024 * 1024;
 const MAX_EVENTS: usize = 16384;
-
-/// 无载荷的失败分类，避免将远端回显或用户输入带入诊断。
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum Error {
-    /// 无效帧、冲突或不支持的输出。
-    Protocol,
-    /// 本地协议预算不足。
-    Limit,
-    /// 提供方报告失败或未完成。
-    Provider,
-    /// 未收到成功终态。
-    Disconnected,
-}
 
 enum Output {
     Text(String),
@@ -56,7 +41,7 @@ impl Decoder {
     pub fn new(response: ResponseId) -> Self {
         Self {
             response,
-            events: events::Events::default(),
+            events: events::Events::new(response.round),
             frame: Vec::new(),
             line_start: 0,
             cr: false,
@@ -158,11 +143,7 @@ impl Decoder {
         if kind.is_some() && kind != json.get("type").and_then(|v| v.as_str()) {
             return Err(Error::Protocol);
         }
-        let output = self.events.accept(json)?;
-        if matches!(output, Some(Output::Call { .. })) && self.response.round != 1 {
-            return Err(Error::Protocol);
-        }
-        Ok(output)
+        self.events.accept(json)
     }
 }
 

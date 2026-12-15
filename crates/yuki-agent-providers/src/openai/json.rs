@@ -1,7 +1,7 @@
 //! 事件中的重复键会遮蔽冲突的状态或标识，须在构造对象时拒绝。
 //! 参数仍按原字符串交给宿主复核。
 
-use serde_core::de::{Deserialize, Deserializer, Error, MapAccess, SeqAccess, Visitor};
+use serde::de::{Deserialize, Deserializer, Error, MapAccess, SeqAccess, Visitor};
 use serde_json::Value;
 
 pub(super) struct Unique(pub Value);

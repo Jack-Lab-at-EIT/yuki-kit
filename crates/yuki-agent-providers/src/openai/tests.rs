@@ -42,7 +42,7 @@ fn serial_handoff_and_explicit_history() -> Result<(), Error> {
         else {
             panic!()
         };
-        let body = encode("model", input, None, history.front())?;
+        let body = encode("model", input, None, history.front(), false)?;
         let Ok(value) = serde_json::from_slice::<serde_json::Value>(&body) else {
             panic!()
         };
@@ -158,5 +158,45 @@ fn second_round_is_answer_only() -> Result<(), Error> {
         turn.poll(now),
         Some(Action::Finished(End::ModelFailed))
     ));
+    Ok(())
+}
+
+#[test]
+fn only_answer_text_reaches_turn_after_streamed_reasoning() -> Result<(), Error> {
+    let now = Instant::now();
+    let (mut turn, mut first) = sample(now);
+    first.push(&mut turn, format!("{CREATED}{CALL}").as_bytes(), now)?;
+    let Some(Action::Tool(call)) = turn.poll(now) else {
+        panic!()
+    };
+    let key = call.key.clone();
+    turn.receipt(&key, "17", true, now);
+    let Some(Action::Sample { response, .. }) = turn.poll(now) else {
+        panic!()
+    };
+    let mut second = Decoder::new(response);
+    let stream = r#"data: {"type":"response.output_item.added","output_index":0,"item":{"id":"rs","type":"reasoning","status":"in_progress","summary":[]}}
+
+data: {"type":"response.output_item.done","output_index":0,"item":{"id":"rs","type":"reasoning","status":"completed","summary":[{"type":"summary_text","text":"private"}]}}
+
+data: {"type":"response.output_item.added","output_index":1,"item":{"id":"m","type":"message","role":"assistant","content":[]}}
+
+data: {"type":"response.output_text.delta","output_index":1,"item_id":"m","content_index":0,"delta":"答案🌱"}
+
+data: {"type":"response.output_item.done","output_index":1,"item":{"id":"m","type":"message","role":"assistant","content":[{"type":"output_text","text":"答案🌱"}]}}
+
+"#;
+    let end=ANSWER.replace(r#""output":["#,r#""output":[{"id":"rs","type":"reasoning","status":"completed","summary":[{"type":"summary_text","text":"private"}]},"#);
+    for chunk in format!("{CREATED}{stream}").as_bytes().chunks(7) {
+        assert!(!second.push(&mut turn, chunk, now)?);
+    }
+    assert!(turn.poll(now).is_none());
+    assert!(turn.text().is_empty());
+    assert!(second.push(&mut turn, end.as_bytes(), now)?);
+    assert!(matches!(
+        turn.poll(now),
+        Some(Action::Finished(End::Success))
+    ));
+    assert_eq!(turn.text(), "答案🌱");
     Ok(())
 }

@@ -41,15 +41,15 @@ fn check_plans() -> Result {
             "crates/yuki-agent-core/src/lib.rs\n",
             &[
                 "packages_l1=[\"yuki-agent-core\"]",
-                "packages_l2=[\"yuki-agent-responses\"]",
+                "packages_l2=[\"yuki-agent-providers\"]",
                 "miri=true",
             ],
         ),
         (
             &[],
-            "crates/yuki-agent-responses/src/lib.rs\n",
+            "crates/yuki-agent-providers/src/lib.rs\n",
             &[
-                "packages_l1=[\"yuki-agent-responses\"]",
+                "packages_l1=[\"yuki-agent-providers\"]",
                 "packages_l2=[]",
                 "miri=true",
             ],
@@ -75,7 +75,7 @@ fn check_plans() -> Result {
             &[
                 "full_scope=true",
                 "packages_l1=[]",
-                "packages_l2=[\"cae-mesh\",\"xtask\",\"yuki-agent-core\",\"yuki-agent-responses\",\"yuki-platform\",\"yuki-xtask\"]",
+                "packages_l2=[\"cae-mesh\",\"xtask\",\"yuki-agent-core\",\"yuki-agent-providers\",\"yuki-platform\",\"yuki-xtask\"]",
                 "miri=true",
             ],
         ),

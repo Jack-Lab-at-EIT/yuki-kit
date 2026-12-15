@@ -2,7 +2,7 @@ use super::*;
 use serde_json::json;
 
 fn stream() -> Events {
-    let mut events = Events::default();
+    let mut events = Events::new(1);
     pending(
         &mut events,
         json!({"type":"response.created","response":{"id":"r"}}),
@@ -127,7 +127,7 @@ fn text_part_does_not_override_deltas() {
 #[test]
 fn only_matching_completed_response_can_supply_an_unstreamed_item() {
     assert!(matches!(
-        Events::default().accept(completed(call("{}"))),
+        Events::new(1).accept(completed(call("{}"))),
         Err(Error::Protocol)
     ));
     for (field, invalid) in [
@@ -142,5 +142,91 @@ fn only_matching_completed_response_can_supply_an_unstreamed_item() {
     assert!(matches!(
         stream().accept(completed(call("{}"))),
         Ok(Some(Output::Call { .. }))
+    ));
+}
+
+fn answering() -> Events {
+    let mut events = Events::new(2);
+    pending(
+        &mut events,
+        json!({"type":"response.created","response":{"id":"r"}}),
+    );
+    events
+}
+
+fn reasoning(id: &str) -> Value {
+    json!({"type":"reasoning","id":id,"summary":[{"type":"summary_text","text":"not for the user"}]})
+}
+
+fn answer() -> Value {
+    json!({"type":"message","id":"m","role":"assistant","content":[{"type":"output_text","text":"result"}]})
+}
+
+fn completed_pair(first: Value, second: Value) -> Value {
+    json!({"type":"response.completed","response":{"status":"completed","id":"r","output":[first,second]}})
+}
+
+#[test]
+fn reasoning_is_only_an_optional_prefix_to_a_second_round_message() {
+    let full = completed_pair(reasoning("rs"), answer());
+    assert!(matches!(
+        stream().accept(full.clone()),
+        Err(Error::Protocol)
+    ));
+    assert!(matches!(
+        stream().accept(item_event("added", reasoning("rs"))),
+        Err(Error::Protocol)
+    ));
+    assert!(matches!(answering().accept(full),Ok(Some(Output::Text(text))) if text=="result"));
+    for event in [
+        completed_pair(answer(), reasoning("rs")),
+        completed_pair(reasoning("rs"), reasoning("other")),
+        completed_pair(reasoning("rs"), call("{}")),
+        completed_pair(reasoning("m"), answer()),
+        completed(reasoning("rs")),
+    ] {
+        assert!(matches!(answering().accept(event), Err(Error::Protocol)));
+    }
+}
+
+#[test]
+fn reasoning_and_answer_must_keep_their_positions_and_identities() {
+    let mut message = item_event("done", answer());
+    message["output_index"] = json!(1);
+    let mut wrong_index = item_event("added", reasoning("rs"));
+    wrong_index["output_index"] = json!(1);
+    assert!(matches!(
+        answering().accept(wrong_index),
+        Err(Error::Protocol)
+    ));
+    assert!(matches!(
+        answering().accept(message.clone()),
+        Err(Error::Protocol)
+    ));
+
+    for event in [
+        item_event("added", reasoning("rs")),
+        item_event("done", reasoning("other")),
+        message.clone(),
+    ] {
+        let mut events = answering();
+        pending(&mut events, item_event("added", reasoning("rs")));
+        assert!(matches!(events.accept(event), Err(Error::Protocol)));
+    }
+    for event in [
+        item_event("done", answer()),
+        completed(answer()),
+        completed_pair(reasoning("other"), answer()),
+    ] {
+        let mut events = answering();
+        pending(&mut events, item_event("done", reasoning("rs")));
+        assert!(matches!(events.accept(event), Err(Error::Protocol)));
+    }
+    let mut events = answering();
+    pending(&mut events, item_event("done", reasoning("rs")));
+    pending(&mut events, message);
+    assert!(matches!(
+        events.accept(item_event("done", reasoning("rs"))),
+        Err(Error::Protocol)
     ));
 }
