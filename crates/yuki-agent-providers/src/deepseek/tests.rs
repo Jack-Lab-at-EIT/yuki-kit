@@ -38,31 +38,57 @@ fn reject(bytes: &[u8], error: Error) {
     assert!(turn.poll(now).is_none());
 }
 
+fn tool() -> Tool<'static> {
+    Tool {
+        name: "lookup",
+        description: "Look up by key",
+        parameters: r#"{"type":"object","properties":{"key":{"type":"string"}},"required":["key"],"additionalProperties":false}"#,
+    }
+}
+
 #[test]
 fn preserve_explicit_pair_and_answer() -> Result<(), Error> {
     let now = Instant::now();
     let (mut turn, id) = start(now);
-    let tool = Tool {
-        name: "lookup",
-        description: "Look up by key",
-        parameters: r#"{"type":"object","properties":{"key":{"type":"string"}},"required":["key"],"additionalProperties":false}"#,
+    let previous = [("question".to_owned(), "answer".to_owned())];
+    let options = Options {
+        effort: Effort::High,
+        prompt_cache_key: Some("ignored"),
+        history: &previous,
     };
-    let body = encode("model", "Query", Some(tool), None, true)?;
+    let body = encode("model", "Query", Some(tool()), None, options)?;
     let request: Value = serde_json::from_slice(&body).map_err(|_| Error::Protocol)?;
     assert_eq!(request["model"], "model");
     assert_eq!(request["stream"], false);
-    assert_eq!(request["thinking"]["type"], "disabled");
+    assert_eq!(request["thinking"]["type"], "enabled");
+    assert_eq!(request["reasoning_effort"], "high");
+    assert!(request.get("prompt_cache_key").is_none());
+    let prefix = request["messages"].as_array().ok_or(Error::Protocol)?;
+    assert_eq!(prefix.len(), 3);
+    assert_eq!(prefix[0]["content"], "question");
+    assert!(
+        prefix[1]["content"]
+            .as_str()
+            .is_some_and(|s| s.contains("answer"))
+    );
     assert_eq!(
-        request["messages"],
-        json!([{"role":"user","content":"Query"}])
+        prefix.last(),
+        Some(&json!({"role":"user","content":"Query"}))
     );
     let function = &request["tools"][0]["function"];
     assert_eq!(request["tools"][0]["type"], "function");
     assert_eq!(function["name"], "lookup");
     assert_eq!(function["parameters"]["required"], json!(["key"]));
     assert!(function.get("strict").is_none() && function.get("type").is_none());
-    let bytes = call().to_string();
-    deliver(bytes.as_bytes(), &mut turn, id, now)?;
+    let mut first = call();
+    first["choices"][0]["message"]["content"] = json!("Let me check the selected field.");
+    first["choices"][0]["message"]["reasoning_content"] = json!("private");
+    let bytes = first.to_string();
+    assert_eq!(
+        deliver(bytes.as_bytes(), &mut turn, id, now)?,
+        Usage::default()
+    );
+    assert!(turn.text().is_empty());
     let Some(Action::Tool(call)) = turn.poll(now) else {
         panic!()
     };
@@ -78,19 +104,23 @@ fn preserve_explicit_pair_and_answer() -> Result<(), Error> {
     else {
         panic!()
     };
-    let plain = encode("model", input, None, history.front(), false)?;
-    let plain: Value = serde_json::from_slice(&plain).map_err(|_| Error::Protocol)?;
-    assert_eq!(plain["thinking"]["type"], "disabled");
-    let body = encode("model", input, None, history.front(), true)?;
+    let body = encode("model", input, None, history.front(), options)?;
     let next: Value = serde_json::from_slice(&body).map_err(|_| Error::Protocol)?;
+    assert_eq!(next["reasoning_effort"], "high");
     assert_eq!(next["thinking"]["type"], "enabled");
+    assert!(!next.to_string().contains("private"));
+    assert!(!next.to_string().contains("Let me check"));
+    let messages = next["messages"].as_array().ok_or(Error::Protocol)?;
+    assert!(messages.starts_with(prefix));
+    let suffix = &messages[prefix.len()..];
+    assert_eq!(suffix.len(), 2);
     assert!(next.get("tools").is_none());
     assert_eq!(
-        next["messages"][1]["tool_calls"][0],
+        suffix[0]["tool_calls"][0],
         json!({"type":"function","id":"call-23","function":{"name":"lookup","arguments":ARGS}})
     );
     assert_eq!(
-        next["messages"][2],
+        suffix[1],
         json!({"role":"tool","tool_call_id":"call-23","content":"reply"})
     );
     deliver(bytes.as_bytes(), &mut turn, id, now)?;
@@ -102,6 +132,25 @@ fn preserve_explicit_pair_and_answer() -> Result<(), Error> {
         Some(Action::Finished(End::Success))
     ));
     assert_eq!(turn.text(), "结果");
+    let mut extended = previous.to_vec();
+    extended.push(("Query".into(), turn.text().into()));
+    let body = encode(
+        "model",
+        "More",
+        Some(tool()),
+        None,
+        Options {
+            history: &extended,
+            ..options
+        },
+    )?;
+    let later: Value = serde_json::from_slice(&body).map_err(|_| Error::Protocol)?;
+    assert!(
+        later["messages"]
+            .as_array()
+            .is_some_and(|messages| messages.starts_with(prefix))
+    );
+    assert!(!later.to_string().contains("private"));
     Ok(())
 }
 
@@ -111,7 +160,7 @@ fn malformed_partial_or_excessive_responses_fail_without_handoff() {
         ("/object", json!("chat.completion.chunk")),
         ("/choices/0/finish_reason", json!("stop")),
         ("/choices/0/index", json!(1)),
-        ("/choices/0/message/content", json!("untrusted")),
+        ("/choices/0/message/content", json!({"text":"invalid"})),
         ("/choices/0/message/role", json!("tool")),
         ("/choices/0/message/tool_calls/0/id", json!("")),
         (
@@ -123,6 +172,9 @@ fn malformed_partial_or_excessive_responses_fail_without_handoff() {
         *item.pointer_mut(pointer).unwrap_or_else(|| panic!()) = value;
         reject(item.to_string().as_bytes(), Error::Protocol);
     }
+    let mut item = call();
+    item["choices"][0]["message"]["content"] = json!("x".repeat(MAX_TEXT + 1));
+    reject(item.to_string().as_bytes(), Error::Limit);
     let mut item = call();
     item["choices"][0]["message"]["tool_calls"][0]["function"]["arguments"] =
         json!("x".repeat(MAX_ARGUMENTS + 1));
@@ -151,6 +203,40 @@ fn malformed_partial_or_excessive_responses_fail_without_handoff() {
     reject(br#"{"error":{"message":"private"}}"#, Error::Provider);
     reject(&raw.as_bytes()[..raw.len() - 1], Error::Disconnected);
     reject(&vec![b' '; MAX_BODY + 1], Error::Limit);
+}
+
+#[test]
+fn followup_counts_the_receipt_against_the_history_budget() -> Result<(), Error> {
+    let now = Instant::now();
+    let (mut turn, id) = start(now);
+    deliver(call().to_string().as_bytes(), &mut turn, id, now)?;
+    let Some(Action::Tool(call)) = turn.poll(now) else {
+        panic!()
+    };
+    let key = call.key.clone();
+    let limits = Limits::default();
+    turn.receipt(&key, &"r".repeat(limits.receipt), true, now);
+    let Some(Action::Sample { input, history, .. }) = turn.poll(now) else {
+        panic!()
+    };
+    let prior = vec![
+        (
+            "q".into(),
+            "a".repeat((limits.context - limits.receipt) / 2)
+        );
+        2
+    ];
+    let options = Options {
+        effort: Effort::High,
+        prompt_cache_key: None,
+        history: &prior,
+    };
+    encode("model", input, Some(tool()), None, options)?;
+    assert_eq!(
+        encode("model", input, None, history.front(), options),
+        Err(Error::Limit)
+    );
+    Ok(())
 }
 
 #[test]
@@ -207,34 +293,106 @@ fn positional_arrays_cannot_stand_in_for_json_objects() {
 }
 
 #[test]
-fn reasoning_is_bounded_and_only_valid_in_final_text() -> Result<(), Error> {
+fn reasoning_is_bounded_and_never_contributes_to_answer() -> Result<(), Error> {
     let mut item = call();
-    item["choices"][0]["message"]["reasoning_content"] = json!("private");
-    reject(item.to_string().as_bytes(), Error::Protocol);
+    item["choices"][0]["message"]["reasoning_content"] = json!("x".repeat(MAX_TEXT + 1));
+    reject(item.to_string().as_bytes(), Error::Limit);
     item["choices"][0]["finish_reason"] = json!("stop");
     item["choices"][0]["message"] =
         json!({"role":"assistant","content":"answer","reasoning_content":"private"});
-    reject(item.to_string().as_bytes(), Error::Protocol);
     let now = Instant::now();
     let (mut turn, id) = start(now);
-    deliver(call().to_string().as_bytes(), &mut turn, id, now)?;
-    let Some(Action::Tool(call)) = turn.poll(now) else {
-        panic!()
-    };
-    let key = call.key.clone();
-    turn.receipt(&key, "ok", true, now);
-    let Some(Action::Sample { response, .. }) = turn.poll(now) else {
-        panic!()
-    };
-    item["choices"][0]["message"]["reasoning_content"] = json!("x".repeat(MAX_TEXT + 1));
-    assert_eq!(
-        deliver(item.to_string().as_bytes(), &mut turn, response, now),
-        Err(Error::Limit)
-    );
-    assert!(turn.text().is_empty());
+    deliver(item.to_string().as_bytes(), &mut turn, id, now)?;
+    assert_eq!(turn.text(), "answer");
     assert!(matches!(
         turn.poll(now),
-        Some(Action::Finished(End::ModelFailed))
+        Some(Action::Finished(End::Success))
     ));
     Ok(())
+}
+
+#[test]
+fn only_native_efforts_are_encoded() -> Result<(), Error> {
+    for (effort, wire) in [
+        (Effort::Low, "low"),
+        (Effort::High, "high"),
+        (Effort::Max, "max"),
+    ] {
+        let options = Options {
+            effort,
+            prompt_cache_key: None,
+            history: &[],
+        };
+        let body = encode("model", "Query", Some(tool()), None, options)?;
+        let request: Value = serde_json::from_slice(&body).map_err(|_| Error::Protocol)?;
+        assert_eq!(request["reasoning_effort"], wire);
+        assert_eq!(request["thinking"]["type"], "enabled");
+    }
+    for effort in [Effort::Medium, Effort::XHigh] {
+        let options = Options {
+            effort,
+            prompt_cache_key: None,
+            history: &[],
+        };
+        assert_eq!(
+            encode("model", "Query", Some(tool()), None, options),
+            Err(Error::Protocol)
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn usage_keeps_zero_and_missing_distinct() -> Result<(), Error> {
+    for (reported, input_tokens, cached_tokens) in [
+        (
+            json!({"prompt_tokens":42,"prompt_cache_hit_tokens":17}),
+            Some(42),
+            Some(17),
+        ),
+        (
+            json!({"prompt_tokens":42,"prompt_cache_hit_tokens":0}),
+            Some(42),
+            Some(0),
+        ),
+        (json!({"prompt_tokens":42}), Some(42), None),
+        (json!({"prompt_cache_hit_tokens":5}), None, Some(5)),
+        (json!({"total_tokens":128}), None, None),
+    ] {
+        let now = Instant::now();
+        let (mut turn, id) = start(now);
+        let mut item = call();
+        item["usage"] = reported;
+        item["usage"]["completion_tokens"] = json!(7);
+        let usage = deliver(item.to_string().as_bytes(), &mut turn, id, now)?;
+        assert_eq!(
+            usage,
+            Usage {
+                input_tokens,
+                cached_tokens,
+                output_tokens: Some(7)
+            }
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn invalid_usage_prevents_tool_handoff() {
+    for usage in [
+        json!({"prompt_tokens":10,"prompt_cache_hit_tokens":11}),
+        json!({"prompt_tokens":-1}),
+        json!({"prompt_cache_hit_tokens":1.5}),
+        json!({"completion_tokens":"7"}),
+        json!([1, 2, 3]),
+    ] {
+        let mut item = call();
+        item["usage"] = usage;
+        reject(item.to_string().as_bytes(), Error::Protocol);
+    }
+    let raw =
+        call()
+            .to_string()
+            .replacen('{', r#"{"usage":{"prompt_tokens":5,"prompt_tokens":6},"#, 1);
+    reject(raw.as_bytes(), Error::Protocol);
 }

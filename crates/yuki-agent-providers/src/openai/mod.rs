@@ -6,7 +6,7 @@ mod json;
 mod request;
 use crate::Error;
 
-pub use request::encode;
+pub use request::{encode, encode_with_reasoning};
 
 use std::time::Instant;
 use yuki_agent_core::{Event, ResponseId, Turn};
@@ -14,6 +14,16 @@ use yuki_agent_core::{Event, ResponseId, Turn};
 const MAX_FRAME: usize = 256 * 1024;
 const MAX_TOTAL: usize = 2 * 1024 * 1024;
 const MAX_EVENTS: usize = 16384;
+
+/// 同一工具调用续轮专用的加密推理项。宿主只在当前 turn 内暂存，不写入会话历史或日志。
+pub struct Reasoning {
+    response: ResponseId,
+    call_id: String,
+    name: String,
+    args: String,
+    id: String,
+    encrypted: String,
+}
 
 enum Output {
     Text(String),
@@ -28,6 +38,7 @@ enum Output {
 pub struct Decoder {
     response: ResponseId,
     events: events::Events,
+    continuation: Option<Reasoning>,
     frame: Vec<u8>,
     line_start: usize,
     cr: bool,
@@ -42,6 +53,7 @@ impl Decoder {
         Self {
             response,
             events: events::Events::new(response.round),
+            continuation: None,
             frame: Vec::new(),
             line_start: 0,
             cr: false,
@@ -49,6 +61,16 @@ impl Decoder {
             count: 0,
             terminal: false,
         }
+    }
+
+    /// 已复核的完成响应所报告的用量。未报告的字段保留为空。
+    pub fn usage(&self) -> crate::Usage {
+        self.events.usage
+    }
+
+    /// 仅在成功完成的工具响应中可取出一次。若存在，续轮必须使用 [encode_with_reasoning]。
+    pub fn take_reasoning(&mut self) -> Option<Reasoning> {
+        self.continuation.take()
     }
 
     /// 接受任意分块。返回 true 表示应停止读取，实际调度仍以 Turn::poll 为准。
@@ -69,7 +91,19 @@ impl Decoder {
             self.terminal = true;
             let event = match &output {
                 Output::Text(text) => Event::Text(text),
-                Output::Call { id, name, args } => Event::Done { id, name, args },
+                Output::Call { id, name, args } => {
+                    if let Some((item_id, encrypted)) = self.events.continuation.take() {
+                        self.continuation = Some(Reasoning {
+                            response: self.response,
+                            call_id: id.clone(),
+                            name: name.clone(),
+                            args: args.clone(),
+                            id: item_id,
+                            encrypted,
+                        });
+                    }
+                    Event::Done { id, name, args }
+                }
             };
             turn.model(self.response, event, now);
             turn.model(self.response, Event::Success, now);

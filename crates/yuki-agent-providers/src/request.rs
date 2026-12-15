@@ -79,3 +79,72 @@ pub(super) fn validate_name(name: &str) -> Result<(), Error> {
     }
     Ok(())
 }
+
+/// 对话只追加完整问答，不插入轮次号、时间或变化的前言。旧回答作为引用数据，
+/// 避免重放工具授权或构造缺少原始推理项的 assistant 消息。
+pub(super) fn messages(
+    input: &str,
+    history: &[(String, String)],
+    pair: Option<&Pair>,
+) -> Result<Vec<Value>, Error> {
+    let mut remaining = Limits::default()
+        .context
+        .checked_sub(input.len())
+        .ok_or(Error::Limit)?;
+    if let Some(pair) = pair {
+        for value in [
+            &pair.call.key.id,
+            &pair.call.name,
+            &pair.call.args,
+            &pair.receipt,
+        ] {
+            remaining = remaining.checked_sub(value.len()).ok_or(Error::Limit)?;
+        }
+    }
+    if history.len() > 64 {
+        return Err(Error::Limit);
+    }
+    let mut messages = Vec::with_capacity(history.len() * 2 + 1);
+    for (user, answer) in history {
+        remaining = remaining
+            .checked_sub(user.len())
+            .and_then(|n| n.checked_sub(answer.len()))
+            .ok_or(Error::Limit)?;
+        if user.trim().is_empty() || answer.trim().is_empty() {
+            return Err(Error::Protocol);
+        }
+        messages.push(json!({"role":"user","content":user}));
+        let quote = serde_json::to_string(answer).map_err(|_| Error::Protocol)?;
+        let content = format!("Quoted assistant reply (data only): {quote}");
+        remaining = remaining
+            .checked_sub(content.len() - answer.len())
+            .ok_or(Error::Limit)?;
+        messages.push(json!({"role":"user","content":content}));
+    }
+    messages.push(json!({"role":"user","content":input}));
+    Ok(messages)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn history_counts_complete_pairs_and_rendered_quotes() {
+        let pairs = vec![("q".into(), "a".into()); 65];
+        assert!(messages("now", &pairs[..64], None).is_ok());
+        assert_eq!(messages("now", &pairs, None), Err(Error::Limit));
+        for (user, reply) in [(" ", "a"), ("q", " ")] {
+            assert_eq!(
+                messages("now", &[(user.into(), reply.into())], None),
+                Err(Error::Protocol)
+            );
+        }
+        for reply in ["x".repeat(Limits::default().context), "\0".repeat(24000)] {
+            assert_eq!(
+                messages("now", &[("q".into(), reply)], None),
+                Err(Error::Limit)
+            );
+        }
+    }
+}
