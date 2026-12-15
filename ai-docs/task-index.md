@@ -33,6 +33,7 @@ Panta 已接入平台库及工程工具。下表记录 kit 的实施和验收。
 | 027 | [验证范围与 Panta 升降级清单](task/027-validation-consumers.md) | done | 024、025 |
 | 028 | [平台文件事务、测试目录与读取边界](task/028-platform-io.md) | done | 027 |
 | 029 | [目录恢复、CTest 分层运行与编译数据库合并](task/029-xtask-recovery.md) | done | 027 |
+| 030 | [补齐 Panta 四库接入和离线 Agent 验收说明](task/030-agent-consumers.md) | done | 027 |
 
 ## 状态
 
