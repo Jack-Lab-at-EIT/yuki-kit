@@ -9,6 +9,7 @@ publish = false
 
 [features]
 default = []
+test-support = []
 file-publication = ["dep:rustix", "dep:windows-sys"]
 crash-reporting = ["dep:libc"]
 sdk-discovery = ["dep:cc"]

@@ -57,22 +57,11 @@ pub fn copy_apple_item(source: &Path, target: &Path) -> io::Result<ExitStatus> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::{AtomicU64, Ordering};
-
-    static NEXT_ID: AtomicU64 = AtomicU64::new(0);
-
     #[test]
     fn creates_directory_and_applies_unix_mode() -> io::Result<()> {
-        let root = loop {
-            let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
-            let path = std::env::temp_dir()
-                .join(format!("yuki-platform-mode-{}-{id}", std::process::id()));
-            match create_dir_with_unix_mode(&path, 0o700) {
-                Ok(()) => break path,
-                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
-                Err(error) => return Err(error),
-            }
-        };
+        let fixture = crate::staging::Staging::temporary()?;
+        let root = fixture.path().join("mode");
+        create_dir_with_unix_mode(&root, 0o700)?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;

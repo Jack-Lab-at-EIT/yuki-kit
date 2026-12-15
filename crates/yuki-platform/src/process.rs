@@ -54,6 +54,10 @@ pub fn exec_or_wait(command: &mut Command) -> io::Result<ExitStatus> {
 /// 在给定时间内等待子进程；超时返回 `TimedOut`。
 ///
 /// 子进程标准输入固定为空，即使调用方已配置输入源。
+/// 保留 stdout 和 stderr 的继承、文件重定向或丢弃配置。两路均不得使用
+/// [Stdio::piped]。本接口不检查输出配置，也不捕获或排空管道，
+/// 管道写满会阻塞子进程并导致超时。
+///
 /// Unix 尝试清理独立进程组，Windows 调用 taskkill 清理进程树。若父进程在清理前
 /// 已退出，Windows 可能无法定位仍存活的后代。主动脱离进程组
 /// 或进程树的后代由调用方管理。以截止时间前轮询到的退出状态为准，超时后发起清理。
@@ -66,6 +70,7 @@ pub fn run_with_timeout(command: &mut Command, timeout: Duration) -> io::Result<
 
 /// 按 [run_with_timeout] 的规则等待，在轮询时向调用者报告子进程 PID 和累计耗时。
 ///
+/// 同样只支持继承、文件重定向或丢弃输出，stdout 和 stderr 均不得使用 [Stdio::piped]。
 /// 首次通知在经过 `interval` 后。同步回调耗时计入超时预算，不补发错过的通知。
 /// 回调应及时返回，调用方负责格式化进度和阶段信息。
 ///
@@ -224,11 +229,22 @@ mod tests {
     use super::*;
 
     #[cfg(not(miri))]
+    const OUTPUT_BYTES: usize = 1024 * 1024;
+
+    #[cfg(not(miri))]
     #[test]
     #[ignore = "由进程测试作为子进程启动"]
     fn process_fixture() {
         match std::env::var("YUKI_PROCESS_FIXTURE").as_deref() {
             Ok("sleep") => thread::sleep(Duration::from_secs(10)),
+            Ok("output") => {
+                use std::io::Write as _;
+                thread::scope(|scope| {
+                    scope.spawn(|| assert!(io::stdout().write_all(&vec![1; OUTPUT_BYTES]).is_ok()));
+                    assert!(io::stderr().write_all(&vec![2; OUTPUT_BYTES]).is_ok());
+                });
+                std::process::exit(19);
+            }
             Ok("stdin") => {
                 use std::io::Read as _;
                 // 专用退出码也能识别测试过滤器拼错、子进程未执行夹具的情况。
@@ -252,6 +268,30 @@ mod tests {
             .env("YUKI_PROCESS_FIXTURE", mode)
             .stdout(Stdio::null());
         Ok(command)
+    }
+
+    #[cfg(not(miri))]
+    #[test]
+    fn preserves_large_redirected_and_discarded_outputs() -> io::Result<()> {
+        use std::fs::{File, read};
+
+        let dir = crate::staging::Staging::temporary()?;
+        let stdout = dir.path().join("stdout");
+        let stderr = dir.path().join("stderr");
+        let timeout = Duration::from_secs(10);
+        let mut command = fixture("output")?;
+        command
+            .stdout(File::create(&stdout)?)
+            .stderr(File::create(&stderr)?);
+        assert_eq!(run_with_timeout(&mut command, timeout)?.code(), Some(19));
+        // 测试框架也可能写入文本，只统计夹具的二进制标记。
+        for (path, marker) in [(stdout, 1), (stderr, 2)] {
+            let count = read(path)?.into_iter().filter(|&b| b == marker).count();
+            assert_eq!(count, OUTPUT_BYTES);
+        }
+        command.stdout(Stdio::null()).stderr(Stdio::null());
+        assert_eq!(run_with_timeout(&mut command, timeout)?.code(), Some(19));
+        Ok(())
     }
 
     #[cfg(not(miri))]
