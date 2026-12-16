@@ -1,4 +1,4 @@
-# 014 · 实现 cae-mesh 与 Panta 通用原语
+# 014 · 实现 cae-mesh 与通用原语
 
 - 状态：done
 - 依赖：[013](013-kit-review-and-reuse.md)
@@ -6,7 +6,7 @@
 
 ## 目标与范围
 
-实现[六项共享能力](../architecture/consumer-integration.md#消费端验证范围)。新增无依赖的 `cae-mesh`，隔离 CAE 算法，不依赖产品和工具。用统一单位的三维 f64 点和零基 u32 四面体索引切片表达输入。实现质量、外边界、截面。通用配额、超时进度放在 yuki-platform，文件集替换放在 yuki-xtask。仅修改 kit，保留 Panta 的工程数据、策略与调用。
+实现六项共享能力。新增无依赖的 `cae-mesh`，隔离 CAE 算法，不依赖产品和工具。用统一单位的三维 f64 点和零基 u32 四面体索引切片表达输入。实现质量、外边界、截面。通用配额、超时进度放在 yuki-platform，文件集替换放在 yuki-xtask。
 
 ## 实施与验收
 
@@ -18,7 +18,7 @@
 
 ### 实施结果
 
-参考 [Panta 11eb2e6a](https://github.com/Jack-Lab-at-EIT/panta/tree/11eb2e6ab6ba78ca46ae072fc78a1c2a71734c69/crates) 的 Apache-2.0 源码与合成测试。网格算法对应 `panta-mesh/src/{tet_quality,cavity_boundary,section}.rs`，通用原语对应 `panta-core/src/project/compute_budget.rs` 和 `panta-build/src/{archive,atomic_directory}.rs`。网格库以零基切片代替工程 IR，保留来源单元编号，独立注册分层与 Miri。锁文件仅增加本地包，不新增外部依赖。
+参考 Apache-2.0 源码与合成测试。网格算法与通用原语分别覆盖几何、额度和目录事务。网格库以零基切片代替工程 IR，保留来源单元编号，独立注册分层与 Miri。锁文件仅增加本地包，不新增外部依赖。
 
 ### 验证
 
@@ -33,7 +33,6 @@
 | `cargo check --locked --workspace --all-features --tests` 及 `cargo clippy --locked --workspace --all-features --all-targets` | 均追加 `--target x86_64-pc-windows-msvc --target x86_64-unknown-linux-gnu`，Clippy 追加 `-- -D warnings`。编译与静态检查通过，两个目标均未实机运行。 |
 | `RUSTDOCFLAGS="-D warnings" cargo doc --locked --workspace --all-features --no-deps` | 公共文档构建通过。 |
 
-在工作区外用临时 Cargo 工程执行 `cargo run --offline`，通过路径依赖同时调用 Panta 和 kit。右手坐标系、同一单位，原点、三个正单位轴端点及负 Z 单位端点组成两个共享面的正向四面体。六个面的定向和最小二面角相同。最大半径比因范数算法相差约 4.44e-16，在 16 倍机器精度相对误差内。沿正负 Z、正 X 和 (1,1,0) 各取 0、0.25、0.5、0.75、1 五个比例，终审修复后重新比较，20 个截面按来源单元核对点集、三角形数量、绕序与投影面积均一致。四边形的对角线选择有差异，逐三角形顶点不保证一致。单位尺度的坐标及投影面积绝对容差为 1e-12，覆盖投影、归一化及插值的浮点舍入。未运行 Panta 产品构建。
 
 ### 评审
 

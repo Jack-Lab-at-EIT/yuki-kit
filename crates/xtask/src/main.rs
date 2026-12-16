@@ -60,7 +60,7 @@ const LAYERING_POLICY: LayeringPolicy = LayeringPolicy {
     ],
     forbidden_engine_prefixes: &[],
     max_engine_free_rank: 1,
-    forbidden_product_prefixes: &["panta-"],
+    forbidden_product_prefixes: &[],
 };
 
 const MIRI_SPEC: MiriSpec<'static> = MiriSpec {

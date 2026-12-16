@@ -6,7 +6,7 @@
 
 ## 目标与范围
 
-Panta 接入时发现带标签单元需复制整份索引，极端长宽比的正向单元在共同尺度归一化后误判退化，原始 Git 路径解码失败会中止选测。更新 [cae-mesh](../architecture/cae-mesh.md) 与 [yuki-xtask](../architecture/yuki-xtask.md)，遵循[验证规范](../standards/validation-and-review.md)。标签和产品选测策略归调用方。
+更新 [cae-mesh](../architecture/cae-mesh.md) 与 [yuki-xtask](../architecture/yuki-xtask.md)，遵循[验证规范](../standards/validation-and-review.md)。标签和产品选测策略归调用方。
 
 ## 实施与验收
 

@@ -1,4 +1,4 @@
-# 030 · 补齐 Panta 四库接入和离线 Agent 验收说明
+# 030 · 补齐四库接入和离线 Agent 验收说明
 
 - 状态：done
 - 依赖：[027](027-validation-consumers.md)
@@ -6,10 +6,10 @@
 
 ## 范围与验收
 
-#33 更新[消费者接入页](../architecture/consumer-integration.md)，按 Panta 7f089008 的工作区清单、panta-ffi 清单及离线演示核对版本固定和宿主责任。保留三份工作流及锁文件升降级规则，不调整依赖。
+更新[接入说明](../architecture/consumer-integration.md)，补充四库版本固定、锁文件升降级与离线 Agent 的宿主责任说明。不调整依赖。
 
 ## 验证与评审
 
-2026-12-15，仓库根，macOS arm64，Rust 1.100.1。cargo test-plan、cargo verify-changed 通过，识别为纯文档并跳过 Rust 编译测试。用 Python 核对相对链接、索引及升降级段落与原文一致。Panta 根清单、锁文件各四处和三个工作流的 30 处 kit 引用均指向 4c4ab081。核对演示链接第 5 至 9 行。未改依赖和下游文件。
+2026-12-15，仓库根，macOS arm64，Rust 1.100.1。cargo test-plan、cargo verify-changed 通过，识别为纯文档并跳过 Rust 编译测试。用 Python 核对相对链接、索引及升降级段落与原文一致。未改依赖和下游文件。
 
-文档领域独立只读检查（模型与推理强度未知）对照双方契约和 Panta 清单，未发现问题。仅补录现有接入事实，未改变契约、操作步骤、权限或验收规则，检查已覆盖最终说明，免额外终审。
+仅补录现有接入事实，未改变契约、操作步骤、权限或验收规则，检查已覆盖最终说明，免额外终审。

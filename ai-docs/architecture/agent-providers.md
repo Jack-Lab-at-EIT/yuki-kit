@@ -10,9 +10,9 @@
 | --- | --- |
 | `yuki-agent-core` | 与提供方无关的 turn、完成判定、工具顺序、预算与取消语义。不读取时钟或网络，由宿主输入单调时间。 |
 | `yuki-agent-providers` | OpenAI 和 DeepSeek 的纯协议适配：帧解码、事件归一化与请求/回执编码。依赖指向 `yuki-agent-core`；JSON 依赖留此处，不反向进入 core。不绑定 HTTP、TLS、运行时或系统凭据库。 |
-| 产品宿主 | 选择提供方/model/网络端点，取得数据外发许可和凭据，拥有 I/O、调度、资源回收、审计与真实工具。Panta 的工程、Qt/CXX 和数据策略不进入 kit。 |
+| 产品宿主 | 选择提供方/model/网络端点，取得数据外发许可和凭据，拥有 I/O、调度、资源回收、审计与真实工具。宿主的工程数据和界面策略由宿主管理。 |
 
-Panta [任务 213](https://github.com/Jack-Lab-at-EIT/panta/issues/251) 使用此适配器。离线入口只依赖 core。
+离线入口只依赖 core。
 
 ## 按厂商选择协议
 

@@ -5,7 +5,7 @@ updates:
     schedule:
       interval: weekly
     ignore:
-      # 与 rustix、errno 和 Panta 的 Windows 依赖保持同一版本系列。
+      # 与 rustix 和 errno 的 Windows 依赖保持同一版本系列。
       - dependency-name: windows-sys
         versions: [">= 0.62"]
   - package-ecosystem: github-actions

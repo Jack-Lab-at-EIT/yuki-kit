@@ -454,7 +454,7 @@ mod tests {
                 "crash::tests::crash_subprocess_entry",
                 "--nocapture",
             ])
-            .env("PANTA_CRASH_TEST_DIR", &dir)
+            .env("YUKI_CRASH_TEST_DIR", &dir)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()?;
@@ -472,12 +472,12 @@ mod tests {
             Some(0xc000_0005),
             "{stderr}"
         );
-        let path = dir.join(format!("panta-native-crash-{pid}.log"));
+        let path = dir.join(format!("sample-app-crash-{pid}.log"));
         let content = std::fs::read_to_string(&path)?;
         #[cfg(unix)]
-        let header = format!("panta-native crash: SIGSEGV pid={pid}");
+        let header = format!("sample-app crash: SIGSEGV pid={pid}");
         #[cfg(windows)]
-        let header = format!("panta-native crash: Windows SEH code=0xC0000005 pid={pid}");
+        let header = format!("sample-app crash: Windows SEH code=0xC0000005 pid={pid}");
         assert_eq!(content.lines().next(), Some(header.as_str()), "{content}");
         assert!(
             stderr.starts_with(&format!("{header} log={}\n", path.display())),
@@ -491,9 +491,9 @@ mod tests {
     #[test]
     #[ignore = "Controlled crash child; handler_logs_crash_and_preserves_exit launches this explicitly"]
     fn crash_subprocess_entry() -> std::io::Result<()> {
-        let dir = std::env::var("PANTA_CRASH_TEST_DIR")
+        let dir = std::env::var("YUKI_CRASH_TEST_DIR")
             .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidInput, error))?;
-        let path = install_crash_handler(&dir, "panta-native")?;
+        let path = install_crash_handler(&dir, "sample-app")?;
         assert_eq!(crash_log_path().as_deref(), Some(path.as_path()));
         #[cfg(unix)]
         // SAFETY: 此测试仅在独立子进程、日志已安装后触发；信号处理器应恢复
@@ -561,9 +561,9 @@ mod tests {
         let path =
             std::env::temp_dir().join(format!("yuki-platform-crash-record-{}", std::process::id()));
         let file = std::fs::File::create(&path)?;
-        let prefix = std::ffi::CString::new("panta-native crash: ")
+        let prefix = std::ffi::CString::new("sample-app crash: ")
             .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidInput, error))?;
-        let log_line = std::ffi::CString::new(" log=/tmp/panta-record\n")
+        let log_line = std::ffi::CString::new(" log=/tmp/sample-record\n")
             .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidInput, error))?;
         let snapshot = Box::into_raw(Box::new(CrashLog {
             file,
@@ -575,7 +575,7 @@ mod tests {
         record_crash(libc::SIGBUS);
         CRASH_LOG.store(previous, Ordering::Release);
         let content = std::fs::read_to_string(&path)?;
-        let header = format!("panta-native crash: SIGBUS pid={}\n", std::process::id());
+        let header = format!("sample-app crash: SIGBUS pid={}\n", std::process::id());
         assert!(content.starts_with(&header), "{content}");
         assert!(
             content.contains("backtrace(unsymbolized; 符号对照见 .ips):\n"),
@@ -599,10 +599,10 @@ mod tests {
         let blocking_text = blocking.to_str().ok_or_else(|| {
             std::io::Error::new(std::io::ErrorKind::InvalidInput, "临时路径不是 UTF-8")
         })?;
-        let failed = install_crash_handler(blocking_text, "panta-native");
+        let failed = install_crash_handler(blocking_text, "sample-app");
         assert!(failed.is_err(), "{failed:?}");
 
-        let installed = install_crash_handler("", "panta-native")?;
+        let installed = install_crash_handler("", "sample-app")?;
         assert!(installed.is_file(), "{}", installed.display());
         assert_eq!(crash_log_path().as_deref(), Some(installed.as_path()));
         for signal in CRASH_SIGNALS {

@@ -18,7 +18,7 @@
 | `windows-sys`、`windows-link` | 0.61.2、0.2.1 | 保留同一套 Windows 绑定；协调升级前维持 [005](005-windows-dependency-alignment.md) 的消费者约束。`windows-sys` 本身来自 Microsoft 的 Windows Rust 绑定。 |
 | `cc` | 1.13.0 | 由 Windows 的 `sdk-discovery` 显式启用。保留 MSVC 探测适配，Rust 标准库没有等价的 SDK 探测接口。 |
 
-目录安装使用 Rust 1.89 起提供的 `File::try_lock`，与 kit 的 MSRV 1.100 兼容。Panta 现有 `fs4` 的兼容迁移应在真实消费者中复核锁文件身份和竞争行为。有界执行器继续使用标准库；容量包含运行中与排队作业。标准库 `sync_channel` 只提供单接收方，无法直接替代完整契约。 [File](https://doc.rust-lang.org/std/fs/struct.File.html#method.try_lock) · [rename](https://doc.rust-lang.org/std/fs/fn.rename.html) · [sync_channel](https://doc.rust-lang.org/std/sync/mpsc/fn.sync_channel.html) · [Windows Rust 绑定](https://github.com/microsoft/windows-rs)
+目录安装使用 Rust 1.89 起提供的 `File::try_lock`。迁移现有文件锁时应复核锁文件身份和竞争行为。有界执行器继续使用标准库；容量包含运行中与排队作业。标准库 `sync_channel` 只提供单接收方，无法直接替代完整契约。 [File](https://doc.rust-lang.org/std/fs/struct.File.html#method.try_lock) · [rename](https://doc.rust-lang.org/std/fs/fn.rename.html) · [sync_channel](https://doc.rust-lang.org/std/sync/mpsc/fn.sync_channel.html) · [Windows Rust 绑定](https://github.com/microsoft/windows-rs)
 
 编译数据库的文件格式采用 Clang 官方规范。`arguments` 优先，保留原始表示。相对工作目录以数据库所在目录为基准，解析不消去可能跨符号链接的路径段。LLVM 优先评估官方 release 制品。Qt 官方 CLI 可选择组件；上游供给、平台 ABI、组件与许可由对应制品配置验证。 [Clang 数据库规范](https://clang.llvm.org/docs/JSONCompilationDatabase.html) · [LLVM 发布](https://releases.llvm.org/) · [Qt 官方安装 CLI](https://doc.qt.io/qt-6/get-and-install-qt-cli.html)
 

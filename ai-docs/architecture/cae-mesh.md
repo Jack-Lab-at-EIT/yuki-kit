@@ -34,4 +34,4 @@
 
 在工作区根目录运行 `cargo test --locked -p cae-mesh`，覆盖几何样例、拓扑拒绝路径、线程一致性和[可运行示例](../../crates/cae-mesh/src/lib.rs)。
 
-[百万四面体基准结果与 Panta 原版对照](../benchmark/cae-mesh/README.md)
+[百万四面体基准结果](../benchmark/cae-mesh/README.md)

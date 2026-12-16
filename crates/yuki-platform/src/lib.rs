@@ -171,9 +171,9 @@ mod tests {
             // Junction 无需创建 Windows 符号链接的系统权限，CI 可直接复现。
             let result = std::process::Command::new("cmd.exe")
                 .current_dir(base)
-                .env("PANTA_TEST_JUNCTION_TARGET", &outside)
+                .env("YUKI_TEST_JUNCTION_TARGET", &outside)
                 .args(["/d", "/v:off", "/c"])
-                .raw_arg(r#"mklink /j root\escape "%PANTA_TEST_JUNCTION_TARGET%""#)
+                .raw_arg(r#"mklink /j root\escape "%YUKI_TEST_JUNCTION_TARGET%""#)
                 .output()?;
             assert!(
                 result.status.success(),

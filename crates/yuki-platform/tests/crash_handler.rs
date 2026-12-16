@@ -18,10 +18,10 @@ fn install_reports_log_file_open_failure() -> std::io::Result<()> {
         )
     })?;
     std::fs::create_dir(&root)?;
-    let log_target = root.join(format!("panta-native-crash-{}.log", std::process::id()));
+    let log_target = root.join(format!("sample-app-crash-{}.log", std::process::id()));
     std::fs::create_dir(&log_target)?;
 
-    let result = yuki_platform::crash::install_crash_handler(root_text, "panta-native");
+    let result = yuki_platform::crash::install_crash_handler(root_text, "sample-app");
     std::fs::remove_dir_all(root)?;
 
     let error = match result {
