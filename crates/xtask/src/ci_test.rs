@@ -50,6 +50,28 @@ mod tests {
     use crate::parse_base_args;
     use yuki_xtask::test_scope::ChangePlan;
 
+    #[test]
+    fn path_dependencies_stay_inside_the_workspace() -> yuki_xtask::Result {
+        let project = super::Project::from_xtask_manifest(env!("CARGO_MANIFEST_DIR"))?;
+        let workspace = super::metadata::WorkspaceMetadata::load_no_deps(&project)?;
+        for package in &workspace.packages {
+            for dependency in &package.dependencies {
+                if let Some(path) = &dependency.path {
+                    assert!(
+                        workspace.packages.iter().any(|member| {
+                            member.name == dependency.name && member.directory == *path
+                        }),
+                        "{} 引用了工作区外的路径依赖 {} ({})",
+                        package.name,
+                        dependency.name,
+                        path.display()
+                    );
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn plan(full_scope: bool, packages: &[&str]) -> ChangePlan {
         let packages = packages
             .iter()

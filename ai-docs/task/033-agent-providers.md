@@ -6,11 +6,11 @@
 
 ## 目标与范围
 
-按用户要求将 Responses 包改名为 yuki-agent-providers，按 openai 和 deepseek 分模块。共享工具 schema、显式回执与失败分类，产品保留网络、凭据和工程授权。切换 Panta #251 时同步包名及模块路径。遵循[分层](../standards/layering.md)。
+按用户要求将 Responses 包改名为 yuki-agent-providers，按 openai 和 deepseek 分模块。共享工具 schema、显式回执与失败分类，产品保留网络、凭据和工程授权。遵循[分层](../standards/layering.md)。
 
 ## 实施与验收
 
-Panta 审计报告 zbus 链的 zvariant 和 zbus_names 已停止维护，Linux 改用 dbus-secret-service-keyring-store 1.1.0，启用 crypto-rust 和 vendored，仍访问用户 Secret Service，复用三平台临时凭据 CI。
+当时 Linux 凭据后端改用 dbus-secret-service-keyring-store 1.1.0，启用 crypto-rust 与 vendored，访问用户 Secret Service，复用三平台临时凭据 CI。
 
 按用户要求提供回答思考选项，仅在带回执的第二轮启用，推理内容不得作为工具或回答交付。验证每个厂商完整调用与文本、断流、冲突、第二轮禁工具。更新选测和 CI，不保留旧包名或转发层。协议库不依赖网络。serde 的 derive 用于非流式强类型字段和重复键检查，三平台一致，按 Apache-2.0 使用。
 

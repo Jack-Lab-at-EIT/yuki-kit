@@ -1,13 +1,13 @@
 # 任务索引
 
-Panta 已接入平台库及工程工具。下表记录 kit 的实施和验收。
+下表记录 kit 的实施和验收。
 
 | 编号 | 任务 | 状态 | 依赖 |
 | --- | --- | --- | --- |
 | 001 | [建立工作区并迁入平台库](task/001-workspace-and-platform.md) | done | 无 |
-| 002 | [Panta 切换至 kit 的平台库](task/002-panta-integration.md) | done | 001 |
+| 002 | [验证平台库接入与版本策略](task/002-platform-integration.md) | done | 001 |
 | 003 | [建立 yuki-xtask 工程工具库](task/003-yuki-xtask.md) | done | 001 |
-| 004 | [Panta 接入 yuki-xtask](task/004-panta-xtask-integration.md) | done | 002、003 |
+| 004 | [验证 yuki-xtask 接入](task/004-xtask-integration.md) | done | 002、003 |
 | 005 | [统一 Windows 依赖版本](task/005-windows-dependency-alignment.md) | done | 001 |
 | 006 | [共享命令执行与诊断](task/006-command-execution-context.md) | done | 003 |
 | 007 | [可复用的工具安装事务](task/007-tool-install-transaction.md) | done | 003 |
@@ -16,24 +16,24 @@ Panta 已接入平台库及工程工具。下表记录 kit 的实施和验收。
 | 010 | [对齐通用工程规范](task/010-port-engineering-standards.md) | done | 001 |
 | 011 | [依赖版本与性能复核](task/011-dependency-and-performance-review.md) | done | 005、006、007、008 |
 | 012 | [有界执行器短时空闲复用](task/012-executor-idle-reuse.md) | done | 008、011 |
-| 013 | [统一评审流程、优化共享库与盘点 Panta](task/013-kit-review-and-reuse.md) | done | 012 |
-| 014 | [实现 cae-mesh 与 Panta 通用原语](task/014-cae-mesh-and-shared-primitives.md) | done | 013 |
+| 013 | [统一评审流程与优化共享库](task/013-kit-review-and-reuse.md) | done | 012 |
+| 014 | [实现 cae-mesh 与通用原语](task/014-cae-mesh-and-shared-primitives.md) | done | 013 |
 | 015 | [优化 CI 与每周诊断](task/015-weekly-diagnostics.md) | done | 014 |
 | 016 | [体检修复与网格性能优化](task/016-health-cleanup.md) | done | 015 |
 | 017 | [网格借用输入与选测路径容错](task/017-mesh-consumers.md) | done | 016 |
 | 018 | [截面容差位图与共享测试迁移](task/018-section-memory.md) | done | 017 |
 | 019 | [同步独立评审与委派规范](task/019-review-routing.md) | done | — |
 | 020 | [批量质量计算保留数值越界单元编号](task/020-quality-cell.md) | done | 017 |
-| 021 | [承接 Panta 的进程和文件校验测试](task/021-shared-tests.md) | done | 018 |
+| 021 | [补充进程和文件校验测试](task/021-shared-tests.md) | done | 018 |
 | 022 | [分层 CI 与共享 Actions](task/022-layered-ci.md) | done | 018、021 |
 | 023 | [Native 分层选测](task/023-native-test-scope.md) | done | 022 |
 | 024 | [预算等待、选测快照与安装事务](task/024-budget-snapshot-install.md) | done | 007、023 |
 | 025 | [离线 Agent 运行时](task/025-agent-core.md) | done | 022 |
 | 026 | [无竞争预算申请与执行器完成回执](task/026-platform-budget-completion.md) | done | 012、024 |
-| 027 | [验证范围与 Panta 升降级清单](task/027-validation-consumers.md) | done | 024、025 |
+| 027 | [验证范围与依赖升降级清单](task/027-validation-consumers.md) | done | 024、025 |
 | 028 | [平台文件事务、测试目录与读取边界](task/028-platform-io.md) | done | 027 |
 | 029 | [目录恢复、CTest 分层运行与编译数据库合并](task/029-xtask-recovery.md) | done | 027 |
-| 030 | [补齐 Panta 四库接入和离线 Agent 验收说明](task/030-agent-consumers.md) | done | 027 |
+| 030 | [补齐四库接入和离线 Agent 验收说明](task/030-agent-consumers.md) | done | 027 |
 | 031 | [Agent Responses 纯协议适配](task/031-agent-responses-codec.md) | done | 025 |
 | 032 | [系统凭据管理](task/032-system-credentials.md) | done | 031 |
 | 033 | [按厂商组织 Agent 协议](task/033-agent-providers.md) | done | 032 |
@@ -45,6 +45,7 @@ Panta 已接入平台库及工程工具。下表记录 kit 的实施和验收。
 | 039 | [区分历史预算裁剪与摘要压缩](task/039-history-budget.md) | done | 036 |
 | 040 | [可取消建图与复用邻接判连通](task/040-mesh-cancellation.md) | done | 037 |
 | 041 | [分块读取的读后取消契约](task/041-read-cancellation.md) | done | 无 |
+| 042 | [清理共享库中的产品专属信息](task/042-public-boundaries.md) | done | 无 |
 
 ## 状态
 

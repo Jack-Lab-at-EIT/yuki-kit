@@ -1,6 +1,6 @@
-//! Panta Qt 6.12.1 官方预编译资产。
+//! Qt 6.12.1 官方预编译资产。
 //!
-//! 清单与 Panta `native/cmake/qt-provision.cmake` 保持一致：使用 Qt 官方
+//! 使用 Qt 官方
 //! qtsdkrepository 的平台归档和 SHA-256；Qt 模块解到同一 SDK 根目录，Linux
 //! ICU 单独解到 `lib/`，供 Qt 工具按 `$ORIGIN/../lib` 加载。安装仅在调用方
 //! 显式调用 [`install`] 时发生。

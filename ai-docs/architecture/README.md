@@ -20,4 +20,4 @@ flowchart LR
 
 ## 消费者与依赖方向
 
-产品仓依赖共享库，并维护应用编排、领域数据、原生绑定和 UI。新增 crate 或依赖边先核对[分层与依赖](../standards/layering.md)。[Panta 接入与版本策略](consumer-integration.md)说明依赖锁定、调用点和升级验证。实施与验证见[任务索引](../task-index.md)。
+产品仓依赖共享库，并维护应用编排、领域数据、原生绑定和 UI。新增 crate 或依赖边先核对[分层与依赖](../standards/layering.md)。[共享库接入与版本策略](consumer-integration.md)说明依赖锁定、调用点和升级验证。实施与验证见[任务索引](../task-index.md)。

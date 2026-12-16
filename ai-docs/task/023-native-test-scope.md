@@ -16,4 +16,4 @@
 
 - 2026-12-14，仓库根目录 macOS arm64，仓库锁定 Rust。cargo test-plan 命中 yuki-xtask 和 xtask。cargo verify-changed、cargo quality、cargo check --locked -p yuki-xtask --no-default-features、cargo test -p yuki-xtask --all-features --lib native_test_scope 均通过。修正无效输入用例中误判的合法重复记录。
 - 分领域只读检查（两位 gpt-6.1-terra，medium）覆盖接口与依赖、测试工具链与文档，无未决发现。
-- Rust 1.100.1，cargo ub-check 通过，cargo dependency-audit 在允许公告缓存写入后通过，仅有未使用许可白名单警告。终审（gpt-6.2-sol，medium）复核完整工作树，无新增发现。下游实际构建图由 Panta 接入验证。
+- Rust 1.100.1，cargo ub-check 通过，cargo dependency-audit 在允许公告缓存写入后通过，仅有未使用许可白名单警告。终审（gpt-6.2-sol，medium）复核完整工作树，无新增发现。

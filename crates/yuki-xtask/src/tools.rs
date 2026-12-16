@@ -777,10 +777,10 @@ mod tests {
             sha256_file(&file).err().map(|error| error.kind()),
             Some(std::io::ErrorKind::NotFound)
         );
-        std::fs::write(&file, b"panta")?;
+        std::fs::write(&file, b"hello")?;
         assert_eq!(
             sha256_file(&file)?,
-            "40fb6f5cbab6a2ac4a8da4171e991f5b3474b296a259d78fb12111ffce243d56"
+            "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"
         );
         // 两个完整的 16 KiB 块后还有一个不同的尾字节。
         let mut bytes = vec![0xa5; 32 * 1024];

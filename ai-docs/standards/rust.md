@@ -6,7 +6,7 @@
 
 - 工作区使用 Rust 2024 edition；MSRV 为 Rust 1.100，见根 [Cargo.toml](../../Cargo.toml)。根 [rust-toolchain.toml](../../rust-toolchain.toml) 固定当前工具链 `1.100.1`，并安装 `rustfmt`、`clippy`。修改 edition、MSRV 或工具链时，分别评估语法/API、依赖和三个 CI 平台，不以升级工具链替代 MSRV 验证。
 - `rust-toolchain.toml` 中的 `profile = "minimal"` 是 rustup 安装组件的配置，不是 Cargo 编译 profile。当前根清单没有自定义 `[profile.*]`；构建使用 Cargo 默认 profile。若新增 profile，记录其用途并核对开发、测试与发布入口。
-- 质量命令使用仓库 `.cargo/config.toml` 中实际登记的 Cargo aliases；完整入口见[CI 与质量入口](ci.md)。不要依赖未登记的 Panta 命令或假定存在 native 工具链。
+- 质量命令使用仓库 `.cargo/config.toml` 中实际登记的 Cargo aliases；完整入口见[CI 与质量入口](ci.md)。不要依赖未登记的命令或假定存在 native 工具链。
 
 ## 编码规则
 

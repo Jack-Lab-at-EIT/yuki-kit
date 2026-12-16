@@ -34,7 +34,7 @@ Fedora Linux x86_64，Ryzen 7 9700X（8 核 / 16 线程），Rust 1.100.0，使�
 | 4 / 4 / 10 ms，40 批 | 46.2 → 8.3 | 61 → 4 | 403.9 → 402.5 |
 | 4 / 128 / 无间隔，80 批 | 16.9 → 2.4 | 843 → 4 | 9.5 → 5.4 |
 
-另外在 Panta `cf92210` 的临时副本，以锁定版和本地路径覆盖分别构建 `background_execution` Release example，交替运行各三次。50 万三角面、8 个预检请求的整批中位数为 58.06 → 59.14 ms，64 个请求为 442.11 → 427.98 ms。负载包含读取与解析，变化幅度小且方向不一。Panta 的依赖固定值未改。
+50 万三角面、8 个预检请求的整批中位数为 58.06 → 59.14 ms，64 个请求为 442.11 → 427.98 ms。负载包含读取与解析，变化幅度小且方向不一。
 
 Linux x86_64 在 kit 根目录运行 `cargo verify-changed`，格式、Clippy 和受影响的全 feature 测试通过。默认 feature 的 `cargo test --locked -p yuki-platform --lib` 通过 23 项。最终用 `rustc --edition=2024 --test crates/yuki-platform/src/execution.rs` 连续运行执行器测试 20 轮，每轮 13 项全通过。独立复审发现回调发送完成信号可能早于容量扣减，已调整测试容量并复验。当前宿主无 `rustup`，`cargo ub-check` 无法启动固定的 Miri nightly。
 

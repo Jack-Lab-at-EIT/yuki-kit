@@ -15,6 +15,6 @@
 
 ## 验证与评审
 
-- 在 yuki-kit 根目录、macOS arm64、Rust 1.100.1 执行 `cargo test-plan`、`cargo fmt -p yuki-agent-core --check`、`cargo test --locked -p yuki-agent-core`（21 项通过）、`cargo clippy --locked -p yuki-agent-core --all-targets --all-features -- -D warnings`，均退出 0。使用合成计量函数，未连接模型。消费端实际编码由下游验证。
+- 在 yuki-kit 根目录、macOS arm64、Rust 1.100.1 执行 `cargo test-plan`、`cargo fmt -p yuki-agent-core --check`、`cargo test --locked -p yuki-agent-core`（21 项通过）、`cargo clippy --locked -p yuki-agent-core --all-targets --all-features -- -D warnings`，均退出 0。使用合成计量函数，未连接模型。
 - Kit 根目录，macOS arm64，Rust 1.100.1。集成后重跑 `cargo test-plan`、`cargo verify-changed`、`cargo quality` 和平台库全特性测试，均退出 0。Miri 和依赖审计另由 PR 门禁核验。
 - 分域只读评审核对行为、接口、分层、回归和文档。独立终审覆盖完整差异，未发现新增阻塞。实施及评审代理模型与推理强度未知。旧入口与新增接口共享实现，未引入临时兼容层。

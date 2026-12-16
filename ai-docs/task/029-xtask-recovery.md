@@ -6,7 +6,7 @@
 
 ## 范围与验收
 
-在 [yuki-xtask](../architecture/yuki-xtask.md) 内独立实现，不新增依赖。回归参考 Panta 7f089008 的 tests/integration/native.rs 与 crates/panta-build/src/database.rs 场景，不复制产品代码。
+在 [yuki-xtask](../architecture/yuki-xtask.md) 内独立实现，不新增依赖。
 - #27 native_test_scope 接收三类输入与产品回调，按层构建并重新枚举，区分空计划、全量回退和各阶段失败。
 - #31 directory 在同一写锁和可信私有事务目录内按目标恢复，移动旧树后优先恢复，确认新树已提交后清理，歧义保留并报路径。验证中断、并发与别名。
 - #32 compile_database 保留原样读取，新增按输入文件位置绑定目录的读取。验证双库、软链接、同源多配置、Windows 路径和第三处重读。

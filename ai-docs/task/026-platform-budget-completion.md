@@ -6,7 +6,7 @@
 
 ## 目标与范围
 
-本次只改 [yuki-platform](../architecture/yuki-platform.md) 的 budget.rs、execution.rs 和相应测试。按[测试规范](../standards/testing.md)验证，产品接入分别由 Panta #210、#216 跟踪。
+本次只改 [yuki-platform](../architecture/yuki-platform.md) 的 budget.rs、execution.rs 和相应测试。
 
 ## 实施与验收
 
