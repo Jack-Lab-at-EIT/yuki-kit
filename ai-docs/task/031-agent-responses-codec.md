@@ -6,7 +6,7 @@
 
 ## 目标与范围
 
-保持离线 core 的依赖和行为，验证适配器能在无网络环境把 Responses 流转换成同一个 turn 的事件，并编码明确的工具续轮。方案见[架构设计](../architecture/agent-providers.md)。
+保持离线 core 的依赖和行为，验证适配器能在无网络环境把 Responses 流转换成同一个 turn 的事件，并编码明确的工具续轮。方案见[架构设计](https://github.com/Jack-Lab-at-EIT/yuki-kit/blob/f033bb0848ab08259d03510cb356a28f9a445efa/ai-docs/architecture/agent-providers.md)。
 
 ## 实施与验收
 

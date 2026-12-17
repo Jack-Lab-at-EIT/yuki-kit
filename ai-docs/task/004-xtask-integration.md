@@ -6,7 +6,7 @@
 
 ## 目标与范围
 
-复用 Cargo 元数据、分层与依赖闭包能力，验证工具库接入。参见[工具库契约](../architecture/yuki-xtask.md)和[版本策略](../architecture/consumer-integration.md)。
+复用 Cargo 元数据、分层与依赖闭包能力，验证工具库接入。参见[工具库契约](https://github.com/Jack-Lab-at-EIT/yuki-kit/blob/f033bb0848ab08259d03510cb356a28f9a445efa/ai-docs/architecture/yuki-xtask.md)和[版本策略](../architecture/consumer-integration.md)。
 
 ## 实施与验收
 

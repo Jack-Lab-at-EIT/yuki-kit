@@ -74,19 +74,18 @@ pub fn tet_quality_by<T: Sync>(
     }
     let mut dihedrals = vec![0.0; len];
     let mut ratios = vec![0.0; len];
-    if threads.get() == 1 || len == 1 {
+    let workers = sample_threads(len, threads.get());
+    if workers == 1 {
         fill_samples_by(points, cells, 0, &mut dihedrals, &mut ratios, &nodes)?;
     } else {
-        fill_samples_in_parallel_by(
-            points,
-            cells,
-            threads.get(),
-            &mut dihedrals,
-            &mut ratios,
-            &nodes,
-        )?;
+        fill_samples_in_parallel_by(points, cells, workers, &mut dihedrals, &mut ratios, &nodes)?;
     }
     Ok(summarize(&mut dihedrals, &mut ratios))
+}
+
+// 每个线程至少处理约 512 个单元，调用线程也计入预算。
+fn sample_threads(len: usize, budget: usize) -> usize {
+    budget.min((len / 512).max(1))
 }
 
 // 两组非空样本按同一单元顺序排列，分位数选择会重排样本，须先记录最差编号。
@@ -241,24 +240,27 @@ fn distribution(values: &mut [f64]) -> QualityDistribution {
     let median_rank = rank(50);
     let (lower, median, upper) = values.select_nth_unstable_by(median_rank, f64::total_cmp);
     let median = *median;
-    let p05 = if rank(5) < median_rank {
-        *lower.select_nth_unstable_by(rank(5), f64::total_cmp).1
+    let (min, p05) = if rank(5) < median_rank {
+        let (first, percentile, _) = lower.select_nth_unstable_by(rank(5), f64::total_cmp);
+        let percentile = *percentile;
+        (first.iter().copied().fold(percentile, f64::min), percentile)
     } else {
-        median
+        (lower.iter().copied().fold(median, f64::min), median)
     };
-    let p95 = if rank(95) > median_rank {
-        *upper
-            .select_nth_unstable_by(rank(95) - median_rank - 1, f64::total_cmp)
-            .1
+    let (p95, max) = if rank(95) > median_rank {
+        let (_, percentile, last) =
+            upper.select_nth_unstable_by(rank(95) - median_rank - 1, f64::total_cmp);
+        let percentile = *percentile;
+        (percentile, last.iter().copied().fold(percentile, f64::max))
     } else {
-        median
+        (median, upper.iter().copied().fold(median, f64::max))
     };
     QualityDistribution {
-        min: lower.iter().copied().fold(median, f64::min),
+        min,
         p05,
         p50: median,
         p95,
-        max: upper.iter().copied().fold(median, f64::max),
+        max,
     }
 }
 

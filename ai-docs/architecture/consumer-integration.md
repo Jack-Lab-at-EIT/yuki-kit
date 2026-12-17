@@ -1,12 +1,18 @@
-# 共享库接入与版本策略
+# 消费者迁移
 
-在消费工作区的 `workspace.dependencies` 中通过 HTTPS Git 地址和完整 `rev` 引用所需的 [yuki-agent-core](yuki-agent-core.md)、[cae-mesh](cae-mesh.md)、[yuki-platform](yuki-platform.md)、[yuki-agent-providers](agent-providers.md) 和 [yuki-xtask](yuki-xtask.md)。成员使用 `workspace = true` 并选择所需 feature。常规构建无需相邻的工作树。
+`yuki-agent-core`、`yuki-agent-providers`、`yuki-platform` 和 `yuki-xtask` 从公开上游 [Yuki-Nagori/yuki-kit](https://github.com/Yuki-Nagori/yuki-kit/tree/e286e61151b27d71b84fc888aee8e7a72a40de90) 直接获取。
 
-共享库维护通用算法、接口契约与回归测试。宿主管理领域数据、调用授权、取消与资源回收，验证实际调用链和平台行为。工程工具的制品布局、裁剪规则和构建集成由调用方决定。
+在消费工作区的 `workspace.dependencies` 中将这四个包的 Git 来源改为以下固定提交，保留所需 feature。成员继续使用 `workspace = true`。
 
-## 升级验证
+```toml
+yuki-agent-core = { git = "https://github.com/Yuki-Nagori/yuki-kit", rev = "e286e61151b27d71b84fc888aee8e7a72a40de90" }
+yuki-agent-providers = { git = "https://github.com/Yuki-Nagori/yuki-kit", rev = "e286e61151b27d71b84fc888aee8e7a72a40de90" }
+yuki-platform = { git = "https://github.com/Yuki-Nagori/yuki-kit", rev = "e286e61151b27d71b84fc888aee8e7a72a40de90" }
+yuki-xtask = { git = "https://github.com/Yuki-Nagori/yuki-kit", rev = "e286e61151b27d71b84fc888aee8e7a72a40de90" }
+```
 
-1. 更新完整 revision 和锁文件，核对解析来源、版本及 feature。
-2. 按[跨仓复用](../standards/ci.md#跨仓复用)核对共享工作流引用与验证入口。若同时使用多个库和共享 Action，将引用固定到同一完整提交。
-3. 验证干净构建、增量构建和受影响调用链。涉及并发安装时检查热命中、并发修复、失败保留原目录及重试。
-4. 回退时同步恢复清单、锁文件、使用的共享 Action 及对应调用代码，再核对解析结果和测试入口。
+上游 `yuki-agent-providers` 默认启用 `openai` 和 `deepseek`。若消费方使用 `default-features = false`，需显式启用所需协议。
+
+更新锁文件，检查 `cargo metadata --locked` 的来源和 feature，并运行受影响测试。共享 Actions 同样固定到上述提交。当前仓库的 `cae-mesh` 仍由本仓库提供。
+
+升级时同步检查消费仓的 Git 来源白名单、按提交选测的规则和缓存键。分别核对两个仓库的完整提交，避免将同名仓库视为同一来源。保持 Agent 内核与协议库来自同一提交，以便共享类型。验证失败时一起恢复清单、锁文件、Actions 和调用代码。

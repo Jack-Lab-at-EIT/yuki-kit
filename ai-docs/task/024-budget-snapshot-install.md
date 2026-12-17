@@ -6,7 +6,7 @@
 
 ## 目标与范围
 
-在 [平台库](../architecture/yuki-platform.md) 和 [工程工具库](../architecture/yuki-xtask.md) 处理 #15、#16、#17。
+在 [平台库](https://github.com/Jack-Lab-at-EIT/yuki-kit/blob/f033bb0848ab08259d03510cb356a28f9a445efa/ai-docs/architecture/yuki-platform.md) 和 [工程工具库](https://github.com/Jack-Lab-at-EIT/yuki-kit/blob/f033bb0848ab08259d03510cb356a28f9a445efa/ai-docs/architecture/yuki-xtask.md) 处理 #15、#16、#17。
 
 ## 实施与验收
 

@@ -6,7 +6,7 @@
 
 ## 目标与范围
 
-在 yuki-xtask 中提供按构建目录的互斥、受控并发数计算、基于编译记录的可选 clang-tidy 成功缓存。调用方负责自身工具链、扫描规则、测试调度和资源隔离。见[工程工具](../architecture/yuki-xtask.md)。
+在 yuki-xtask 中提供按构建目录的互斥、受控并发数计算、基于编译记录的可选 clang-tidy 成功缓存。调用方负责自身工具链、扫描规则、测试调度和资源隔离。见[工程工具](https://github.com/Jack-Lab-at-EIT/yuki-kit/blob/f033bb0848ab08259d03510cb356a28f9a445efa/ai-docs/architecture/yuki-xtask.md)。
 
 ## 实施与验收
 

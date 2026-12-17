@@ -6,7 +6,7 @@
 
 ## 目标与范围
 
-先在 kit 增加 `crates/yuki-xtask/` 库，建立 Cargo 元数据、参数化 Rust 分层和工作区反向依赖闭包。加入 kit 自己的 Cargo 质量入口以接通 Aoidos Kit 的 CI 和 hooks。 [工具库契约](../architecture/yuki-xtask.md)
+先在 kit 增加 `crates/yuki-xtask/` 库，建立 Cargo 元数据、参数化 Rust 分层和工作区反向依赖闭包。加入 kit 自己的 Cargo 质量入口以接通 Aoidos Kit 的 CI 和 hooks。 [工具库契约](https://github.com/Jack-Lab-at-EIT/yuki-kit/blob/f033bb0848ab08259d03510cb356a28f9a445efa/ai-docs/architecture/yuki-xtask.md)
 
 ## 实施与验收
 

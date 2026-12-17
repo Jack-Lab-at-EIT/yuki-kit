@@ -8,8 +8,8 @@ use yuki_xtask::diagnostics::{self, MiriSpec};
 use yuki_xtask::layering::{self, LayerSpec, LayeringPolicy};
 use yuki_xtask::paths::Project;
 use yuki_xtask::{
-    Result, command, hooks, report_exit, run_clippy, run_clippy_locked, run_format,
-    run_rust_tests_locked, test_scope,
+    Result, hooks, report_exit, run_clippy, run_clippy_locked, run_format, run_rust_tests_locked,
+    test_scope,
 };
 
 mod ci_test;
@@ -22,39 +22,15 @@ const COVERAGE_BASELINE_PCT: f64 = 85.0;
 const LAYERING_POLICY: LayeringPolicy = LayeringPolicy {
     layers: &[
         LayerSpec {
-            package: "yuki-agent-core",
-            rank: 1,
-            allowed: &[],
-            zero_required_dependencies: true,
-        },
-        LayerSpec {
-            package: "yuki-agent-providers",
-            rank: 2,
-            allowed: &["yuki-agent-core"],
-            zero_required_dependencies: false,
-        },
-        LayerSpec {
             package: "cae-mesh",
             rank: 1,
             allowed: &[],
             zero_required_dependencies: true,
         },
         LayerSpec {
-            package: "yuki-platform",
-            rank: 1,
-            allowed: &[],
-            zero_required_dependencies: true,
-        },
-        LayerSpec {
-            package: "yuki-xtask",
-            rank: 2,
-            allowed: &["yuki-platform"],
-            zero_required_dependencies: false,
-        },
-        LayerSpec {
             package: "xtask",
             rank: 3,
-            allowed: &["yuki-xtask"],
+            allowed: &[],
             zero_required_dependencies: false,
         },
     ],
@@ -64,12 +40,7 @@ const LAYERING_POLICY: LayeringPolicy = LayeringPolicy {
 };
 
 const MIRI_SPEC: MiriSpec<'static> = MiriSpec {
-    lib_packages: &[
-        "cae-mesh",
-        "yuki-agent-core",
-        "yuki-agent-providers",
-        "yuki-xtask",
-    ],
+    lib_packages: &["cae-mesh"],
     bin_targets: &[],
 };
 
@@ -116,7 +87,7 @@ fn dispatch() -> Result {
         }
         Some("ub-check") => {
             reject_extra_args("ub-check", &args[1..])?;
-            run_miri(&project)
+            diagnostics::miri(&project, &MIRI_SPEC)
         }
         Some("coverage") => {
             reject_extra_args("coverage", &args[1..])?;
@@ -236,23 +207,6 @@ fn run_test_plan(project: &Project, args: &[String]) -> Result {
         plan.full_scope || !plan.packages.is_empty()
     )?;
     Ok(())
-}
-
-fn run_miri(project: &Project) -> Result {
-    diagnostics::miri(project, &MIRI_SPEC)?;
-    let mut command = diagnostics::miri_command(project);
-    command.env("MIRIFLAGS", "-Zmiri-disable-isolation").args([
-        "test",
-        "--locked",
-        "-p",
-        "yuki-platform",
-        "--features",
-        "crash-reporting",
-        "--lib",
-        "--test",
-        "crash_handler",
-    ]);
-    command::run(&mut command)
 }
 
 fn usage() -> &'static str {

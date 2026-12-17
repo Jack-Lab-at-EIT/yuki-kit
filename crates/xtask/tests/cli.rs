@@ -28,31 +28,18 @@ fn check_plans() -> Result {
     for (args, input, expected) in [
         (
             &[][..],
-            "crates/yuki-platform/src/platform.rs\n",
+            "crates/cae-mesh/src/lib.rs\n",
             &[
                 "changed_files=1",
-                "packages_l1=[\"yuki-platform\"]",
-                "packages_l2=[\"xtask\",\"yuki-xtask\"]",
+                "packages_l1=[\"cae-mesh\"]",
+                "packages_l2=[]",
                 "miri=true",
             ][..],
         ),
         (
             &[],
-            "crates/yuki-agent-core/src/lib.rs\n",
-            &[
-                "packages_l1=[\"yuki-agent-core\"]",
-                "packages_l2=[\"yuki-agent-providers\"]",
-                "miri=true",
-            ],
-        ),
-        (
-            &[],
-            "crates/yuki-agent-providers/src/lib.rs\n",
-            &[
-                "packages_l1=[\"yuki-agent-providers\"]",
-                "packages_l2=[]",
-                "miri=true",
-            ],
+            "crates/xtask/src/main.rs\n",
+            &["packages_l1=[\"xtask\"]", "packages_l2=[]", "miri=true"],
         ),
         (
             &[],
@@ -75,7 +62,7 @@ fn check_plans() -> Result {
             &[
                 "full_scope=true",
                 "packages_l1=[]",
-                "packages_l2=[\"cae-mesh\",\"xtask\",\"yuki-agent-core\",\"yuki-agent-providers\",\"yuki-platform\",\"yuki-xtask\"]",
+                "packages_l2=[\"cae-mesh\",\"xtask\"]",
                 "miri=true",
             ],
         ),
@@ -126,6 +113,11 @@ fn check_dispatch() -> Result {
         &["test-rust", "--workspace", "xtask"],
         &["test-rust", "xtask", "unknown"],
         &["test-rust", ""],
+        &["test-rust", "yuki-agent-core"],
+        &["test-rust", "yuki-agent-providers"],
+        &["test-rust", "yuki-platform"],
+        &["test-rust", "yuki-xtask"],
+        &["lint", "clippy", "--package", "yuki-platform", "--check"],
         &["lint", "clippy", "--package", "xtask"],
         &["lint", "clippy", "--package", "*", "--check"],
     ] {
@@ -138,9 +130,9 @@ fn check_dispatch() -> Result {
     }
     assert_eq!(fs::read_to_string(&trace)?, "");
     for args in [
-        "lint clippy --package yuki-platform --check",
+        "lint clippy --package xtask --check",
         "lint clippy --package cae-mesh --check",
-        "test-rust cae-mesh yuki-xtask",
+        "test-rust cae-mesh xtask",
         "test-rust --workspace",
     ] {
         let output = cli().args(args.split_whitespace()).output()?;
@@ -154,16 +146,14 @@ fn check_dispatch() -> Result {
     assert_eq!(
         fs::read_to_string(trace)?,
         concat!(
-            "clippy --locked -p yuki-platform --all-targets -- -D warnings\n",
-            "clippy --locked -p yuki-platform --all-features --all-targets -- -D warnings\n",
+            "clippy --locked -p xtask --all-targets -- -D warnings\n",
+            "clippy --locked -p xtask --all-features --all-targets -- -D warnings\n",
             "clippy --locked -p cae-mesh --all-targets -- -D warnings\n",
-            "check --locked --benches -p cae-mesh -p yuki-xtask\n",
-            "test --locked -p cae-mesh -p yuki-xtask\n",
-            "test --locked -p yuki-xtask --all-features\n",
+            "check --locked --benches -p cae-mesh -p xtask\n",
+            "test --locked -p cae-mesh -p xtask\n",
+            "test --locked -p xtask --all-features\n",
             "check --locked --benches --workspace\n",
             "test --locked --workspace\n",
-            "test --locked -p yuki-platform --all-features\n",
-            "test --locked -p yuki-xtask --all-features\n",
             "test --locked -p xtask --all-features\n",
             "check --locked --benches -p xtask\n",
         )

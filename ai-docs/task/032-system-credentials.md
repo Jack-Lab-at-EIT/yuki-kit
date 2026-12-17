@@ -6,7 +6,7 @@
 
 ## 目标与范围
 
-以 [yuki-platform](../architecture/yuki-platform.md) 的可选功能隔离平台差异，遵循[分层规则](../standards/layering.md)。不保存文件、不读取用户真实密钥、不在诊断中传出凭据或后端消息。同步去掉 Agent 架构文档的时间性措辞。
+以 [yuki-platform](https://github.com/Jack-Lab-at-EIT/yuki-kit/blob/f033bb0848ab08259d03510cb356a28f9a445efa/ai-docs/architecture/yuki-platform.md) 的可选功能隔离平台差异，遵循[分层规则](../standards/layering.md)。不保存文件、不读取用户真实密钥、不在诊断中传出凭据或后端消息。同步去掉 Agent 架构文档的时间性措辞。
 
 ## 实施与验收
 

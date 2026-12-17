@@ -10,7 +10,7 @@
 
 ## 实施与验收
 
-- [x] 新增 `chunked::visit_checked`，与原 `visit` 共用 16 KiB 读取循环。保持原入口只在读前检查。新入口在块交付和 EOF 成功返回前再检查，已有 I/O、计数与长度错误优先。同步[平台契约](../architecture/yuki-platform.md)。
+- [x] 新增 `chunked::visit_checked`，与原 `visit` 共用 16 KiB 读取循环。保持原入口只在读前检查。新入口在块交付和 EOF 成功返回前再检查，已有 I/O、计数与长度错误优先。同步[平台契约](https://github.com/Jack-Lab-at-EIT/yuki-kit/blob/f033bb0848ab08259d03510cb356a28f9a445efa/ai-docs/architecture/yuki-platform.md)。
 - [x] 通过可控输入覆盖普通 EOF、有界探测、数据块与读取失败时的取消，以及中断重试、严格禁止探测、字节一致性和长短输入。
 
 ## 验证与评审

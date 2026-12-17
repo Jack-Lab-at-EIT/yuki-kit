@@ -1,6 +1,6 @@
 # 仓库 CLI · xtask
 
-[`xtask`](../../crates/xtask/src/main.rs) 将本仓库的检查策略交给 [yuki-xtask](yuki-xtask.md) 执行。[Cargo 别名](../../.cargo/config.toml) 通过锁定的工作区依赖启动 CLI。产品仓可独立选择检查范围、工具和命令名。
+[`xtask`](../../crates/xtask/src/main.rs) 将本仓库的检查策略交给 [上游 yuki-xtask](consumer-integration.md) 执行。[Cargo 别名](../../.cargo/config.toml) 通过锁定的工作区依赖启动 CLI。产品仓可独立选择检查范围、工具和命令名。
 
 ## 调度与失败处理
 
@@ -11,8 +11,8 @@
 | `cargo lint clippy --package <pkg> --check`、`cargo test-rust <包名...>` | 按包执行锁定检查，含可选 feature 的包另测全 feature。测试前检查 benches，`test-rust --workspace` 选择全部。 |
 | `cargo verify-changed` | 文档变更跳过 Rust 检查。代码变更按计划检查格式、分层、Clippy、全 feature 测试和相关 hooks。 |
 | [`cargo ci-test`](../../crates/xtask/src/ci_test.rs) | 默认全量测试。指定 `--base <ref>` 按包及其消费者选测，空计划或无法分类时全量执行。[CI 策略](../standards/ci.md) |
-| `cargo quality` | 检查完整工作区，额外运行 `yuki-platform`、`yuki-xtask`、`xtask` 的全 feature 测试并构建 hooks。 |
-| `cargo ub-check` | 使用固定 nightly 运行 Miri，覆盖网格、Agent、工具和平台库。[测试范围](../standards/testing.md#ci-与动态检查) |
+| `cargo quality` | 检查完整工作区，额外运行 `xtask` 的全 feature 测试并构建 hooks。 |
+| `cargo ub-check` | 使用固定 nightly 运行 Miri，覆盖 `cae-mesh`。[测试范围](../standards/testing.md#ci-与动态检查) |
 | `cargo coverage`、`cargo dependency-audit` | 分别选择覆盖率报告基线和本仓库的 [deny.toml](../../deny.toml)。 |
 
 CLI 的 `LAYERING_POLICY` 登记[工作区成员](README.md)及允许的依赖边。新增成员时同步[分层规范](../standards/layering.md)与 CLI。命令参数错误和检查失败都以非零状态退出，顺序执行的检查在失败处停止。
@@ -23,7 +23,7 @@ CLI 的 `LAYERING_POLICY` 登记[工作区成员](README.md)及允许的依赖�
 
 ## 可选制品
 
-在 kit 根目录显式安装当前宿主的固定制品。命令成功后输出安装根，缓存键由版本、宿主和归档清单组成。库消费者可直接使用 `assets::llvm::install` 或 `assets::qt::install`。
+在 kit 根目录显式安装当前宿主的固定制品。命令成功后输出安装根，缓存键由版本、宿主和归档清单组成。工具由上游工程库提供。
 
 ```sh
 cargo run --locked -p xtask --features llvm -- assets llvm
