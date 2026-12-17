@@ -20,6 +20,7 @@ default = []
 native-test-scope = []
 download = ["dep:sha2"]
 llvm = ["download"]
+tidy-cache = ["download", "dep:shlex"]
 qt = ["download"]
 
 [dependencies]
@@ -27,6 +28,7 @@ yuki-platform = { path = "../yuki-platform" }
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = "=1.0.157"
 sha2 = { version = "0.11.3", default-features = false, optional = true }
+shlex = { version = "2.0.1", optional = true }
 
 [lints]
 workspace = true
