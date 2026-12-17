@@ -46,6 +46,7 @@
 | 040 | [可取消建图与复用邻接判连通](task/040-mesh-cancellation.md) | done | 037 |
 | 041 | [分块读取的读后取消契约](task/041-read-cancellation.md) | done | 无 |
 | 042 | [清理共享库中的产品专属信息](task/042-public-boundaries.md) | done | 无 |
+| 043 | [原生构建互斥与增量检查](task/043-native-verification.md) | done | 008 |
 
 ## 状态
 

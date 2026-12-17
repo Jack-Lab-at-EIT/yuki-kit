@@ -20,10 +20,13 @@ pub mod directory;
 pub mod hooks;
 pub mod layering;
 pub mod metadata;
+pub mod native_build;
 #[cfg(feature = "native-test-scope")]
 pub mod native_test_scope;
 pub mod paths;
 pub mod test_scope;
+#[cfg(feature = "tidy-cache")]
+pub mod tidy_cache;
 pub mod tools;
 
 use std::error::Error;
