@@ -84,8 +84,9 @@ fn equal_extrema_keep_the_first_element_for_each_metric() {
 fn parallel_report_preserves_extrema_and_the_first_error() -> Result<(), MeshError> {
     let mut points = regular_points().to_vec();
     points.push([0.5, 0.3, 0.001]);
-    let mut cells = [[0, 1, 2, 3]; 9];
-    cells[5][3] = 4;
+    // 预算为四个线程，1025 个单元分成两个不等长的块。
+    let mut cells = vec![[0, 1, 2, 3]; 1025];
+    cells[700][3] = 4;
     let threads = NonZeroUsize::MIN.saturating_add(3);
     let serial = tet_quality(&points, &cells)?;
     let parallel = tet_quality_with_threads(&points, &cells, threads)?;
@@ -95,12 +96,12 @@ fn parallel_report_preserves_extrema_and_the_first_error() -> Result<(), MeshErr
                 report.worst_dihedral_element,
                 report.worst_radius_ratio_element
             ),
-            (5, 5)
+            (700, 700)
         );
     }
     assert_same_metrics(serial, parallel);
     cells[4][3] = 2;
-    cells[7][3] = 5;
+    cells[514][3] = 5;
     assert_eq!(
         tet_quality_with_threads(&points, &cells, threads),
         Err(MeshError::InvalidTet { cell: 4 })
@@ -110,6 +111,15 @@ fn parallel_report_preserves_extrema_and_the_first_error() -> Result<(), MeshErr
         Err(MeshError::InvalidTet { cell: 4 })
     );
     Ok(())
+}
+
+#[test]
+fn sample_threads_respect_budget_and_work_size() {
+    assert_eq!(sample_threads(0, 8), 1);
+    assert_eq!(sample_threads(1023, 8), 1);
+    assert_eq!(sample_threads(1024, 8), 2);
+    assert_eq!(sample_threads(4096, 3), 3);
+    assert_eq!(sample_threads(4096, 1), 1);
 }
 
 fn assert_same_metrics(serial: TetQuality, parallel: TetQuality) {
@@ -208,7 +218,10 @@ fn range_error_identifies_first_cell_across_blocks() {
     ];
     let valid = [0, 1, 2, 3];
     let thin = [0, 1, 2, 4];
-    let cells = [valid, valid, thin, [0, 1, 2, 99]];
+    // 两个分块都提前失败，避免遍历整块，仍经公开入口验证并行首错。
+    let mut cells = vec![valid; 1024];
+    cells[2] = thin;
+    cells[512] = [0, 1, 2, 99];
     assert_eq!(
         metrics([points[0], points[1], points[2], points[4]]),
         Err(MeshError::NumericRange)

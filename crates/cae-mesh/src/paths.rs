@@ -79,28 +79,10 @@ const NO_NEIGHBOR: Step = Step {
     length: 0.0,
 };
 
-#[derive(Clone)]
-struct CellNeighbors {
-    steps: [Step; 4],
-    count: usize,
-}
-
-impl CellNeighbors {
-    fn pack(&mut self) {
-        // 保留四面体面序。连续存放有邻接的面，供每次路径查询直接遍历。
-        for side in 0..self.steps.len() {
-            let step = self.steps[side];
-            if step.cell != NO_NEIGHBOR.cell {
-                self.steps[self.count] = step;
-                self.count += 1;
-            }
-        }
-    }
-}
-
 /// 可复用的多源路径图。边经共享面中心连接两侧的单元中心。
 pub struct TetPaths {
-    neighbors: Vec<CellNeighbors>,
+    // 局部面号直接索引，外边界保留空槽，遍历顺序与四面体面序一致。
+    neighbors: Vec<[Step; 4]>,
     entrances: Vec<Step>,
     distances: Vec<f64>,
     queue: BinaryHeap<Step>,
@@ -137,13 +119,7 @@ impl TetPaths {
         let mut neighbors = Vec::with_capacity(cells.len());
         for chunk in cells.chunks(INTERVAL) {
             check_cancelled(&mut cancelled)?;
-            neighbors.resize(
-                neighbors.len() + chunk.len(),
-                CellNeighbors {
-                    steps: [NO_NEIGHBOR; 4],
-                    count: 0,
-                },
-            );
+            neighbors.resize(neighbors.len() + chunk.len(), [NO_NEIGHBOR; 4]);
         }
         let segment = |slot: Slot, face: Face| {
             let cell = slot.cell();
@@ -161,11 +137,11 @@ impl TetPaths {
             &mut cancelled,
             |face, a, b| {
                 let length = finite(segment(a, face)? + segment(b, face)?)?;
-                neighbors[a.cell()].steps[a.side()] = Step {
+                neighbors[a.cell()][a.side()] = Step {
                     cell: b.cell(),
                     length,
                 };
-                neighbors[b.cell()].steps[b.side()] = Step {
+                neighbors[b.cell()][b.side()] = Step {
                     cell: a.cell(),
                     length,
                 };
@@ -182,11 +158,8 @@ impl TetPaths {
         })?;
         check_cancelled(&mut cancelled)?;
         let mut distances = Vec::with_capacity(cells.len());
-        for chunk in neighbors.chunks_mut(INTERVAL) {
+        for chunk in neighbors.chunks(INTERVAL) {
             check_cancelled(&mut cancelled)?;
-            for row in &mut *chunk {
-                row.pack();
-            }
             distances.resize(distances.len() + chunk.len(), f64::INFINITY);
         }
         check_cancelled(&mut cancelled)?;
@@ -217,8 +190,10 @@ impl TetPaths {
         while let Some(cell) = pending.pop_front() {
             checkpoint(reached, &mut cancelled)?;
             reached += 1;
-            let row = &self.neighbors[cell];
-            for step in &row.steps[..row.count] {
+            for step in &self.neighbors[cell] {
+                if step.cell == NO_NEIGHBOR.cell {
+                    continue;
+                }
                 if self.distances[step.cell].is_infinite() {
                     self.distances[step.cell] = 0.;
                     pending.push_back(step.cell);
@@ -229,7 +204,8 @@ impl TetPaths {
     }
 
     /// 返回各单元到最近入口的图距离最大值。入口用零基边界面号指定。
-    /// 空入口或存在不可达单元时返回 None。取消后可以再次查询。
+    /// 空入口或存在不可达单元时返回 None。重置、入口遍历和搜索期间分批检查取消；
+    /// 空入口直接返回，取消后可以再次查询。
     ///
     /// # Errors
     /// 入口越界、距离溢出或调用者取消时返回错误。
@@ -238,9 +214,16 @@ impl TetPaths {
         sources: &[usize],
         mut cancelled: impl FnMut() -> bool,
     ) -> Result<Option<f64>, MeshError> {
-        self.distances.fill(f64::INFINITY);
+        if sources.is_empty() {
+            return Ok(None);
+        }
+        for chunk in self.distances.chunks_mut(INTERVAL) {
+            check_cancelled(&mut cancelled)?;
+            chunk.fill(f64::INFINITY);
+        }
         self.queue.clear();
-        for &face in sources {
+        for (index, &face) in sources.iter().enumerate() {
+            checkpoint(index, &mut cancelled)?;
             enqueue(
                 &mut self.distances,
                 &mut self.queue,
@@ -250,19 +233,26 @@ impl TetPaths {
                     .ok_or(MeshError::InvalidBoundary { triangle: face })?,
             );
         }
-        let mut reached = 0;
+        let mut reached = 0usize;
         let mut longest = 0.0;
+        let mut popped = 0usize;
         while let Some(Step { cell, length }) = self.queue.pop() {
-            if length > self.distances[cell] {
+            // 过期候选可能连续出堆，按总弹出数和有效访问数检查，重合时只轮询一次。
+            let stale = length > self.distances[cell];
+            if popped.is_multiple_of(INTERVAL) || (!stale && reached.is_multiple_of(INTERVAL)) {
+                check_cancelled(&mut cancelled)?;
+            }
+            popped += 1;
+            if stale {
                 continue;
             }
             finite(length)?;
-            // 大网格的一次最短路搜索也应能响应取消，避免每个单元都跨线程报告进度。
-            checkpoint(reached, &mut cancelled)?;
             reached += 1;
             longest = length;
-            let row = &self.neighbors[cell];
-            for step in &row.steps[..row.count] {
+            for step in &self.neighbors[cell] {
+                if step.cell == NO_NEIGHBOR.cell {
+                    continue;
+                }
                 if self.distances[step.cell] <= length {
                     continue;
                 }

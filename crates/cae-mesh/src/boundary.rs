@@ -29,8 +29,23 @@ impl Slot {
     }
 }
 
+// 固定三个节点，散列时无需额外写入切片长度。
+#[derive(Hash, PartialEq, Eq)]
+struct FaceKey(u32, u32, u32);
+
+impl FaceKey {
+    fn new(face: Face) -> Self {
+        let [a, b, c] = key(face);
+        Self(a, b, c)
+    }
+}
+
+// 与三个 u32 的面键对齐，64 位宿主每条记录省去 4 字节填充。只按值读写槽位。
+#[repr(Rust, packed(4))]
+struct Incidence(Option<Slot>);
+
 pub(crate) struct Exterior {
-    faces: HashMap<Face, Option<Slot>>,
+    faces: HashMap<FaceKey, Incidence>,
     count: usize,
 }
 
@@ -47,8 +62,8 @@ impl Exterior {
             let face = face_nodes(item);
             let slot = self
                 .faces
-                .remove(&key(face))
-                .flatten()
+                .remove(&FaceKey::new(face))
+                .and_then(|entry| entry.0)
                 .ok_or(MeshError::InvalidBoundary { triangle })?;
             visit(slot, face)?;
         }
@@ -93,7 +108,7 @@ pub(crate) fn pair_faces<T>(
     // 每个内部面有两次入射。输入边界未校验，预分配最多按全部面均在外部估算。
     let distinct = capacity / 2 + boundary_len.min(capacity) / 2;
     check_cancelled(&mut cancelled)?;
-    let mut faces = HashMap::<Face, Option<Slot>>::with_capacity(distinct);
+    let mut faces = HashMap::<FaceKey, Incidence>::with_capacity(distinct);
     for (index, item) in cells.iter().enumerate() {
         checkpoint(index, &mut cancelled)?;
         let cell = nodes(item);
@@ -102,16 +117,16 @@ pub(crate) fn pair_faces<T>(
             let current = Slot(
                 std::num::NonZeroUsize::new(index * 4 + side + 1).ok_or(MeshError::NumericRange)?,
             );
-            match faces.entry(key(face)) {
+            match faces.entry(FaceKey::new(face)) {
                 Entry::Vacant(entry) => {
-                    entry.insert(Some(current));
+                    entry.insert(Incidence(Some(current)));
                 }
                 Entry::Occupied(mut entry) => {
-                    let error = MeshError::InvalidIncidence { face: *entry.key() };
-                    let previous = entry.get_mut().take().ok_or(error)?;
+                    let error = || MeshError::InvalidIncidence { face: key(face) };
+                    let previous = entry.insert(Incidence(None)).0.ok_or_else(error)?;
                     let [x, y, z] = face;
                     if ![[x, z, y], [z, y, x], [y, x, z]].contains(&previous.face(cells, &nodes)) {
-                        return Err(error);
+                        return Err(error());
                     }
                     connect(face, current, previous)?;
                 }
@@ -131,12 +146,15 @@ pub(crate) fn pair_faces<T>(
 /// # Errors
 /// 空网格、非法单元、同向共享面或超过两个单元共享面时返回错误。
 pub fn boundary_faces(points: &[Point], cells: &[Tet]) -> Result<Vec<Face>, MeshError> {
-    let mut faces: Vec<_> = pair_faces(points, cells, |cell| *cell, 0, || false, |_, _, _| Ok(()))?
-        .faces
-        .into_values()
-        .flatten()
-        .map(|slot| slot.face(cells, |cell| *cell))
-        .collect();
+    let exterior = pair_faces(points, cells, |cell| *cell, 0, || false, |_, _, _| Ok(()))?;
+    let mut faces = Vec::with_capacity(exterior.count);
+    faces.extend(
+        exterior
+            .faces
+            .into_values()
+            .filter_map(|entry| entry.0)
+            .map(|slot| slot.face(cells, |cell| *cell)),
+    );
     faces.sort_unstable_by_key(|face| key(*face));
     Ok(faces)
 }

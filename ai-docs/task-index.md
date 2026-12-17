@@ -48,6 +48,8 @@
 | 042 | [清理共享库中的产品专属信息](task/042-public-boundaries.md) | done | 无 |
 | 043 | [原生构建互斥与增量检查](task/043-native-verification.md) | done | 008 |
 | 044 | [复用上游通用库](task/044-upstream-kit.md) | done | 043 |
+| 045 | [网格质量、路径与面配对优化](task/045-mesh-performance.md) | done | 040 |
+| 046 | [同步上游 Windows 诊断测试修订](task/046-sync-upstream.md) | done | 044 |
 
 ## 状态
 

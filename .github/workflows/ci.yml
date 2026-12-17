@@ -45,7 +45,7 @@ jobs:
         with:
           fetch-depth: 2
           persist-credentials: false
-      - uses: Yuki-Nagori/yuki-kit/.github/actions/project-toolchain@d75a4471f40876369ce7ed89278356dd8af50a43
+      - uses: Yuki-Nagori/yuki-kit/.github/actions/project-toolchain@e286e61151b27d71b84fc888aee8e7a72a40de90
       - id: plan
         shell: bash
         env:
@@ -71,11 +71,11 @@ jobs:
         with:
           persist-credentials: false
       - id: rust
-        uses: Yuki-Nagori/yuki-kit/.github/actions/project-toolchain@d75a4471f40876369ce7ed89278356dd8af50a43
+        uses: Yuki-Nagori/yuki-kit/.github/actions/project-toolchain@e286e61151b27d71b84fc888aee8e7a72a40de90
         with:
           components: rustfmt
       - id: cache
-        uses: Yuki-Nagori/yuki-kit/.github/actions/rust-deps-cache@d75a4471f40876369ce7ed89278356dd8af50a43
+        uses: Yuki-Nagori/yuki-kit/.github/actions/rust-deps-cache@e286e61151b27d71b84fc888aee8e7a72a40de90
         with:
           profile: ci-check
       - run: cargo format --check
@@ -83,19 +83,19 @@ jobs:
       - run: cargo hooks check
       - id: deny
         if: runner.os == 'Linux'
-        uses: Yuki-Nagori/yuki-kit/.github/actions/cargo-tool-cache@d75a4471f40876369ce7ed89278356dd8af50a43
+        uses: Yuki-Nagori/yuki-kit/.github/actions/cargo-tool-cache@e286e61151b27d71b84fc888aee8e7a72a40de90
         with:
           tool: cargo-deny
       - if: runner.os == 'Linux'
         run: cargo dependency-audit
       - if: runner.os == 'Linux' && github.ref == 'refs/heads/main'
-        uses: Yuki-Nagori/yuki-kit/.github/actions/cargo-tool-cache@d75a4471f40876369ce7ed89278356dd8af50a43
+        uses: Yuki-Nagori/yuki-kit/.github/actions/cargo-tool-cache@e286e61151b27d71b84fc888aee8e7a72a40de90
         with:
           tool: cargo-deny
           mode: save
           cache-hit: ${{ steps.deny.outputs.cache-hit }}
       - if: github.ref == 'refs/heads/main'
-        uses: Yuki-Nagori/yuki-kit/.github/actions/rust-deps-cache@d75a4471f40876369ce7ed89278356dd8af50a43
+        uses: Yuki-Nagori/yuki-kit/.github/actions/rust-deps-cache@e286e61151b27d71b84fc888aee8e7a72a40de90
         with:
           profile: ci-check
           mode: save
@@ -115,17 +115,17 @@ jobs:
     timeout-minutes: 30
     steps:
       - *checkout
-      - uses: Yuki-Nagori/yuki-kit/.github/actions/project-toolchain@d75a4471f40876369ce7ed89278356dd8af50a43
+      - uses: Yuki-Nagori/yuki-kit/.github/actions/project-toolchain@e286e61151b27d71b84fc888aee8e7a72a40de90
         with:
           components: clippy
       - id: cache
-        uses: Yuki-Nagori/yuki-kit/.github/actions/rust-deps-cache@d75a4471f40876369ce7ed89278356dd8af50a43
+        uses: Yuki-Nagori/yuki-kit/.github/actions/rust-deps-cache@e286e61151b27d71b84fc888aee8e7a72a40de90
         with:
           profile: ci-lint
       - run: cargo lint clippy --package "${{ matrix.package }}" --check
       # main 全量矩阵中仅由仓库 CLI 发布每个宿主的缓存。
       - if: github.ref == 'refs/heads/main' && matrix.package == 'xtask'
-        uses: Yuki-Nagori/yuki-kit/.github/actions/rust-deps-cache@d75a4471f40876369ce7ed89278356dd8af50a43
+        uses: Yuki-Nagori/yuki-kit/.github/actions/rust-deps-cache@e286e61151b27d71b84fc888aee8e7a72a40de90
         with:
           profile: ci-lint
           mode: save
@@ -143,14 +143,14 @@ jobs:
     timeout-minutes: 45
     steps: &tests
       - *checkout
-      - uses: Yuki-Nagori/yuki-kit/.github/actions/project-toolchain@d75a4471f40876369ce7ed89278356dd8af50a43
+      - uses: Yuki-Nagori/yuki-kit/.github/actions/project-toolchain@e286e61151b27d71b84fc888aee8e7a72a40de90
       - id: cache
-        uses: Yuki-Nagori/yuki-kit/.github/actions/rust-deps-cache@d75a4471f40876369ce7ed89278356dd8af50a43
+        uses: Yuki-Nagori/yuki-kit/.github/actions/rust-deps-cache@e286e61151b27d71b84fc888aee8e7a72a40de90
         with:
           profile: ci-test
       - run: cargo test-rust "${{ matrix.package }}"
       - if: github.ref == 'refs/heads/main' && matrix.package == 'xtask'
-        uses: Yuki-Nagori/yuki-kit/.github/actions/rust-deps-cache@d75a4471f40876369ce7ed89278356dd8af50a43
+        uses: Yuki-Nagori/yuki-kit/.github/actions/rust-deps-cache@e286e61151b27d71b84fc888aee8e7a72a40de90
         with:
           profile: ci-test
           mode: save
@@ -179,5 +179,5 @@ jobs:
     timeout-minutes: 30
     steps:
       - *checkout
-      - uses: Yuki-Nagori/yuki-kit/.github/actions/project-toolchain@d75a4471f40876369ce7ed89278356dd8af50a43
+      - uses: Yuki-Nagori/yuki-kit/.github/actions/project-toolchain@e286e61151b27d71b84fc888aee8e7a72a40de90
       - run: cargo ub-check

@@ -12,6 +12,6 @@
 
 | Action | 契约 |
 | --- | --- |
-| [project-toolchain](https://github.com/Yuki-Nagori/yuki-kit/blob/d75a4471f40876369ce7ed89278356dd8af50a43/.github/actions/project-toolchain/action.yml) | 恢复 Cargo 下载并安装调用仓锁定的最小工具链。components 可传逗号列表或 all。compiler-cache 默认关闭。独立管理下载时传 restore-downloads=false。 |
-| [rust-deps-cache](https://github.com/Yuki-Nagori/yuki-kit/blob/d75a4471f40876369ce7ed89278356dd8af50a43/.github/actions/rust-deps-cache/action.yml) | 按 profile 恢复第三方编译结果。保存用 mode=save 并回传 cache-hit，先清理工作区包。每个宿主只由 check 保存下载，传 save-downloads=true 和工具链步骤的 download-cache-hit 作为 downloads-hit。ci-lint 和 ci-test 仅由全量矩阵指定的包实例保存。 |
-| [cargo-tool-cache](https://github.com/Yuki-Nagori/yuki-kit/blob/d75a4471f40876369ce7ed89278356dd8af50a43/.github/actions/cargo-tool-cache/action.yml) | 按 tool 独立缓存安装成品。使用 kit 托管版本，或由消费者同时指定 lock-file 和 version-constant。保存时传 mode=save 和恢复步骤的 cache-hit。 |
+| [project-toolchain](https://github.com/Yuki-Nagori/yuki-kit/blob/e286e61151b27d71b84fc888aee8e7a72a40de90/.github/actions/project-toolchain/action.yml) | 恢复 Cargo 下载并安装调用仓锁定的最小工具链。components 可传逗号列表或 all。compiler-cache 默认关闭。独立管理下载时传 restore-downloads=false。 |
+| [rust-deps-cache](https://github.com/Yuki-Nagori/yuki-kit/blob/e286e61151b27d71b84fc888aee8e7a72a40de90/.github/actions/rust-deps-cache/action.yml) | 按 profile 恢复第三方编译结果。保存用 mode=save 并回传 cache-hit，先清理工作区包。每个宿主只由 check 保存下载，传 save-downloads=true 和工具链步骤的 download-cache-hit 作为 downloads-hit。ci-lint 和 ci-test 仅由全量矩阵指定的包实例保存。 |
+| [cargo-tool-cache](https://github.com/Yuki-Nagori/yuki-kit/blob/e286e61151b27d71b84fc888aee8e7a72a40de90/.github/actions/cargo-tool-cache/action.yml) | 按 tool 独立缓存安装成品。使用 kit 托管版本，或由消费者同时指定 lock-file 和 version-constant。保存时传 mode=save 和恢复步骤的 cache-hit。 |

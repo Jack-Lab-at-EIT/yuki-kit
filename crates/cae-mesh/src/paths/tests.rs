@@ -73,14 +73,47 @@ fn cancellation_and_invalid_sources_leave_the_next_query_clean() -> Result<(), M
     let last = faces.len() - 1;
     let before = paths.max_distance(&[last], || false)?;
     assert!(before.is_some());
-    assert_eq!(paths.max_distance(&[0], || true), Err(MeshError::Cancelled));
-    assert_eq!(paths.max_distance(&[last], || false)?, before);
+    // 小图只需各一批，分别在重置距离、初始化入口和第一次弹出时取消。
+    for stop in 1..=3 {
+        let mut checks = 0;
+        assert_eq!(
+            paths.max_distance(&[0], || {
+                checks += 1;
+                checks == stop
+            }),
+            Err(MeshError::Cancelled)
+        );
+        assert_eq!(paths.max_distance(&[last], || false)?, before);
+    }
     let triangle = faces.len();
     assert_eq!(
         paths.max_distance(&[0, triangle], || false),
         Err(MeshError::InvalidBoundary { triangle })
     );
     assert_eq!(paths.max_distance(&[last], || false)?, before);
+    Ok(())
+}
+
+#[test]
+fn repeated_sources_can_be_cancelled_and_retried() -> Result<(), MeshError> {
+    let faces = boundary_faces(&POINTS, &CELLS)?;
+    let mut paths = TetPaths::new_by(&POINTS, &CELLS, &faces, |cell| *cell, |face| *face)?;
+    let expected = paths.max_distance(&[0], || false)?;
+    let mut sources = vec![0; INTERVAL + 1];
+    // 第二批的非法入口不应先于取消被读取。
+    sources[INTERVAL] = faces.len();
+    let mut checks = 0;
+    assert_eq!(
+        paths.max_distance(&sources, || {
+            checks += 1;
+            checks == 3
+        }),
+        Err(MeshError::Cancelled)
+    );
+    sources[INTERVAL] = 0;
+    assert_eq!(paths.max_distance(&sources, || false)?, expected);
+    assert_eq!(paths.max_distance(&[], || true)?, None);
+    assert_eq!(paths.max_distance(&[0], || false)?, expected);
     Ok(())
 }
 
