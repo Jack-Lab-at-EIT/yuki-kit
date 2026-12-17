@@ -6,7 +6,7 @@
 
 ## 目标与范围
 
-更新 [cae-mesh](../architecture/cae-mesh.md) 与 [yuki-xtask](../architecture/yuki-xtask.md)，遵循[验证规范](../standards/validation-and-review.md)。标签和产品选测策略归调用方。
+更新 [cae-mesh](../architecture/cae-mesh.md) 与 [yuki-xtask](https://github.com/Jack-Lab-at-EIT/yuki-kit/blob/f033bb0848ab08259d03510cb356a28f9a445efa/ai-docs/architecture/yuki-xtask.md)，遵循[验证规范](../standards/validation-and-review.md)。标签和产品选测策略归调用方。
 
 ## 实施与验收
 

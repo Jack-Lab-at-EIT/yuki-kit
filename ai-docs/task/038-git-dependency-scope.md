@@ -6,7 +6,7 @@
 
 ## 目标与范围
 
-将消费仓实测过的 Git 提交差异及 Cargo 工作区入口识别移交 [yuki-xtask](../architecture/yuki-xtask.md)。调用方负责版本替换验证、可忽略文档清单和下游测试编排。
+将消费仓实测过的 Git 提交差异及 Cargo 工作区入口识别移交 [yuki-xtask](https://github.com/Jack-Lab-at-EIT/yuki-kit/blob/f033bb0848ab08259d03510cb356a28f9a445efa/ai-docs/architecture/yuki-xtask.md)。调用方负责版本替换验证、可忽略文档清单和下游测试编排。
 
 ## 实施与验收
 

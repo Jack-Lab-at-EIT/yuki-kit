@@ -44,7 +44,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: ./.github/actions/project-toolchain
+      - uses: Yuki-Nagori/yuki-kit/.github/actions/project-toolchain@d75a4471f40876369ce7ed89278356dd8af50a43
 
       - name: Install Linux Qt build dependencies
         if: runner.os == 'Linux'

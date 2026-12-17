@@ -6,7 +6,7 @@
 
 ## 目标与范围
 
-本次只改 [yuki-platform](../architecture/yuki-platform.md) 的 budget.rs、execution.rs 和相应测试。
+本次只改 [yuki-platform](https://github.com/Jack-Lab-at-EIT/yuki-kit/blob/f033bb0848ab08259d03510cb356a28f9a445efa/ai-docs/architecture/yuki-platform.md) 的 budget.rs、execution.rs 和相应测试。
 
 ## 实施与验收
 

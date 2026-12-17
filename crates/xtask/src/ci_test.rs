@@ -4,7 +4,7 @@ use yuki_xtask::metadata;
 use yuki_xtask::paths::Project;
 use yuki_xtask::{Result, run_rust_tests_locked, test_scope};
 
-pub(super) const FEATURE_TEST_PACKAGES: [&str; 3] = ["yuki-platform", "yuki-xtask", "xtask"];
+pub(super) const FEATURE_TEST_PACKAGES: [&str; 1] = ["xtask"];
 
 // CI 已按路径过滤纯文档提交。进入测试作业后，空计划也必须执行测试。
 fn selected_packages(plan: &test_scope::ChangePlan) -> Option<Vec<String>> {
@@ -99,13 +99,13 @@ mod tests {
 
     #[test]
     fn global_plan_overrides_package_selection() {
-        assert_eq!(selected_packages(&plan(true, &["yuki-platform"])), None);
+        assert_eq!(selected_packages(&plan(true, &["cae-mesh"])), None);
     }
 
     #[test]
     fn package_plan_keeps_only_selected_packages() {
-        let selection = selected_packages(&plan(false, &["yuki-platform"]));
-        assert_eq!(selection, Some(vec!["yuki-platform".to_owned()]));
+        let selection = selected_packages(&plan(false, &["cae-mesh"]));
+        assert_eq!(selection, Some(vec!["cae-mesh".to_owned()]));
     }
 
     #[test]

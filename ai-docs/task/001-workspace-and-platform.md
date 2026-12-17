@@ -6,7 +6,7 @@
 
 ## 目标与范围
 
-在 `yuki-kit` 建立 Cargo 工作区，首个基础库为 `yuki-platform`，工程工具按任务 003 接入。本轮随着平台库建立工作区，并以 Aoidos Kit 为基线接入三平台 CI、nightly 和 Rust Git hooks。产品接入由 [002](002-platform-integration.md) 跟进。 [平台契约](../architecture/yuki-platform.md) · [分层与依赖](../standards/layering.md)
+在 `yuki-kit` 建立 Cargo 工作区，首个基础库为 `yuki-platform`，工程工具按任务 003 接入。本轮随着平台库建立工作区，并以 Aoidos Kit 为基线接入三平台 CI、nightly 和 Rust Git hooks。产品接入由 [002](002-platform-integration.md) 跟进。 [平台契约](https://github.com/Jack-Lab-at-EIT/yuki-kit/blob/f033bb0848ab08259d03510cb356a28f9a445efa/ai-docs/architecture/yuki-platform.md) · [分层与依赖](../standards/layering.md)
 
 ## 实施与验收
 

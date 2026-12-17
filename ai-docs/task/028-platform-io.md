@@ -10,7 +10,7 @@
 - #26 在 file_publication 增加同步后显式提交，验证拒绝、写失败、竞争与清理。
 - #30 新增 chunked 模块，验证取消、短读、上限探测、真实 EOF 和错误。
 - #29 限定 process 超时接口的输出配置，验证文件和丢弃输出及超时，不新增捕获。
-- 同步[平台契约](../architecture/yuki-platform.md)。
+- 同步[平台契约](https://github.com/Jack-Lab-at-EIT/yuki-kit/blob/f033bb0848ab08259d03510cb356a28f9a445efa/ai-docs/architecture/yuki-platform.md)。
 
 ## 验证与评审
 

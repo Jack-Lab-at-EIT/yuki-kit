@@ -47,6 +47,7 @@
 | 041 | [分块读取的读后取消契约](task/041-read-cancellation.md) | done | 无 |
 | 042 | [清理共享库中的产品专属信息](task/042-public-boundaries.md) | done | 无 |
 | 043 | [原生构建互斥与增量检查](task/043-native-verification.md) | done | 008 |
+| 044 | [复用上游通用库](task/044-upstream-kit.md) | done | 043 |
 
 ## 状态
 

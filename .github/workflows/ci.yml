@@ -45,7 +45,7 @@ jobs:
         with:
           fetch-depth: 2
           persist-credentials: false
-      - uses: ./.github/actions/project-toolchain
+      - uses: Yuki-Nagori/yuki-kit/.github/actions/project-toolchain@d75a4471f40876369ce7ed89278356dd8af50a43
       - id: plan
         shell: bash
         env:
@@ -71,11 +71,11 @@ jobs:
         with:
           persist-credentials: false
       - id: rust
-        uses: ./.github/actions/project-toolchain
+        uses: Yuki-Nagori/yuki-kit/.github/actions/project-toolchain@d75a4471f40876369ce7ed89278356dd8af50a43
         with:
           components: rustfmt
       - id: cache
-        uses: ./.github/actions/rust-deps-cache
+        uses: Yuki-Nagori/yuki-kit/.github/actions/rust-deps-cache@d75a4471f40876369ce7ed89278356dd8af50a43
         with:
           profile: ci-check
       - run: cargo format --check
@@ -83,19 +83,19 @@ jobs:
       - run: cargo hooks check
       - id: deny
         if: runner.os == 'Linux'
-        uses: ./.github/actions/cargo-tool-cache
+        uses: Yuki-Nagori/yuki-kit/.github/actions/cargo-tool-cache@d75a4471f40876369ce7ed89278356dd8af50a43
         with:
           tool: cargo-deny
       - if: runner.os == 'Linux'
         run: cargo dependency-audit
       - if: runner.os == 'Linux' && github.ref == 'refs/heads/main'
-        uses: ./.github/actions/cargo-tool-cache
+        uses: Yuki-Nagori/yuki-kit/.github/actions/cargo-tool-cache@d75a4471f40876369ce7ed89278356dd8af50a43
         with:
           tool: cargo-deny
           mode: save
           cache-hit: ${{ steps.deny.outputs.cache-hit }}
       - if: github.ref == 'refs/heads/main'
-        uses: ./.github/actions/rust-deps-cache
+        uses: Yuki-Nagori/yuki-kit/.github/actions/rust-deps-cache@d75a4471f40876369ce7ed89278356dd8af50a43
         with:
           profile: ci-check
           mode: save
@@ -115,17 +115,17 @@ jobs:
     timeout-minutes: 30
     steps:
       - *checkout
-      - uses: ./.github/actions/project-toolchain
+      - uses: Yuki-Nagori/yuki-kit/.github/actions/project-toolchain@d75a4471f40876369ce7ed89278356dd8af50a43
         with:
           components: clippy
       - id: cache
-        uses: ./.github/actions/rust-deps-cache
+        uses: Yuki-Nagori/yuki-kit/.github/actions/rust-deps-cache@d75a4471f40876369ce7ed89278356dd8af50a43
         with:
           profile: ci-lint
       - run: cargo lint clippy --package "${{ matrix.package }}" --check
-      # main 全量矩阵中仅由可选依赖较多的工具库发布每个宿主的缓存。
-      - if: github.ref == 'refs/heads/main' && matrix.package == 'yuki-xtask'
-        uses: ./.github/actions/rust-deps-cache
+      # main 全量矩阵中仅由仓库 CLI 发布每个宿主的缓存。
+      - if: github.ref == 'refs/heads/main' && matrix.package == 'xtask'
+        uses: Yuki-Nagori/yuki-kit/.github/actions/rust-deps-cache@d75a4471f40876369ce7ed89278356dd8af50a43
         with:
           profile: ci-lint
           mode: save
@@ -143,14 +143,14 @@ jobs:
     timeout-minutes: 45
     steps: &tests
       - *checkout
-      - uses: ./.github/actions/project-toolchain
+      - uses: Yuki-Nagori/yuki-kit/.github/actions/project-toolchain@d75a4471f40876369ce7ed89278356dd8af50a43
       - id: cache
-        uses: ./.github/actions/rust-deps-cache
+        uses: Yuki-Nagori/yuki-kit/.github/actions/rust-deps-cache@d75a4471f40876369ce7ed89278356dd8af50a43
         with:
           profile: ci-test
       - run: cargo test-rust "${{ matrix.package }}"
-      - if: github.ref == 'refs/heads/main' && matrix.package == 'yuki-xtask'
-        uses: ./.github/actions/rust-deps-cache
+      - if: github.ref == 'refs/heads/main' && matrix.package == 'xtask'
+        uses: Yuki-Nagori/yuki-kit/.github/actions/rust-deps-cache@d75a4471f40876369ce7ed89278356dd8af50a43
         with:
           profile: ci-test
           mode: save
@@ -179,29 +179,5 @@ jobs:
     timeout-minutes: 30
     steps:
       - *checkout
-      - uses: ./.github/actions/project-toolchain
+      - uses: Yuki-Nagori/yuki-kit/.github/actions/project-toolchain@d75a4471f40876369ce7ed89278356dd8af50a43
       - run: cargo ub-check
-
-  credentials:
-    needs: scope
-    if: contains(fromJSON(needs.scope.outputs.packages), 'yuki-platform')
-    strategy:
-      fail-fast: false
-      matrix:
-        runner: [ubuntu-24.04, windows-2025, macos-26]
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 20
-    steps:
-      - *checkout
-      - uses: ./.github/actions/project-toolchain
-      - run: 'cargo test --locked -p yuki-platform --features credentials --lib credentials::'
-      - if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y gnome-keyring dbus-daemon
-          dbus-run-session -- bash -eu -c '
-            printf "%s" ephemeral | gnome-keyring-daemon --unlock --components=secrets
-            cargo test --locked -p yuki-platform --features credentials --lib credentials::tests::temporary_system_entry -- --ignored --exact
-          '
-      - if: runner.os != 'Linux'
-        run: cargo test --locked -p yuki-platform --features credentials --lib credentials::tests::temporary_system_entry -- --ignored --exact

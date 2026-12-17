@@ -11,11 +11,11 @@
 ## 编码规则
 
 - workspace Rust lint 将 `warnings` 设为错误；Clippy 禁止 `unwrap_used` 和 `expect_used`。业务和外部输入路径用 `Result` 表达可恢复失败，在调用边界补足上下文。测试中也优先检查错误，只有明确不可恢复的测试夹具断言才使用显式 panic。
-- workspace `unsafe_code = "forbid"`。`yuki-platform` 对平台实现设为 `deny`，少量已审查模块通过模块级 `#[allow(unsafe_code)]` 开放窄边界。除获准边界外不得新增 `unsafe`；新增例外需说明调用理由、限制作用域，并为每个 unsafe 块提供 `// SAFETY:` 依据。不得无依据实现 `Send` / `Sync`。
+- workspace `unsafe_code = "forbid"`。
 - 错误类型应保留调用方需要判断的结构；不要为统一返回类型而丢失操作、路径或底层错误信息。路径使用 `Path` / `PathBuf`，不假定系统路径均可无损转换为 UTF-8。
 - 类型和模块采用 Rust 常规命名：类型、trait、枚举使用 `PascalCase`；模块、函数和变量使用 `snake_case`。公共 API 采用标准库类型或 kit 自有契约，不暴露消费仓领域模型。
 - 可选能力使用默认关闭的 Cargo feature，并按实际平台声明依赖。默认 feature 保持最小；调整 feature 时检查依赖解析图及目标平台行为。
-- crate 名称和依赖边遵循[分层与依赖](layering.md)。`yuki-agent-core`、`cae-mesh`、`yuki-platform`、`yuki-xtask` 与 `xtask` 的职责以[架构说明](../architecture/README.md)和各 crate 文档为准。
+- crate 名称和依赖边遵循[分层与依赖](layering.md)。`cae-mesh` 与 `xtask` 的职责以[架构说明](../architecture/README.md)和各 crate 文档为准。
 
 ## 验证入口
 
