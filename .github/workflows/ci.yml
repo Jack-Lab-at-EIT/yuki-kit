@@ -45,7 +45,7 @@ jobs:
         with:
           fetch-depth: 2
           persist-credentials: false
-      - uses: Yuki-Nagori/yuki-kit/.github/actions/project-toolchain@e286e61151b27d71b84fc888aee8e7a72a40de90
+      - uses: Yuki-Nagori/yuki-kit/.github/actions/project-toolchain@68cf9869e3d59fe74c8d3a3da5dca7ac5ece9ed1
       - id: plan
         shell: bash
         env:
@@ -71,7 +71,7 @@ jobs:
         with:
           persist-credentials: false
       - id: rust
-        uses: Yuki-Nagori/yuki-kit/.github/actions/project-toolchain@e286e61151b27d71b84fc888aee8e7a72a40de90
+        uses: Yuki-Nagori/yuki-kit/.github/actions/project-toolchain@68cf9869e3d59fe74c8d3a3da5dca7ac5ece9ed1
         with:
           components: rustfmt
       - id: cache
@@ -115,7 +115,7 @@ jobs:
     timeout-minutes: 30
     steps:
       - *checkout
-      - uses: Yuki-Nagori/yuki-kit/.github/actions/project-toolchain@e286e61151b27d71b84fc888aee8e7a72a40de90
+      - uses: Yuki-Nagori/yuki-kit/.github/actions/project-toolchain@68cf9869e3d59fe74c8d3a3da5dca7ac5ece9ed1
         with:
           components: clippy
       - id: cache
@@ -143,7 +143,7 @@ jobs:
     timeout-minutes: 45
     steps: &tests
       - *checkout
-      - uses: Yuki-Nagori/yuki-kit/.github/actions/project-toolchain@e286e61151b27d71b84fc888aee8e7a72a40de90
+      - uses: Yuki-Nagori/yuki-kit/.github/actions/project-toolchain@68cf9869e3d59fe74c8d3a3da5dca7ac5ece9ed1
       - id: cache
         uses: Yuki-Nagori/yuki-kit/.github/actions/rust-deps-cache@e286e61151b27d71b84fc888aee8e7a72a40de90
         with:
@@ -179,5 +179,5 @@ jobs:
     timeout-minutes: 30
     steps:
       - *checkout
-      - uses: Yuki-Nagori/yuki-kit/.github/actions/project-toolchain@e286e61151b27d71b84fc888aee8e7a72a40de90
+      - uses: Yuki-Nagori/yuki-kit/.github/actions/project-toolchain@68cf9869e3d59fe74c8d3a3da5dca7ac5ece9ed1
       - run: cargo ub-check
