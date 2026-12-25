@@ -75,7 +75,7 @@ jobs:
         with:
           components: rustfmt
       - id: cache
-        uses: Yuki-Nagori/yuki-kit/.github/actions/rust-deps-cache@e286e61151b27d71b84fc888aee8e7a72a40de90
+        uses: Yuki-Nagori/yuki-kit/.github/actions/rust-deps-cache@68cf9869e3d59fe74c8d3a3da5dca7ac5ece9ed1
         with:
           profile: ci-check
       - run: cargo format --check
@@ -95,7 +95,7 @@ jobs:
           mode: save
           cache-hit: ${{ steps.deny.outputs.cache-hit }}
       - if: github.ref == 'refs/heads/main'
-        uses: Yuki-Nagori/yuki-kit/.github/actions/rust-deps-cache@e286e61151b27d71b84fc888aee8e7a72a40de90
+        uses: Yuki-Nagori/yuki-kit/.github/actions/rust-deps-cache@68cf9869e3d59fe74c8d3a3da5dca7ac5ece9ed1
         with:
           profile: ci-check
           mode: save
@@ -119,13 +119,13 @@ jobs:
         with:
           components: clippy
       - id: cache
-        uses: Yuki-Nagori/yuki-kit/.github/actions/rust-deps-cache@e286e61151b27d71b84fc888aee8e7a72a40de90
+        uses: Yuki-Nagori/yuki-kit/.github/actions/rust-deps-cache@68cf9869e3d59fe74c8d3a3da5dca7ac5ece9ed1
         with:
           profile: ci-lint
       - run: cargo lint clippy --package "${{ matrix.package }}" --check
       # main 全量矩阵中仅由仓库 CLI 发布每个宿主的缓存。
       - if: github.ref == 'refs/heads/main' && matrix.package == 'xtask'
-        uses: Yuki-Nagori/yuki-kit/.github/actions/rust-deps-cache@e286e61151b27d71b84fc888aee8e7a72a40de90
+        uses: Yuki-Nagori/yuki-kit/.github/actions/rust-deps-cache@68cf9869e3d59fe74c8d3a3da5dca7ac5ece9ed1
         with:
           profile: ci-lint
           mode: save
@@ -145,12 +145,12 @@ jobs:
       - *checkout
       - uses: Yuki-Nagori/yuki-kit/.github/actions/project-toolchain@e286e61151b27d71b84fc888aee8e7a72a40de90
       - id: cache
-        uses: Yuki-Nagori/yuki-kit/.github/actions/rust-deps-cache@e286e61151b27d71b84fc888aee8e7a72a40de90
+        uses: Yuki-Nagori/yuki-kit/.github/actions/rust-deps-cache@68cf9869e3d59fe74c8d3a3da5dca7ac5ece9ed1
         with:
           profile: ci-test
       - run: cargo test-rust "${{ matrix.package }}"
       - if: github.ref == 'refs/heads/main' && matrix.package == 'xtask'
-        uses: Yuki-Nagori/yuki-kit/.github/actions/rust-deps-cache@e286e61151b27d71b84fc888aee8e7a72a40de90
+        uses: Yuki-Nagori/yuki-kit/.github/actions/rust-deps-cache@68cf9869e3d59fe74c8d3a3da5dca7ac5ece9ed1
         with:
           profile: ci-test
           mode: save
