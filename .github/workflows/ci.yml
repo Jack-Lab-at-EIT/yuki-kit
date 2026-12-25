@@ -83,13 +83,13 @@ jobs:
       - run: cargo hooks check
       - id: deny
         if: runner.os == 'Linux'
-        uses: Yuki-Nagori/yuki-kit/.github/actions/cargo-tool-cache@e286e61151b27d71b84fc888aee8e7a72a40de90
+        uses: Yuki-Nagori/yuki-kit/.github/actions/cargo-tool-cache@68cf9869e3d59fe74c8d3a3da5dca7ac5ece9ed1
         with:
           tool: cargo-deny
       - if: runner.os == 'Linux'
         run: cargo dependency-audit
       - if: runner.os == 'Linux' && github.ref == 'refs/heads/main'
-        uses: Yuki-Nagori/yuki-kit/.github/actions/cargo-tool-cache@e286e61151b27d71b84fc888aee8e7a72a40de90
+        uses: Yuki-Nagori/yuki-kit/.github/actions/cargo-tool-cache@68cf9869e3d59fe74c8d3a3da5dca7ac5ece9ed1
         with:
           tool: cargo-deny
           mode: save
