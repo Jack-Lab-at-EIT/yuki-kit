@@ -194,10 +194,13 @@ fn run_test_plan(project: &Project, args: &[String]) -> Result {
             false,
         ),
         [flag] if flag == "--force-full" => (Vec::new(), true),
-        _ => (
-            test_scope::collect_changed_paths(project, parse_base_args(rest)?)?,
-            false,
-        ),
+        _ => {
+            let base = parse_base_args(rest)?.ok_or("缺少 CI 比较基线")?;
+            (
+                test_scope::collect_diff_paths(project, base, "HEAD")?,
+                false,
+            )
+        }
     };
     let mut output = io::stdout().lock();
     let plan = test_scope::write_ci_plan(project, &paths, force_full, &mut output)?;

@@ -66,9 +66,9 @@ checksum = "3bd1574e617a9a6c1f8f8181bd7e841e1f20e4277607ef28945765188d6284d4"
 
 [[package]]
 name = "libc"
-version = "0.2.191"
+version = "0.2.192"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
+checksum = "8cccbe505377e09edd634cc071be482879f2a2c6e8503a71693da34dba924308"
 
 [[package]]
 name = "memchr"
@@ -149,6 +149,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "shlex"
+version = "2.0.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f8fadd59c855ef2080decdef8ff161eb6661b86933c9d82e5ba29dc602a55aba"
+
+[[package]]
 name = "syn"
 version = "3.0.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -181,16 +187,17 @@ dependencies = [
 [[package]]
 name = "yuki-platform"
 version = "0.1.0"
-source = "git+https://github.com/Yuki-Nagori/yuki-kit?rev=e286e61151b27d71b84fc888aee8e7a72a40de90#e286e61151b27d71b84fc888aee8e7a72a40de90"
+source = "git+https://github.com/Yuki-Nagori/yuki-kit?rev=87d4c45ce5175eebbee6415381dc9d94158e781b#87d4c45ce5175eebbee6415381dc9d94158e781b"
 
 [[package]]
 name = "yuki-xtask"
 version = "0.1.0"
-source = "git+https://github.com/Yuki-Nagori/yuki-kit?rev=e286e61151b27d71b84fc888aee8e7a72a40de90#e286e61151b27d71b84fc888aee8e7a72a40de90"
+source = "git+https://github.com/Yuki-Nagori/yuki-kit?rev=87d4c45ce5175eebbee6415381dc9d94158e781b#87d4c45ce5175eebbee6415381dc9d94158e781b"
 dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "shlex",
  "yuki-platform",
 ]
 

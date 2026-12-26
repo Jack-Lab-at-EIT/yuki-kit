@@ -1,14 +1,14 @@
 # 消费者迁移
 
-`yuki-agent-core`、`yuki-agent-providers`、`yuki-platform` 和 `yuki-xtask` 从公开上游 [Yuki-Nagori/yuki-kit](https://github.com/Yuki-Nagori/yuki-kit/tree/e286e61151b27d71b84fc888aee8e7a72a40de90) 直接获取。
+`yuki-agent-core`、`yuki-agent-providers`、`yuki-platform` 和 `yuki-xtask` 从公开上游 [Yuki-Nagori/yuki-kit](https://github.com/Yuki-Nagori/yuki-kit/tree/87d4c45ce5175eebbee6415381dc9d94158e781b) 直接获取。
 
 在消费工作区的 `workspace.dependencies` 中将这四个包的 Git 来源改为以下固定提交，保留所需 feature。成员继续使用 `workspace = true`。
 
 ```toml
-yuki-agent-core = { git = "https://github.com/Yuki-Nagori/yuki-kit", rev = "e286e61151b27d71b84fc888aee8e7a72a40de90" }
-yuki-agent-providers = { git = "https://github.com/Yuki-Nagori/yuki-kit", rev = "e286e61151b27d71b84fc888aee8e7a72a40de90" }
-yuki-platform = { git = "https://github.com/Yuki-Nagori/yuki-kit", rev = "e286e61151b27d71b84fc888aee8e7a72a40de90" }
-yuki-xtask = { git = "https://github.com/Yuki-Nagori/yuki-kit", rev = "e286e61151b27d71b84fc888aee8e7a72a40de90" }
+yuki-agent-core = { git = "https://github.com/Yuki-Nagori/yuki-kit", rev = "87d4c45ce5175eebbee6415381dc9d94158e781b" }
+yuki-agent-providers = { git = "https://github.com/Yuki-Nagori/yuki-kit", rev = "87d4c45ce5175eebbee6415381dc9d94158e781b" }
+yuki-platform = { git = "https://github.com/Yuki-Nagori/yuki-kit", rev = "87d4c45ce5175eebbee6415381dc9d94158e781b" }
+yuki-xtask = { git = "https://github.com/Yuki-Nagori/yuki-kit", rev = "87d4c45ce5175eebbee6415381dc9d94158e781b" }
 ```
 
 上游 `yuki-agent-providers` 默认启用 `openai` 和 `deepseek`。若消费方使用 `default-features = false`，需显式启用所需协议。

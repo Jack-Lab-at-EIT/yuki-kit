@@ -21,6 +21,7 @@ fn main() -> Result {
         return Ok(());
     }
     check_plans()?;
+    check_commit_range()?;
     check_dispatch()
 }
 
@@ -88,6 +89,68 @@ fn check_plans() -> Result {
             );
         }
     }
+    Ok(())
+}
+
+// 独立 Git 仓库提供提交树，Cargo 元数据仍来自真实工作区。
+fn check_commit_range() -> Result {
+    let dir = Staging::create(&env::temp_dir(), "yuki-range")?;
+    // Git hook 可能导出调用仓库的索引和对象目录，夹具只能读写临时仓库。
+    let isolated = |program: &str| {
+        let mut command = Command::new(program);
+        for (key, _) in env::vars_os() {
+            if key.as_encoded_bytes().starts_with(b"GIT_") {
+                command.env_remove(key);
+            }
+        }
+        command
+            .env("GIT_DIR", dir.path().join(".git"))
+            .env("GIT_WORK_TREE", dir.path());
+        command
+    };
+    let git = |args: &[&str]| -> Result {
+        let output = isolated("git")
+            .current_dir(dir.path())
+            .args([
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.org",
+                "-c",
+                "commit.gpgsign=false",
+                "-c",
+                "core.hooksPath=.disabled-hooks",
+            ])
+            .args(args)
+            .output()?;
+        assert!(output.status.success(), "{args:?}: {output:?}");
+        Ok(())
+    };
+    git(&["init"])?;
+    git(&["commit", "--allow-empty", "-m", "base"])?;
+    fs::write(dir.path().join("README.md"), "docs")?;
+    git(&["add", "README.md"])?;
+    git(&["commit", "-m", "docs"])?;
+    fs::write(dir.path().join("Cargo.toml"), "pending")?;
+    git(&["add", "Cargo.toml"])?;
+
+    let plan = |base: &str| {
+        isolated(env!("CARGO_BIN_EXE_xtask"))
+            .args(["test-plan", "--ci", "--base", base])
+            .output()
+    };
+    for (base, expected) in [
+        ("HEAD~1", ["changed_files=1", "docs_only=true"]),
+        ("HEAD", ["changed_files=0", "full_scope=true"]),
+    ] {
+        let output = plan(base)?;
+        assert!(output.status.success(), "{output:?}");
+        let stdout = String::from_utf8(output.stdout)?;
+        for line in expected {
+            assert!(stdout.lines().any(|actual| actual == line), "{stdout}");
+        }
+    }
+    assert!(!plan("missing-ref")?.status.success());
     Ok(())
 }
 
