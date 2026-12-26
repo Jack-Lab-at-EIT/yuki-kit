@@ -50,6 +50,7 @@
 | 044 | [复用上游通用库](task/044-upstream-kit.md) | done | 043 |
 | 045 | [网格质量、路径与面配对优化](task/045-mesh-performance.md) | done | 040 |
 | 046 | [同步上游 Windows 诊断测试修订](task/046-sync-upstream.md) | done | 044 |
+| 047 | [升级 Rust 与上游选测接口](task/047-sync-rust-and-ci.md) | done | 046 |
 
 ## 状态
 
