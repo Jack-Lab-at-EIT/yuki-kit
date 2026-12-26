@@ -22,6 +22,12 @@ const COVERAGE_BASELINE_PCT: f64 = 85.0;
 const LAYERING_POLICY: LayeringPolicy = LayeringPolicy {
     layers: &[
         LayerSpec {
+            package: "cae-material",
+            rank: 1,
+            allowed: &[],
+            zero_required_dependencies: true,
+        },
+        LayerSpec {
             package: "cae-mesh",
             rank: 1,
             allowed: &[],
@@ -40,7 +46,7 @@ const LAYERING_POLICY: LayeringPolicy = LayeringPolicy {
 };
 
 const MIRI_SPEC: MiriSpec<'static> = MiriSpec {
-    lib_packages: &["cae-mesh"],
+    lib_packages: &["cae-material", "cae-mesh"],
     bin_targets: &[],
 };
 

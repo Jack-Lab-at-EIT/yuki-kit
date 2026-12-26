@@ -13,6 +13,6 @@ yuki-xtask = { git = "https://github.com/Yuki-Nagori/yuki-kit", rev = "87d4c45ce
 
 上游 `yuki-agent-providers` 默认启用 `openai` 和 `deepseek`。若消费方使用 `default-features = false`，需显式启用所需协议。
 
-更新锁文件，检查 `cargo metadata --locked` 的来源和 feature，并运行受影响测试。共享 Actions 同样固定到上述提交。当前仓库的 `cae-mesh` 仍由本仓库提供。
+更新锁文件，检查 `cargo metadata --locked` 的来源和 feature，并运行受影响测试。共享 Actions 同样固定到上述提交。`cae-material` 和 `cae-mesh` 由本仓库提供，可分别依赖。
 
 升级时同步检查消费仓的 Git 来源白名单、按提交选测的规则和缓存键。分别核对两个仓库的完整提交，避免将同名仓库视为同一来源。保持 Agent 内核与协议库来自同一提交，以便共享类型。验证失败时一起恢复清单、锁文件、Actions 和调用代码。

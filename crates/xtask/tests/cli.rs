@@ -29,6 +29,16 @@ fn check_plans() -> Result {
     for (args, input, expected) in [
         (
             &[][..],
+            "crates/cae-material/src/lib.rs\n",
+            &[
+                "changed_files=1",
+                "packages_l1=[\"cae-material\"]",
+                "packages_l2=[]",
+                "miri=true",
+            ][..],
+        ),
+        (
+            &[][..],
             "crates/cae-mesh/src/lib.rs\n",
             &[
                 "changed_files=1",
@@ -63,7 +73,7 @@ fn check_plans() -> Result {
             &[
                 "full_scope=true",
                 "packages_l1=[]",
-                "packages_l2=[\"cae-mesh\",\"xtask\"]",
+                "packages_l2=[\"cae-material\",\"cae-mesh\",\"xtask\"]",
                 "miri=true",
             ],
         ),

@@ -55,6 +55,8 @@
 | 049 | [网格库全量评审与优化](task/049-mesh-review.md) | done | 048 |
 | 050 | [提取曲面场加权、四面体体积和连通分量种子](task/050-mesh-fields-and-components.md) | done | 049 |
 | 051 | [网格场与连通分量优化](task/051-mesh-fields-review.md) | done | 050 |
+| 052 | [材料物性计算](task/052-material-properties.md) | done | 无 |
+| 053 | [材料物性计算评审与优化](task/053-material-review.md) | done | 052 |
 
 ## 状态
 
