@@ -56,6 +56,7 @@ fn shared_edge_does_not_connect_regions_and_each_region_needs_a_source() -> Resu
     points.push([0., -12., 0.]);
     let cells = [CELLS[0], [0, 1, 5, 4]];
     assert!(!is_face_connected_by(&points, &cells, |cell| *cell)?);
+    assert_eq!(face_components_by(&points, &cells, |cell| *cell)?, [0, 1]);
     let mut faces = boundary_faces(&points, &cells)?;
     faces.sort_unstable_by_key(|face| face.contains(&4) || face.contains(&5));
     let mut paths = TetPaths::new_by(&points, &cells, &faces, |cell| *cell, |face| *face)?;
@@ -144,6 +145,20 @@ fn cycle_can_close_without_reaching_another_component() -> Result<(), MeshError>
             connected
         );
     }
+    // 两个尚未相连的扇区在最后合并，夹在中间的独立单元只共用原点。
+    let tagged = [(9, cells[0]), (2, cells[4]), (9, cells[1]), (2, cells[2])];
+    assert_eq!(
+        face_components_by(&points, &tagged[..3], |cell| cell.1)?,
+        [0, 1, 2]
+    );
+    assert_eq!(
+        face_components_by(&points, &tagged, |cell| cell.1)?,
+        [0, 1, 0, 0]
+    );
+    assert_eq!(
+        face_components_by(&points, &cells[..4], |cell| *cell)?,
+        [0; 4]
+    );
     Ok(())
 }
 
@@ -153,6 +168,10 @@ fn oversized_records_do_not_panic_or_hide_boundary_errors() {
     let records = vec![(); usize::MAX];
     let cell = |_: &()| CELLS[0];
     let face = |_: &()| [1, 2, 3];
+    assert_eq!(
+        face_components_by(&POINTS, &records, cell),
+        Err(MeshError::NumericRange)
+    );
     assert_eq!(
         is_face_connected_by(&POINTS, &records, cell),
         Err(MeshError::NumericRange)
@@ -171,6 +190,10 @@ fn oversized_records_do_not_panic_or_hide_boundary_errors() {
 fn rejects_invalid_mesh_before_traversal() {
     let empty: &[Tet] = &[];
     assert_eq!(
+        face_components_by(&POINTS, empty, |cell| *cell),
+        Err(MeshError::EmptyMesh)
+    );
+    assert_eq!(
         is_face_connected_by(&POINTS, empty, |cell| *cell),
         Err(MeshError::EmptyMesh)
     );
@@ -186,6 +209,10 @@ fn rejects_invalid_mesh_before_traversal() {
         ([0, 1, 2, 4], MeshError::InvalidTet { cell: 1 }),
     ] {
         let cells = [CELLS[0], bad];
+        assert_eq!(
+            face_components_by(&POINTS, &cells, |cell| *cell),
+            Err(error)
+        );
         assert_eq!(
             is_face_connected_by(&POINTS, &cells, |cell| *cell),
             Err(error)
@@ -204,6 +231,10 @@ fn rejects_invalid_mesh_before_traversal() {
     }
     assert!(matches!(
         is_face_connected_by(&POINTS, &[CELLS[0]; 2], |cell| *cell),
+        Err(MeshError::InvalidIncidence { .. })
+    ));
+    assert!(matches!(
+        face_components_by(&POINTS, &[CELLS[0]; 2], |cell| *cell),
         Err(MeshError::InvalidIncidence { .. })
     ));
 }

@@ -1,6 +1,6 @@
 [package]
 name = "cae-mesh"
-description = "Geometry and quality of linear tetrahedra and topology of triangular surfaces"
+description = "Linear tetrahedron geometry, quality and connectivity, triangular surface topology and field averaging"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

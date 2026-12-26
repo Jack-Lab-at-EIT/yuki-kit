@@ -1,4 +1,7 @@
-//! 按无向边连接三角面。只比较节点编号，不依赖坐标或面绕序。
+//! 三角曲面的拓扑和面积加权。邻接只比较节点编号，加权需要坐标。
+
+mod weights;
+pub use weights::SurfaceWeights;
 
 use crate::{Face, MeshError};
 use std::collections::{HashMap, hash_map::Entry};

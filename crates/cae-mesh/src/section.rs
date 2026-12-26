@@ -198,7 +198,7 @@ fn normalize(normal: Point) -> Result<Point, MeshError> {
     if !normal.iter().all(|value| value.is_finite()) {
         return Err(MeshError::InvalidNormal);
     }
-    let scale = normal.into_iter().map(f64::abs).fold(0.0, f64::max);
+    let scale = crate::largest(normal);
     if scale == 0.0 {
         return Err(MeshError::InvalidNormal);
     }
@@ -418,8 +418,8 @@ fn triangle_orientation(a: Point, b: Point, c: Point, normal: Point) -> Result<f
     if !first.iter().chain(&second).all(|value| value.is_finite()) {
         return Err(MeshError::NumericRange);
     }
-    let first_scale = first.iter().map(|value| value.abs()).fold(0.0, f64::max);
-    let second_scale = second.iter().map(|value| value.abs()).fold(0.0, f64::max);
+    let first_scale = crate::largest(first);
+    let second_scale = crate::largest(second);
     if first_scale == 0.0 || second_scale == 0.0 {
         return Ok(0.0);
     }

@@ -106,6 +106,7 @@ pub(crate) fn pair_faces<T>(
     nodes: impl Fn(&T) -> Tet,
     boundary_len: usize,
     mut cancelled: impl FnMut() -> bool,
+    mut validate: impl FnMut(&[Point], Tet, usize) -> Result<(), MeshError>,
     mut connect: impl FnMut(Face, Slot, Slot) -> Result<(), MeshError>,
 ) -> Result<Exterior, MeshError> {
     if cells.is_empty() {
@@ -148,7 +149,7 @@ pub(crate) fn pair_faces<T>(
     for (index, item) in cells.iter().enumerate() {
         checkpoint(index, &mut cancelled)?;
         let cell = nodes(item);
-        validate_cell(points, cell, index)?;
+        validate(points, cell, index)?;
         for (side, face) in oriented_faces(cell).into_iter().enumerate() {
             let current = Slot(
                 std::num::NonZeroUsize::new(index * 4 + side + 1).ok_or(MeshError::NumericRange)?,
@@ -207,6 +208,7 @@ fn collect_exterior<T, F>(
         &nodes,
         0,
         || false,
+        validate_cell,
         |_, a, b| {
             for slot in [a, b] {
                 masks[slot.cell()] &= !(1 << slot.side());
@@ -298,6 +300,7 @@ pub fn orient_boundary_by<T, F>(
         &nodes,
         boundary.len(),
         || false,
+        validate_cell,
         |_, _, _| Ok(()),
     )?;
     let mut oriented = Vec::with_capacity(boundary.len().min(faces.count()));

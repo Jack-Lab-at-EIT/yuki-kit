@@ -7,58 +7,9 @@ use crate::{
 use std::cmp::Ordering;
 use std::collections::BinaryHeap;
 
-/// 判断所有单元能否经共享三角面互达。仅共边或共点不算连通。
-///
-/// # Errors
-/// 空网格、无效单元、不一致的共享面或单元数量超出容量时返回错误。节点访问器须稳定。
-pub fn is_face_connected_by<T>(
-    points: &[Point],
-    cells: &[T],
-    nodes: impl Fn(&T) -> Tet,
-) -> Result<bool, MeshError> {
-    // 根存分量大小的负值，其他位置存父节点。分配成功保证单元号和大小均能用 isize 表示。
-    let mut links = Vec::<isize>::new();
-    links
-        .try_reserve_exact(cells.len())
-        .map_err(|_| MeshError::NumericRange)?;
-    links.resize(cells.len(), -1);
-    let mut components = cells.len();
-    pair_faces(
-        points,
-        cells,
-        nodes,
-        0,
-        || false,
-        |_, a, b| {
-            let mut a = component_root(&mut links, a.cell());
-            let mut b = component_root(&mut links, b.cell());
-            if a != b {
-                // 小分量挂到大分量，闭环上的重复连通不再扣减分量数。
-                if links[a] > links[b] {
-                    std::mem::swap(&mut a, &mut b);
-                }
-                links[a] += links[b];
-                links[b] = a as isize;
-                components -= 1;
-            }
-            Ok(())
-        },
-    )?;
-    Ok(components == 1)
-}
-
-// 查找时将节点直接连向祖父，后续共享面只需沿压缩后的路径查找。
-fn component_root(links: &mut [isize], mut cell: usize) -> usize {
-    while links[cell] >= 0 {
-        let parent = links[cell] as usize;
-        if links[parent] < 0 {
-            return parent;
-        }
-        links[cell] = links[parent];
-        cell = links[cell] as usize;
-    }
-    cell
-}
+mod components;
+pub(crate) use components::component_forest;
+pub use components::{face_components_by, is_face_connected_by};
 
 #[derive(Clone, Copy)]
 struct Step {
@@ -153,6 +104,7 @@ impl TetPaths {
             &nodes,
             boundary.len(),
             &mut cancelled,
+            crate::validate_cell,
             |face, a, b| {
                 let length = finite(segment(a, face)? + segment(b, face)?)?;
                 neighbors[a.cell()][a.side()] = Step {
