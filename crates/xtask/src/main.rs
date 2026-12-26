@@ -34,6 +34,12 @@ const LAYERING_POLICY: LayeringPolicy = LayeringPolicy {
             zero_required_dependencies: true,
         },
         LayerSpec {
+            package: "cae-post",
+            rank: 1,
+            allowed: &[],
+            zero_required_dependencies: true,
+        },
+        LayerSpec {
             package: "xtask",
             rank: 3,
             allowed: &[],
@@ -46,7 +52,7 @@ const LAYERING_POLICY: LayeringPolicy = LayeringPolicy {
 };
 
 const MIRI_SPEC: MiriSpec<'static> = MiriSpec {
-    lib_packages: &["cae-material", "cae-mesh"],
+    lib_packages: &["cae-material", "cae-mesh", "cae-post"],
     bin_targets: &[],
 };
 

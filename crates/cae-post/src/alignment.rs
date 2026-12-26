@@ -1,0 +1,472 @@
+//! 加权三维位移拟合。输入为一一对应的参考点和位移，不需要单元或表面信息。
+mod rotation;
+use std::fmt;
+
+/// 三维直角坐标，分量依次为 x、y、z。
+pub type Vector = [f64; 3];
+
+/// 要从位移中扣除的整体运动。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    /// 平移和旋转。允许平面点集。
+    Rigid,
+    /// 平移、旋转和正的均匀缩放。要求互协方差有完整的三维支撑。
+    Similarity,
+}
+
+/// 表达残余位移的坐标系。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Frame {
+    /// 保持变形后观测到的方向。
+    Deformed,
+    /// 用拟合旋转的转置转回参考方向，不改变残差长度。
+    Reference,
+}
+
+/// 拟合或求残差时的错误。样本编号从零开始。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Error {
+    /// 坐标、位移和可选权重数组未对齐。
+    LengthMismatch,
+    /// 坐标或位移含非有限分量。
+    InvalidSample { index: usize },
+    /// 权重为负或非有限。
+    InvalidWeight { index: usize },
+    /// 有效样本不足，或互协方差不满足所选模式的秩要求。
+    Degenerate,
+    /// 三维拟合发生镜像翻转。
+    Reflection,
+    /// 正交迭代未在上限内收敛。
+    NoConvergence,
+    /// 向量差、缩放或结果超出数值范围。
+    NumericRange,
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::LengthMismatch => f.write_str("point, displacement and weight lengths differ"),
+            Self::InvalidSample { index } => {
+                write!(f, "nonfinite point or displacement at {index}")
+            }
+            Self::InvalidWeight { index } => write!(f, "invalid weight at {index}"),
+            Self::Degenerate => f.write_str("insufficient independent directions for alignment"),
+            Self::Reflection => f.write_str("alignment would reverse orientation"),
+            Self::NoConvergence => f.write_str("alignment did not converge"),
+            Self::NumericRange => f.write_str("alignment outside numeric range"),
+        }
+    }
+}
+impl std::error::Error for Error {}
+
+/// 只保存整体运动，可用于同一坐标系下的任意观测点。
+#[derive(Clone, Copy)]
+pub struct Fit {
+    rotation: [Vector; 3],
+    scale: f64,
+    anchor: Vector,
+    anchor_shift: Vector,
+    center: Vector,
+    shift: Vector,
+}
+
+impl Fit {
+    /// 从参考方向到变形方向的正旋转，按行存放。
+    pub fn rotation(&self) -> [Vector; 3] {
+        self.rotation
+    }
+
+    /// 整体缩放比。刚体模式恒为 1。
+    pub fn scale(&self) -> f64 {
+        self.scale
+    }
+
+    /// 在给定点扣除整体运动，返回指定坐标系中的残余位移。
+    ///
+    /// # Errors
+    /// 单点输入非有限时返回 [Error::InvalidSample]（编号 0），计算越界时返回 [Error::NumericRange]。
+    pub fn residual(
+        &self,
+        point: Vector,
+        displacement: Vector,
+        frame: Frame,
+    ) -> Result<Vector, Error> {
+        let x = sub(sub(point, self.anchor), self.center);
+        let u = sub(sub(displacement, self.anchor_shift), self.shift);
+        // 直接求 (sR − I)x，不把微小的位移加到远离原点的坐标上。
+        let rest: Vector = std::array::from_fn(|i| {
+            let mut row = self.rotation[i].map(|v| v * self.scale);
+            row[i] -= 1.;
+            u[i] - dot(row, x)
+        });
+        let result = match frame {
+            Frame::Deformed => rest,
+            Frame::Reference => std::array::from_fn(|i| dot(self.rotation.map(|row| row[i]), rest)),
+        };
+        // 所有输入分量都参与残差计算，非有限输入会传递到结果。
+        if result.into_iter().all(f64::is_finite) {
+            Ok(result)
+        } else {
+            check_sample(point, displacement, 0)?;
+            Err(Error::NumericRange)
+        }
+    }
+}
+
+fn dot(a: Vector, b: Vector) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+fn sub(a: Vector, b: Vector) -> Vector {
+    std::array::from_fn(|i| a[i] - b[i])
+}
+fn max_abs(a: Vector) -> f64 {
+    a.into_iter().map(f64::abs).fold(0., f64::max)
+}
+fn check_sample(p: Vector, u: Vector, index: usize) -> Result<(), Error> {
+    if p.into_iter().chain(u).all(f64::is_finite) {
+        Ok(())
+    } else {
+        Err(Error::InvalidSample { index })
+    }
+}
+fn finite(v: Vector) -> Result<Vector, Error> {
+    if v.into_iter().all(f64::is_finite) {
+        Ok(v)
+    } else {
+        Err(Error::NumericRange)
+    }
+}
+
+// 保留不同权重样本相加时舍入的低位。
+#[derive(Clone, Copy, Default)]
+struct Sum {
+    hi: f64,
+    lo: f64,
+}
+impl Sum {
+    fn add(&mut self, value: f64) {
+        let next = self.hi + value;
+        self.lo += if self.hi.abs() >= value.abs() {
+            (self.hi - next) + value
+        } else {
+            (value - next) + self.hi
+        };
+        self.hi = next;
+    }
+    fn value(self) -> f64 {
+        self.hi + self.lo
+    }
+}
+
+/// 以加权最小二乘拟合从参考点到变形点的整体运动。位移和参考坐标须同单位。
+/// 省略权重时各点等权。零权重样本仍校验有限性，但不参与拟合。
+///
+/// # Errors
+/// 拒绝长度不匹配、非有限样本、非法权重、秩不足和镜像。数值越界或未收敛时不返回部分解。
+pub fn fit(
+    points: &[Vector],
+    displacements: &[Vector],
+    weights: Option<&[f64]>,
+    mode: Mode,
+) -> Result<Fit, Error> {
+    if points.len() != displacements.len() || weights.is_some_and(|w| w.len() != points.len()) {
+        return Err(Error::LengthMismatch);
+    }
+    let samples = points.iter().copied().zip(displacements.iter().copied());
+    let Some(weights) = weights else {
+        // 等权时首点就是锚点，样本校验合并到求均值的一遍。
+        return solve(samples.map(|(p, u)| (p, u, 1.)), None, mode);
+    };
+    let weighted = samples.zip(weights).map(|((p, u), &w)| (p, u, w));
+    let mut anchor = ([0.; 3], [0.; 3], 0.);
+    for (i, (p, u, w)) in weighted.clone().enumerate() {
+        check_sample(p, u, i)?;
+        if !w.is_finite() || w < 0. {
+            return Err(Error::InvalidWeight { index: i });
+        }
+        if w > anchor.2 {
+            anchor = (p, u, w);
+        }
+    }
+    if anchor.2 == 0. {
+        return Err(Error::Degenerate);
+    }
+    solve(weighted.filter(|&(_, _, w)| w > 0.), Some(anchor), mode)
+}
+
+type Sample = (Vector, Vector, f64);
+
+fn solve(
+    samples: impl Iterator<Item = Sample> + Clone,
+    checked_anchor: Option<Sample>,
+    mode: Mode,
+) -> Result<Fit, Error> {
+    // 先平移到最大权重点附近，分别对参考坐标与位移求均值。
+    let (anchor, anchor_shift, max_weight) = checked_anchor
+        .or_else(|| samples.clone().next())
+        .ok_or(Error::Degenerate)?;
+    let offsets = |(p, u, w): Sample| (sub(p, anchor), sub(u, anchor_shift), w / max_weight);
+    let mut total = Sum::default();
+    let mut center = [Sum::default(); 3];
+    let mut shift = [Sum::default(); 3];
+    let (mut sx, mut sy) = (0_f64, 0_f64);
+    for (index, sample) in samples.clone().enumerate() {
+        if checked_anchor.is_none() {
+            let (p, u, _) = sample;
+            check_sample(p, u, index)?;
+        }
+        let (p, u, w) = offsets(sample);
+        // 正权重若在归一化中下溢，远处样本对二阶矩的贡献可能被抹去。
+        if !w.is_normal() {
+            return Err(Error::NumericRange);
+        }
+        total.add(w);
+        for i in 0..3 {
+            center[i].add(p[i] * w);
+            shift[i].add(u[i] * w);
+        }
+        sx = sx.max(max_abs(p));
+        sy = sy.max(max_abs(std::array::from_fn(|i| p[i] + u[i])));
+    }
+    if !sx.is_finite() || !sy.is_finite() {
+        return Err(Error::NumericRange);
+    }
+    if sx == 0. || sy == 0. {
+        return Err(Error::Degenerate);
+    }
+    let mean = |s: Sum| s.value() / total.value();
+    let center = finite(center.map(mean))?;
+    let shift = finite(shift.map(mean))?;
+    let mut covariance = [[Sum::default(); 3]; 3];
+    let mut spread = Sum::default();
+    let mut deformed_spread = Sum::default();
+    for (p, u, w) in samples.map(offsets) {
+        let x = sub(p, center);
+        let change = sub(u, shift);
+        let y = finite(std::array::from_fn(|i| (x[i] + change[i]) / sy))?;
+        let x = x.map(|v| v / sx);
+        spread.add(w * dot(x, x));
+        deformed_spread.add(w * dot(y, y));
+        for (row, y) in covariance.iter_mut().zip(y) {
+            for (entry, x) in row.iter_mut().zip(x) {
+                entry.add((w * y) * x);
+            }
+        }
+    }
+    let covariance = covariance.map(|row| row.map(Sum::value));
+    let spread = spread.value();
+    // 两侧都有空间跨度时，互协方差仍可能完全抵消。避免把舍入误差放大为旋转。
+    let magnitude = covariance.into_iter().map(max_abs).fold(0., f64::max);
+    let bound = spread.sqrt() * deformed_spread.value().sqrt();
+    if !bound.is_normal() || !magnitude.is_finite() {
+        return Err(Error::NumericRange);
+    }
+    if magnitude <= 16. * f64::EPSILON * bound {
+        return Err(Error::Degenerate);
+    }
+    let rotation = rotation::solve(covariance, magnitude, mode)?;
+    let scale = match mode {
+        Mode::Rigid => 1.,
+        Mode::Similarity => {
+            let projection: f64 = rotation
+                .into_iter()
+                .zip(covariance)
+                .map(|(r, c)| dot(r, c))
+                .sum();
+            let scale = (projection / spread) * (sy / sx);
+            if !scale.is_finite() || scale <= 0. {
+                return Err(Error::NumericRange);
+            }
+            scale
+        }
+    };
+    Ok(Fit {
+        rotation,
+        scale,
+        anchor,
+        anchor_shift,
+        center,
+        shift,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // 允许三阶矩阵正交化及回代累积的舍入误差。
+    fn close(actual: Vector, expected: Vector) {
+        assert!(
+            max_abs(sub(actual, expected)) < 1e-12,
+            "{actual:?} vs {expected:?}"
+        );
+    }
+
+    #[test]
+    fn residual_frames_preserve_local_bending() -> Result<(), Error> {
+        // 立方体绕 z 轴转 90°、放大两倍后叠加与线性运动正交的局部位移。
+        let points: [Vector; 8] =
+            std::array::from_fn(|i| [1, 2, 4].map(|mask| if i & mask == 0 { -1. } else { 1. }));
+        let shifts =
+            points.map(|[x, y, z]| [-2. * y + 3. - x, 2. * x + 0.125 * x * y - 2. - y, z + 4.]);
+        let motion = fit(&points, &shifts, None, Mode::Similarity)?;
+        assert!((motion.scale() - 2.).abs() < 1e-12);
+        for (p, u) in points.into_iter().zip(shifts) {
+            let bend = 0.125 * p[0] * p[1];
+            close(motion.residual(p, u, Frame::Deformed)?, [0., bend, 0.]);
+            close(motion.residual(p, u, Frame::Reference)?, [bend, 0., 0.]);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn weighted_oblique_motion_is_unit_independent() -> Result<(), Error> {
+        for unit in [1e-150, 1., 1e150] {
+            let points = [
+                [0., 0., 0.],
+                [1., 0., 0.],
+                [0., 2., 0.],
+                [0., 0., 3.],
+                [2., 1., 4.],
+                [0.; 3],
+            ]
+            .map(|p| p.map(|x| x * unit));
+            let mut shifts =
+                points.map(|[x, y, z]| [z - x, 0.6 * x - 1.8 * y, 0.8 * x + 0.6 * y - z]);
+            // 两次原点观测的加权平均为零，下标 4 未参与拟合。
+            shifts[0][0] = 3. * unit;
+            shifts[5][0] = -unit;
+            let weights = [1., 2., 5., 6., 0., 3.].map(|w| w * 1e307);
+            shifts[4] = [f64::MAX; 3];
+            let motion = fit(&points, &shifts, Some(&weights), Mode::Similarity)?;
+            assert!((motion.scale() - 1.).abs() < 1e-12);
+            for (row, want) in
+                motion
+                    .rotation()
+                    .into_iter()
+                    .zip([[0., 0., 1.], [0.6, -0.8, 0.], [0.8, 0.6, 0.]])
+            {
+                close(row, want);
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn rigid_plane_keeps_expansion_far_from_origin() -> Result<(), Error> {
+        let local = [[1., 1., 0.], [-1., 1., 0.], [-1., -1., 0.], [1., -1., 0.]];
+        let points = local.map(|p| p.map(|v| v + 1e15));
+        let shifts = local.map(|p| p.map(|v| v * 0.001 + 3.));
+        let motion = fit(&points, &shifts, None, Mode::Rigid)?;
+        assert_eq!(motion.scale(), 1.);
+        close(
+            motion.residual(points[0], shifts[0], Frame::Reference)?,
+            [0.001, 0.001, 0.],
+        );
+        assert_eq!(
+            fit(&points, &shifts, None, Mode::Similarity).err(),
+            Some(Error::Degenerate)
+        );
+        assert_eq!(
+            motion.residual([f64::NAN; 3], [0.; 3], Frame::Reference),
+            Err(Error::InvalidSample { index: 0 })
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn uncorrelated_point_sets_have_no_resolvable_rotation() {
+        // 各轴变形后坐标为 [7, -8, 1]，均值和与原坐标的内积均为零。
+        let indices: [[usize; 3]; 27] = std::array::from_fn(|i| [i / 9, i / 3 % 3, i % 3]);
+        let points = indices.map(|p| p.map(|i| [0., 1., 8.][i]));
+        let shifts = indices.map(|p| p.map(|i| [7., -9., -7.][i]));
+        for mode in [Mode::Rigid, Mode::Similarity] {
+            assert_eq!(
+                fit(&points, &shifts, None, mode).err(),
+                Some(Error::Degenerate)
+            );
+        }
+    }
+
+    #[test]
+    fn implicit_weights_match_explicit_ones_and_keep_error_indices() -> Result<(), Error> {
+        let p = [[0.; 3], [1., 0., 0.], [0., 1., 0.], [0., 0., 1.]];
+        let mut u = p.map(|[x, y, z]| [y, -x, z]);
+        let equal = fit(&p, &u, None, Mode::Similarity)?;
+        let explicit = fit(&p, &u, Some(&[1.; 4]), Mode::Similarity)?;
+        for (row, expected) in equal.rotation().into_iter().zip(explicit.rotation()) {
+            close(row, expected);
+        }
+        assert!((equal.scale() - explicit.scale()).abs() < 1e-12);
+        for frame in [Frame::Reference, Frame::Deformed] {
+            assert_eq!(
+                equal.residual(p[1], [0., f64::INFINITY, 0.], frame),
+                Err(Error::InvalidSample { index: 0 })
+            );
+            assert_eq!(
+                equal.residual([f64::MAX; 3], [-f64::MAX; 3], frame),
+                Err(Error::NumericRange)
+            );
+        }
+        u[2][1] = f64::NAN;
+        assert_eq!(
+            fit(&p, &u, None, Mode::Rigid).err(),
+            Some(Error::InvalidSample { index: 2 })
+        );
+        assert_eq!(
+            fit(&[], &[], None, Mode::Rigid).err(),
+            Some(Error::Degenerate)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn identical_points_are_degenerate_even_if_shift_sum_overflows() {
+        let shifts = [[0.; 3], [f64::MAX, 0., 0.], [f64::MAX, 0., 0.]];
+        for weights in [None, Some(&[1.; 3][..])] {
+            assert_eq!(
+                fit(&[[0.; 3]; 3], &shifts, weights, Mode::Rigid).err(),
+                Some(Error::Degenerate)
+            );
+        }
+    }
+
+    #[test]
+    fn invalid_support_and_reflections_are_reported() {
+        let p = [[0.; 3], [1., 0., 0.], [0., 1., 0.], [0., 0., 1.]];
+        let u = [[0.; 3]; 4];
+        for mode in [Mode::Rigid, Mode::Similarity] {
+            let mirror = p.map(|[x, _, _]| [-2. * x, 0., 0.]);
+            assert_eq!(fit(&p, &mirror, None, mode).err(), Some(Error::Reflection));
+            for w in [[0.; 4], [1., 1., 0., 0.]] {
+                assert_eq!(fit(&p, &u, Some(&w), mode).err(), Some(Error::Degenerate));
+            }
+            let extreme = [1e308, 1e308, 1e308, 1e-16];
+            assert_eq!(
+                fit(&p, &u, Some(&extreme), mode).err(),
+                Some(Error::NumericRange)
+            );
+            for bad in [-1., f64::NAN, f64::INFINITY] {
+                assert_eq!(
+                    fit(&p, &u, Some(&[1., bad, 1., 1.]), mode).err(),
+                    Some(Error::InvalidWeight { index: 1 })
+                );
+            }
+            assert_eq!(
+                fit(&p, &u[..3], None, mode).err(),
+                Some(Error::LengthMismatch)
+            );
+            assert_eq!(
+                fit(&p, &u, Some(&[]), mode).err(),
+                Some(Error::LengthMismatch)
+            );
+            let mut invalid = u;
+            invalid[3][0] = f64::INFINITY;
+            assert_eq!(
+                fit(&p, &invalid, Some(&[1., 1., 1., 0.]), mode).err(),
+                Some(Error::InvalidSample { index: 3 })
+            );
+        }
+    }
+}
