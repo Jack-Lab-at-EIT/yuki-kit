@@ -53,6 +53,8 @@
 | 047 | [升级 Rust 与上游选测接口](task/047-sync-rust-and-ci.md) | done | 046 |
 | 048 | [提取三角面邻接与外表面来源](task/048-surface-topology.md) | done | 045 |
 | 049 | [网格库全量评审与优化](task/049-mesh-review.md) | done | 048 |
+| 050 | [提取曲面场加权、四面体体积和连通分量种子](task/050-mesh-fields-and-components.md) | done | 049 |
+| 051 | [网格场与连通分量优化](task/051-mesh-fields-review.md) | done | 050 |
 
 ## 状态
 

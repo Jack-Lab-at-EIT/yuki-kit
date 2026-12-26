@@ -1,0 +1,419 @@
+//! 复用三角面积在节点和面之间传递标量。
+
+use crate::{
+    Face, MeshError, Point, binary_exponent, binary_scale, checked_vertices, largest, norm, sub,
+};
+
+/// 借用三角面索引，按输入顺序缓存各面面积。移动节点后须重新构造。
+#[derive(Debug)]
+pub struct SurfaceWeights<'a> {
+    faces: &'a [Face],
+    point_count: usize,
+    areas: Vec<f64>,
+}
+
+impl<'a> SurfaceWeights<'a> {
+    /// 计算无向面积，只检查面引用的节点。允许空面集，重复的面各自贡献一次。
+    /// 如需核对拓扑，可另用 [super::neighbours]。
+    ///
+    /// # Errors
+    /// 节点越界、引用非有限坐标、重复节点、共线或计算超出数值范围时返回错误。
+    pub fn new(points: &[Point], faces: &'a [Face]) -> Result<Self, MeshError> {
+        let mut areas = Vec::with_capacity(faces.len());
+        for (triangle, &face) in faces.iter().enumerate() {
+            let mut vertices = checked_vertices(points, face, |node| {
+                MeshError::MissingTriangleNode { triangle, node }
+            })?;
+            // 以最长边的对顶点为原点，避免从远点观察时短边两端舍入到同一坐标。
+            // 用最大坐标差估计边长；先排序使等长时也不依赖输入绕序。
+            vertices.sort_unstable_by(|a, b| {
+                a[0].total_cmp(&b[0])
+                    .then_with(|| a[1].total_cmp(&b[1]))
+                    .then_with(|| a[2].total_cmp(&b[2]))
+            });
+            let [a, b, c] = vertices;
+            let ab = sub(b, a);
+            let ac = sub(c, a);
+            let bc = sub(c, b);
+            let (u, v) = if largest(ab) >= largest(ac).max(largest(bc)) {
+                (ac, bc)
+            } else if largest(ac) >= largest(bc) {
+                (ab, bc)
+            } else {
+                (ab, ac)
+            };
+            let area = triangle_area(u, v)?;
+            if area == 0. {
+                return Err(MeshError::InvalidTriangle { triangle });
+            }
+            areas.push(area);
+        }
+        Ok(Self {
+            faces,
+            point_count: points.len(),
+            areas,
+        })
+    }
+
+    /// 各面面积，单位为输入长度单位的平方。
+    pub fn areas(&self) -> &[f64] {
+        &self.areas
+    }
+
+    /// 将每个面的面积均分给三个节点，孤立节点分得零。
+    ///
+    /// # Errors
+    /// 单份面积下溢至零或节点分摊总量溢出时返回 [MeshError::NumericRange]。
+    pub fn point_areas(&self) -> Result<Vec<f64>, MeshError> {
+        let mut shares = vec![0.; self.point_count];
+        for (face, &area) in self.faces.iter().zip(&self.areas) {
+            let share = area / 3.;
+            if share == 0. {
+                return Err(MeshError::NumericRange);
+            }
+            for &node in face {
+                let amount = &mut shares[node as usize];
+                *amount += share;
+                if !amount.is_finite() {
+                    return Err(MeshError::NumericRange);
+                }
+            }
+        }
+        Ok(shares)
+    }
+
+    /// 将每面一个标量按面积加权平均到节点。跳过非有限面值，无贡献的节点返回 NaN。
+    ///
+    /// # Errors
+    /// 字段长度不等于面数，或参与平均的面积总和溢出时返回错误。
+    pub fn average_to_points(&self, values: &[f64]) -> Result<Vec<f64>, MeshError> {
+        check_length(self.faces.len(), values.len())?;
+        let mut result = vec![0.; self.point_count];
+        let valid = self
+            .faces
+            .iter()
+            .zip(&self.areas)
+            .zip(values)
+            .filter(|(_, value)| value.is_finite());
+        for ((face, &area), _) in valid.clone() {
+            for &node in face {
+                result[node as usize] += area;
+            }
+        }
+        let mut sums = vec![FieldSum::default(); self.point_count];
+        for ((face, &area), &value) in valid {
+            for &node in face {
+                let i = node as usize;
+                sums[i].add(value, area, result[i])?;
+            }
+        }
+        for (weight, sum) in result.iter_mut().zip(sums) {
+            *weight = if *weight == 0. {
+                f64::NAN
+            } else {
+                sum.value(*weight, 1.)
+            };
+        }
+        Ok(result)
+    }
+
+    /// 对逐节点线性标量场求面积平均。含非有限节点值的面整面跳过，无贡献时返回 None。
+    ///
+    /// # Errors
+    /// 字段长度不等于节点数，或参与平均的面积总和溢出时返回错误。
+    pub fn mean(&self, values: &[f64]) -> Result<Option<f64>, MeshError> {
+        check_length(self.point_count, values.len())?;
+        let valid = self
+            .faces
+            .iter()
+            .zip(&self.areas)
+            .filter_map(|(face, &area)| {
+                let v = face.map(|node| values[node as usize]);
+                v.iter().all(|x| x.is_finite()).then_some((area, v))
+            });
+        let weight = valid.clone().map(|(area, _)| area).sum::<f64>();
+        if weight == 0. {
+            return Ok(None);
+        }
+        let mut sum = FieldSum::default();
+        for (area, v) in valid {
+            // 三个节点分别贡献面积的三分之一。最后再除以三，避免面内
+            // 均值提前舍入，丢失跨面相消后仍应保留的小项。
+            for value in v {
+                sum.add(value, area, weight)?;
+            }
+        }
+        Ok(Some(sum.value(weight, 3.)))
+    }
+}
+
+fn check_length(expected: usize, actual: usize) -> Result<(), MeshError> {
+    if expected == actual {
+        Ok(())
+    } else {
+        Err(MeshError::FieldLength { expected, actual })
+    }
+}
+
+// 权重按总面积的二次幂缩放，使三次累加的总权重不超过 3/4，避免与大场值相乘时溢出。
+// Neumaier 补偿保留异号大数之间的小贡献。每节点仅需两个累加量。
+#[derive(Clone, Copy, Default)]
+struct FieldSum {
+    sum: f64,
+    correction: f64,
+}
+
+impl FieldSum {
+    fn normalized(area: f64, total: f64) -> f64 {
+        area / binary_scale(binary_exponent(total)) * 0.125
+    }
+
+    fn add(&mut self, value: f64, area: f64, total: f64) -> Result<(), MeshError> {
+        if !total.is_finite() {
+            return Err(MeshError::NumericRange);
+        }
+        let factor = Self::normalized(area, total);
+        // 面积跨越数百个数量级时，先作比值可能下溢，但乘上场值后仍可表示。
+        let (term, residual) = if factor < f64::MIN_POSITIVE {
+            let product = area * value;
+            let term = if product.is_finite() {
+                Self::normalized(product, total)
+            } else {
+                Self::normalized(value, total) * area
+            };
+            (term, 0.)
+        } else {
+            let term = value * factor;
+            (term, value.mul_add(factor, -term))
+        };
+        let next = self.sum + term;
+        let error = if self.sum.abs() >= term.abs() {
+            (self.sum - next) + term
+        } else {
+            (term - next) + self.sum
+        };
+        self.correction += error + residual;
+        self.sum = next;
+        Ok(())
+    }
+
+    fn value(self, total: f64, samples: f64) -> f64 {
+        ((self.sum + self.correction) / (Self::normalized(total, total) * samples))
+            .clamp(f64::MIN, f64::MAX)
+    }
+}
+
+fn area_normal(u: Point, v: Point) -> Point {
+    // 对近乎平行的边，两个乘积的舍入可能抹去整个叉积分量。
+    std::array::from_fn(|i| {
+        let j = (i + 1) % 3;
+        let k = (i + 2) % 3;
+        let p = u[k] * v[j];
+        u[j].mul_add(v[k], -p) - u[k].mul_add(v[j], -p)
+    })
+}
+
+fn triangle_area(u: Point, v: Point) -> Result<f64, MeshError> {
+    let magnitude = |normal: Point| {
+        if normal.iter().all(|v| v.is_finite()) {
+            norm(normal)
+        } else {
+            f64::INFINITY
+        }
+    };
+    let mut area = magnitude(area_normal(u, v)) * 0.5;
+    if !area.is_finite() {
+        // 叉积是面积的两倍，可能比最终结果先溢出。只缩小较长边以保留短边的低位。
+        let (long, short) = if largest(u) >= largest(v) {
+            (u, v)
+        } else {
+            (v, u)
+        };
+        area = magnitude(area_normal(long.map(|x| x * 0.25), short)) * 2.;
+    }
+    if !area.is_finite() {
+        return Err(MeshError::NumericRange);
+    }
+    if area == 0. {
+        // 叉积的三个分量分别等于以坐标轴为第三行的行列式。
+        // 只在面积消失时复核，区分共线和两个极短边相乘下溢。
+        for axis in 0..3 {
+            let mut basis = [0.; 3];
+            basis[axis] = 1.;
+            if crate::scaled_orientation([u, v, basis])? != 0. {
+                return Err(MeshError::NumericRange);
+            }
+        }
+    }
+    Ok(area)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // 右手系，坐标单位 mm。共享 x 轴上的边，两面面积分别为 1、3 mm²。
+    const POINTS: [Point; 5] = [[0.; 3], [2., 0., 0.], [0., 1., 0.], [0., 0., 3.], [5.; 3]];
+    const FACES: [Face; 2] = [[0, 1, 2], [1, 0, 3]];
+
+    #[test]
+    fn shares_conserve_area_and_project_piecewise_fields() -> Result<(), MeshError> {
+        let weights = SurfaceWeights::new(&POINTS, &FACES)?;
+        assert_eq!(weights.areas(), [1., 3.]);
+        let shares = weights.point_areas()?;
+        assert_eq!(shares, [4. / 3., 4. / 3., 1. / 3., 1., 0.]);
+        assert_eq!(shares.iter().sum::<f64>(), 4.);
+        let values = weights.average_to_points(&[2., 10.])?;
+        assert_eq!(&values[..4], &[8., 8., 2., 10.]);
+        assert!(values[4].is_nan());
+        assert_eq!(weights.mean(&[0., 0., 6., 30., 42.])?, Some(8.));
+        Ok(())
+    }
+
+    #[test]
+    fn missing_samples_exclude_their_whole_face() -> Result<(), MeshError> {
+        let weights = SurfaceWeights::new(&POINTS, &FACES)?;
+        let projected = weights.average_to_points(&[-2., f64::INFINITY])?;
+        assert_eq!(&projected[..3], &[-2.; 3]);
+        assert!(projected[3..].iter().all(|x| x.is_nan()));
+        assert_eq!(weights.mean(&[1., 1., 4., f64::NAN, 0.])?, Some(2.));
+        assert_eq!(weights.mean(&[f64::NEG_INFINITY, 1., 4., 6., 0.])?, None);
+        let empty = SurfaceWeights::new(&POINTS, &[])?;
+        assert_eq!(empty.mean(&[0.; 5])?, None);
+        assert_eq!(empty.point_areas()?, [0.; 5]);
+        assert!(empty.average_to_points(&[])?.iter().all(|x| x.is_nan()));
+        Ok(())
+    }
+
+    #[test]
+    fn invalid_geometry_and_field_lengths_are_located() -> Result<(), MeshError> {
+        for face in [[0, 0, 1], [0, 1, 2]] {
+            let mut points = POINTS;
+            points[2] = [3., 0., 0.];
+            assert_eq!(
+                SurfaceWeights::new(&points, &[FACES[1], face]).err(),
+                Some(MeshError::InvalidTriangle { triangle: 1 })
+            );
+        }
+        assert_eq!(
+            SurfaceWeights::new(&POINTS, &[[0, 1, 99]]).err(),
+            Some(MeshError::MissingTriangleNode {
+                triangle: 0,
+                node: 99
+            })
+        );
+        let mut points = POINTS;
+        points[4][2] = f64::INFINITY;
+        assert_eq!(
+            SurfaceWeights::new(&points, &[[0, 1, 4]]).err(),
+            Some(MeshError::NonFinitePoint { node: 4 })
+        );
+        let weights = SurfaceWeights::new(&points, &FACES)?;
+        assert_eq!(
+            weights.mean(&[1.; 6]),
+            Err(MeshError::FieldLength {
+                expected: 5,
+                actual: 6
+            })
+        );
+        assert_eq!(
+            weights.average_to_points(&[1.]),
+            Err(MeshError::FieldLength {
+                expected: 2,
+                actual: 1
+            })
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn weighted_values_need_not_fit_an_unscaled_sum() -> Result<(), MeshError> {
+        let weights = SurfaceWeights::new(&POINTS, &FACES)?;
+        let large = f64::MAX;
+        let projected = weights.average_to_points(&[large, large])?;
+        assert_eq!(&projected[..4], &[large; 4]);
+        assert_eq!(weights.mean(&[large; 5])?, Some(large));
+        assert_eq!(weights.mean(&[1e18, 3., -1e18, -1e18, 0.])?, Some(1.));
+        Ok(())
+    }
+
+    #[test]
+    fn doubled_area_can_exceed_the_finite_range() -> Result<(), MeshError> {
+        let points = [[0.; 3], [f64::MAX, 0., 0.], [0., 2., 0.]];
+        let faces = [[0, 1, 2], [0, 2, 1]];
+        let weights = SurfaceWeights::new(&points, &faces)?;
+        assert_eq!(weights.areas(), [f64::MAX; 2]);
+        assert_eq!(weights.mean(&[1.; 3]), Err(MeshError::NumericRange));
+        assert_eq!(
+            weights.average_to_points(&[0., 1.]),
+            Err(MeshError::NumericRange)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn tiny_relative_area_can_still_contribute() -> Result<(), MeshError> {
+        let points = [[0.; 3], [2., 0., 0.], [0., 1e-200, 0.], [0., 0., 1e200]];
+        let weights = SurfaceWeights::new(&points, &FACES)?;
+        let values = weights.average_to_points(&[1e300, 0.])?;
+        assert!((values[0] / 1e-100 - 1.).abs() < 4. * f64::EPSILON);
+        let points = [[0.; 3], [2., 0., 0.], [0., 2., 0.], [0., 0., 1e308]];
+        let weights = SurfaceWeights::new(&points, &FACES)?;
+        let values = weights.average_to_points(&[1e308, 0.])?;
+        assert!((values[0] - 2.).abs() < 4. * f64::EPSILON);
+        Ok(())
+    }
+
+    #[test]
+    fn very_thin_faces_retain_their_area() -> Result<(), MeshError> {
+        let faces = [[0, 1, 2]];
+        let points = [[0.; 3], [2., 0., 0.], [1., 1e-200, 0.]];
+        assert_eq!(SurfaceWeights::new(&points, &faces)?.areas(), [1e-200]);
+        for scale in [1e-200, 1e200] {
+            let points = [[0.; 3], [scale, 0., 0.], [0., scale, 0.]];
+            assert_eq!(
+                SurfaceWeights::new(&points, &faces).err(),
+                Some(MeshError::NumericRange)
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn distant_vertex_does_not_erase_the_opposite_edge() -> Result<(), MeshError> {
+        let points = [[1e16, 1e16, 0.], [0.; 3], [1., 0., 0.]];
+        let faces = [[0, 1, 2], [2, 1, 0], [1, 2, 0]];
+        assert_eq!(SurfaceWeights::new(&points, &faces)?.areas(), [5e15; 3]);
+        Ok(())
+    }
+
+    #[test]
+    fn nearly_opposite_fields_keep_a_small_mean() -> Result<(), MeshError> {
+        let faces = [[0, 1, 2]; 2];
+        let weights = SurfaceWeights::new(&POINTS, &faces)?;
+        for values in [[1e16, -1e16 + 2.], [-1e16 + 2., 1e16]] {
+            assert_eq!(&weights.average_to_points(&values)?[..3], &[1.; 3]);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn node_values_cancel_across_faces_before_rounding() -> Result<(), MeshError> {
+        let points = [[0.; 3], [2., 0., 0.], [0., 1., 0.], [0., -1., 0.]];
+        let weights = SurfaceWeights::new(&points, &FACES)?;
+        assert_eq!(weights.mean(&[3., 0., 1e18, -1e18])?, Some(1.));
+        Ok(())
+    }
+
+    #[test]
+    fn equal_areas_preserve_a_small_intermediate_term() -> Result<(), MeshError> {
+        let mut points = POINTS;
+        points[3] = [0., 0., 1.];
+        points[4] = [0., -1., 0.];
+        let faces = [[0, 1, 2], [0, 1, 3], [0, 1, 4]];
+        let weights = SurfaceWeights::new(&points, &faces)?;
+        assert_eq!(weights.average_to_points(&[1e18, 3., -1e18])?[0], 1.);
+        assert_eq!(weights.mean(&[0., 0., 3e18, 9., -3e18])?, Some(1.));
+        Ok(())
+    }
+}

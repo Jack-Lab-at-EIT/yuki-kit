@@ -4,7 +4,7 @@
 
 | Crate | 职责 |
 | --- | --- |
-| [`cae-mesh`](ai-docs/architecture/cae-mesh.md) | 线性四面体的质量、外边界、连通、路径与截面，以及独立三角曲面的邻接与闭合检查 |
+| [`cae-mesh`](ai-docs/architecture/cae-mesh.md) | 线性四面体的质量、体积、边界、连通分量、路径与截面，以及三角曲面拓扑和面积加权 |
 | [`xtask`](ai-docs/architecture/xtask.md) | 本仓库质量检查和 Git hooks 入口 |
 
 ```sh
