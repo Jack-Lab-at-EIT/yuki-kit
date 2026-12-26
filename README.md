@@ -1,9 +1,10 @@
 # yuki-kit
 
-采用 Apache-2.0 的 Rust CAE 网格工作区。
+采用 Apache-2.0 的 Rust CAE 算法工作区。
 
 | Crate | 职责 |
 | --- | --- |
+| [`cae-material`](ai-docs/architecture/cae-material.md) | 热物性表插值与积分、Cross 系列黏度和双域 Tait 比容与密度 |
 | [`cae-mesh`](ai-docs/architecture/cae-mesh.md) | 线性四面体的质量、体积、边界、连通分量、路径与截面，以及三角曲面拓扑和面积加权 |
 | [`xtask`](ai-docs/architecture/xtask.md) | 本仓库质量检查和 Git hooks 入口 |
 

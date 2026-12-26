@@ -1,0 +1,291 @@
+//! 一维物性表的分段线性插值和有向积分。
+
+use crate::MaterialError;
+
+/// 借用两列数据的物性表。坐标在表外时沿用最近端点的值。
+#[derive(Clone, Copy)]
+pub struct PropertyTable<'a> {
+    knots: &'a [f64],
+    values: &'a [f64],
+}
+
+impl<'a> PropertyTable<'a> {
+    /// 坐标和值须等长且非空。常量表只需一个值，坐标可以省略。
+    ///
+    /// # Errors
+    /// 列长度不符、坐标未严格递增或任意元素非有限时返回错误。
+    pub fn new(knots: &'a [f64], values: &'a [f64]) -> Result<Self, MaterialError> {
+        if values.len() != knots.len().max(1) {
+            return Err(MaterialError::TableLength {
+                knots: knots.len(),
+                values: values.len(),
+            });
+        }
+        for (index, &x) in knots.iter().enumerate() {
+            if !x.is_finite() || (index > 0 && x <= knots[index - 1]) {
+                return Err(MaterialError::InvalidKnot { index });
+            }
+        }
+        if let Some(index) = values.iter().position(|v| !v.is_finite()) {
+            return Err(MaterialError::InvalidValue { index });
+        }
+        Ok(Self { knots, values })
+    }
+
+    /// 二分定位区间，命中表中坐标时直接返回原值。
+    ///
+    /// # Errors
+    /// 查询坐标非有限时返回错误。
+    #[inline]
+    pub fn value(&self, x: f64) -> Result<f64, MaterialError> {
+        if !x.is_finite() {
+            return Err(MaterialError::InvalidInput("x"));
+        }
+        if self.values.len() == 1 {
+            return Ok(self.values[0]);
+        }
+        let right = self.knots.partition_point(|&k| k < x);
+        Ok(self.sample(x, right))
+    }
+
+    /// 按表内分段求梯形面积，表外按常量积分。交换上下限会改变符号。
+    /// 结果单位是坐标单位与物性单位的乘积。
+    ///
+    /// # Errors
+    /// 上下限非有限或分段面积、累积结果超出有限范围时返回错误。
+    pub fn integral(&self, from: f64, to: f64) -> Result<f64, MaterialError> {
+        if !from.is_finite() {
+            return Err(MaterialError::InvalidInput("from"));
+        }
+        if !to.is_finite() {
+            return Err(MaterialError::InvalidInput("to"));
+        }
+        if from == to {
+            return Ok(0.);
+        }
+        if self.values.len() == 1 {
+            // 单点表的坐标不应改变常量积分的舍入与越界行为。
+            let width = to - from;
+            let value = self.values[0];
+            let area = if width.is_finite() {
+                width * value
+            } else {
+                (to * 0.5 - from * 0.5) * (value * 2.)
+            };
+            return if area.is_finite() {
+                Ok(area)
+            } else {
+                Err(MaterialError::NumericRange)
+            };
+        }
+        let (low, high) = (from.min(to), from.max(to));
+        let start = self.knots.partition_point(|&k| k < low);
+        let end = self.knots.partition_point(|&k| k < high);
+        let mut left = (low, self.sample(low, start));
+        let first = start + usize::from(self.knots.get(start) == Some(&low));
+        let inner = self.knots[first..end]
+            .iter()
+            .copied()
+            .zip(self.values[first..end].iter().copied());
+        let mut sum = 0_f64;
+        let mut correction = 0.;
+        for right in inner.chain(std::iter::once((high, self.sample(high, end)))) {
+            let width = right.0 - left.0;
+            let height = left.1 + right.1;
+            let area = if !width.is_finite() {
+                // 跨越零点的区间宽度可能溢出，改用半宽乘以两端值之和。
+                (right.0 * 0.5 - left.0 * 0.5) * height
+            } else if !height.is_finite() || width < 2. * f64::MIN_POSITIVE {
+                // 两端值的和可能溢出，极小的区间宽度也不宜提前减半。
+                width * left.1.midpoint(right.1)
+            } else {
+                // 两个相邻梯形可能相消。先保留端点相加的低位，避免
+                // 小节点值在计算两个梯形面积时都被舍去。
+                let half = width * 0.5;
+                correction += half * roundoff(left.1, right.1, height);
+                half * height
+            };
+            // 补偿求和保留大幅正负变化之间的小区间贡献。
+            let next = sum + area;
+            correction += roundoff(sum, area, next);
+            sum = next;
+            left = right;
+        }
+        let result = sum + correction;
+        if !result.is_finite() {
+            return Err(MaterialError::NumericRange);
+        }
+        Ok(if from < to { result } else { -result })
+    }
+
+    // right 是首个不小于 x 的坐标下标，查询和积分共用二分结果。
+    fn sample(&self, x: f64, right: usize) -> f64 {
+        if right == 0 {
+            return self.values[0];
+        }
+        if right == self.knots.len() {
+            return self.values[right - 1];
+        }
+        let (lo, hi) = (self.knots[right - 1], self.knots[right]);
+        if hi == x {
+            return self.values[right];
+        }
+        let (a, b) = (self.values[right - 1], self.values[right]);
+        let width = hi - lo;
+        let left_distance = x - lo;
+        let right_distance = hi - x;
+        // 对跨零的区间，先检查两端距离是否都已舍入到相同数值。
+        if lo < 0. && hi > 0. && left_distance == right_distance {
+            let slope = (b * 0.5 - a * 0.5) / (hi * 0.5 - lo * 0.5);
+            if slope.is_normal() {
+                return slope.mul_add(x - lo.midpoint(hi), a.midpoint(b));
+            }
+        }
+        // 选择更近的端点，避免接近右端时左侧权重提前舍入为零。
+        let (start, end, offset) = if left_distance <= right_distance {
+            (a, b, left_distance)
+        } else {
+            (b, a, right_distance)
+        };
+        let (offset, span) = if width.is_finite() {
+            (offset, width)
+        } else {
+            (offset * 0.5, hi * 0.5 - lo * 0.5)
+        };
+        let t = offset / span;
+        let delta = end - start;
+        if !delta.is_finite() {
+            // 两端异号且差值溢出时，凸组合的两项都不超过各自端点。
+            start * (1. - t) + end * t
+        } else if t < f64::MIN_POSITIVE && offset <= 1. {
+            // 极小的插值权重可能下溢，而它乘以物性差后仍可表示。
+            if span < 1. && delta.abs() < 1. {
+                (delta / span).mul_add(offset, start)
+            } else {
+                start + (offset * delta) / span
+            }
+        } else {
+            delta.mul_add(t, start)
+        }
+    }
+}
+
+// 已知 sum = a + b，先减去绝对值较大的项以恢复低位。
+fn roundoff(a: f64, b: f64, sum: f64) -> f64 {
+    if a.abs() >= b.abs() {
+        (a - sum) + b
+    } else {
+        (b - sum) + a
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn constant_with_or_without_knot() -> Result<(), MaterialError> {
+        for knots in [&[][..], &[300.][..]] {
+            let table = PropertyTable::new(knots, &[5.])?;
+            assert_eq!(table.value(-1.)?, 5.);
+            assert_eq!(table.value(400.)?, 5.);
+            assert_eq!(table.integral(380., 300.)?, -400.);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn clipped_segments_and_constant_extensions() -> Result<(), MaterialError> {
+        // 温度 K，比热容 J/(kg·K)，积分为单位质量焓差 J/kg。
+        let table = PropertyTable::new(&[300., 400., 600.], &[1000., 1200., 1000.])?;
+        for (x, y) in [
+            (250., 1000.),
+            (350., 1100.),
+            (400., 1200.),
+            (500., 1100.),
+            (700., 1000.),
+        ] {
+            assert_eq!(table.value(x)?, y);
+        }
+        assert_eq!(table.integral(350., 500.)?, 172_500.);
+        assert_eq!(table.integral(500., 350.)?, -172_500.);
+        assert_eq!(table.integral(250., 700.)?, 480_000.);
+        assert_eq!(table.integral(400., 400.)?, 0.);
+        Ok(())
+    }
+
+    #[test]
+    fn rejects_invalid_tables_and_queries() -> Result<(), MaterialError> {
+        for (x, y) in [
+            (&[][..], &[][..]),
+            (&[1.][..], &[2., 3.][..]),
+            (&[][..], &[1., 2.][..]),
+        ] {
+            assert_eq!(
+                PropertyTable::new(x, y).err(),
+                Some(MaterialError::TableLength {
+                    knots: x.len(),
+                    values: y.len()
+                })
+            );
+        }
+        for x in [0., -1., f64::INFINITY, f64::NAN] {
+            assert_eq!(
+                PropertyTable::new(&[0., x], &[1., 2.]).err(),
+                Some(MaterialError::InvalidKnot { index: 1 })
+            );
+        }
+        assert_eq!(
+            PropertyTable::new(&[], &[f64::NAN]).err(),
+            Some(MaterialError::InvalidValue { index: 0 })
+        );
+        let table = PropertyTable::new(&[], &[1.])?;
+        assert_eq!(table.value(f64::NAN), Err(MaterialError::InvalidInput("x")));
+        assert_eq!(
+            table.integral(f64::INFINITY, 0.),
+            Err(MaterialError::InvalidInput("from"))
+        );
+        assert_eq!(
+            table.integral(0., f64::NEG_INFINITY),
+            Err(MaterialError::InvalidInput("to"))
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn cancellation_keeps_small_coordinates_and_nodal_values() -> Result<(), MaterialError> {
+        let identity = PropertyTable::new(&[-1e20, 1e20], &[-1e20, 1e20])?;
+        assert_eq!(identity.value(1.)?, 1.);
+        assert_eq!(identity.integral(0., 1.)?, 0.5);
+        let table = PropertyTable::new(&[0., 1., 2.], &[1e18, 1., -1e18])?;
+        assert_eq!(table.integral(0., 2.)?, 1.);
+        assert_eq!(table.integral(2., 0.)?, -1.);
+        Ok(())
+    }
+
+    #[test]
+    fn finite_results_across_extreme_scales() -> Result<(), MaterialError> {
+        const M: f64 = f64::MAX;
+        let table = PropertyTable::new(&[-M, M], &[-M, M])?;
+        assert_eq!(table.value(0.)?, 0.);
+        assert_eq!(table.integral(-M, M)?, 0.);
+        assert_eq!(PropertyTable::new(&[], &[0.5])?.integral(-M, M)?, M);
+        assert_eq!(PropertyTable::new(&[], &[M])?.integral(0., 1.)?, M);
+        assert_eq!(
+            PropertyTable::new(&[], &[M])?.integral(0., 2.),
+            Err(MaterialError::NumericRange)
+        );
+        assert_eq!(PropertyTable::new(&[-M, 0.], &[-M, 0.])?.value(-1.)?, -1.);
+        let tiny = f64::from_bits(1);
+        assert_eq!(PropertyTable::new(&[0., M], &[0., M])?.value(tiny)?, tiny);
+        assert_eq!(
+            PropertyTable::new(&[0., 0.25], &[0., 0.25])?.value(tiny)?,
+            tiny
+        );
+        assert_eq!(
+            PropertyTable::new(&[0., 2.], &[0., tiny])?.integral(0., 2.)?,
+            tiny
+        );
+        Ok(())
+    }
+}
