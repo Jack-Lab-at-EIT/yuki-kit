@@ -68,7 +68,7 @@ impl CrossWlf {
     }
 }
 
-/// Modified Cross 模型 2。系数须有限。
+/// Modified Cross。系数须有限。
 #[derive(Clone, Copy, PartialEq)]
 pub struct ModifiedCross {
     /// 剪切指数，范围 (0, 1]。等于 1 时任意剪切速率下均返回 η₀ 的一半。
