@@ -172,6 +172,41 @@ fn tagged_cells_are_read_by_index_without_changing_cell_order() -> Result<(), Me
 }
 
 #[test]
+fn normalization_does_not_turn_flat_or_reversed_tets_positive() {
+    let origin = [0.; 3];
+    let a = [1.; 3];
+    // 第一组末点等于两条边之和。第二组底面法向的 z 分量为负，
+    // 在同样的共面构造上把 z 增大一个浮点间距，得到反向单元。
+    for points in [
+        [origin, a, [3., 1., 4.], [4., 2., 5.]],
+        [origin, a, [2., 1., 5.], [3., 2., 6.0_f64.next_up()]],
+    ] {
+        assert_eq!(metrics(points), Err(MeshError::InvalidTet { cell: 0 }));
+    }
+}
+
+#[test]
+fn vanished_positive_volume_is_a_range_error() {
+    let points = [[0.; 3], [1., 0., 0.], [0., 1e-170, 0.], [0., 0., 1e-170]];
+    assert_eq!(metrics(points), Err(MeshError::NumericRange));
+    assert_eq!(
+        tet_quality(&points, &[[0, 1, 2, 3]]),
+        Err(MeshError::QualityNumericRange { cell: 0 })
+    );
+}
+
+#[test]
+fn tied_cosines_keep_the_smallest_angle() -> Result<(), MeshError> {
+    // 顶点在底面内的投影距 y 轴最远。三个底边的二面角余弦均舍入为 1。
+    let height = 1e-12;
+    let sample = metrics([[0.; 3], [1., 0., 0.], [0., 1., 0.], [0.5, 0.2, height]])?;
+    let expected = height.atan2(0.5).to_degrees();
+    // 法向归一化和角度换算的舍入误差以相对量衡量。
+    assert!((sample.min_dihedral_degrees - expected).abs() < 16. * f64::EPSILON * expected);
+    Ok(())
+}
+
+#[test]
 fn thin_tet_has_representable_normals() -> Result<(), MeshError> {
     let sample = metrics([[0., 0., 0.], [1., 0., 0.], [0., 1., 0.], [0., 0., 1e-170]])?;
     assert!(sample.min_dihedral_degrees > 0. && sample.min_dihedral_degrees < 1e-166);

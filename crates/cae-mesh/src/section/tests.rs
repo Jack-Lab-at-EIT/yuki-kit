@@ -318,3 +318,94 @@ fn tagged_oblique_cut_matches_plain_cells_across_bitmap_words() -> Result<(), Me
     }
     Ok(())
 }
+
+#[test]
+fn distant_extrema_do_not_move_an_interior_cut() -> Result<(), MeshError> {
+    let points = [
+        [0., 0., -1.],
+        [1., 0., -1.],
+        [0., 1., -1.],
+        [0., 0., 3.],
+        [0., 0., -1e16],
+        [0., 0., 1e16],
+    ];
+    for normal in [[0., 0., 1.], [0., 0., -1.], [1., 0., 1.]] {
+        // 两个远处节点关于原点对称。移除它们后，用局部投影范围定位同一个平面。
+        let cells = [[0, 1, 2, 3]];
+        let fraction = if normal[2] < 0. { 0.75 } else { 0.25 };
+        let local = section_tet_mesh(&points[..4], &cells, normal, fraction, || false)?;
+        let global = section_tet_mesh(&points, &cells, normal, 0.5, || false)?;
+        assert_eq!(global.triangles.len(), 1);
+        assert!(global.points.iter().all(|&p| dot(p, normal).abs() < 1e-14));
+        assert_eq!(global.points, local.points);
+    }
+    Ok(())
+}
+
+#[test]
+fn sub_ulp_plane_offset_preserves_the_cut_area() -> Result<(), MeshError> {
+    // z=1e16+1 不能表示，但它离两端均为 1，切出的直角边长应为 1/2。
+    let points = [
+        [0., 0., 1e16],
+        [1., 0., 1e16],
+        [0., 1., 1e16],
+        [0., 0., 1e16 + 2.],
+    ];
+    let cut = section_tet_mesh(&points, &[[0, 1, 2, 3]], [0., 0., 1.], 0.5, || false)?;
+    assert_eq!(section_area(&cut), 0.125);
+    Ok(())
+}
+
+#[test]
+fn interpolation_near_one_endpoint_is_independent_of_node_ids() -> Result<(), MeshError> {
+    let mut points = [[0., 0., 50.], [0., 0., -1e16], [1., 0., 50.], [0., 1., 50.]];
+    let fraction = 1. - 5e-15;
+    let height = 50. - (1. - fraction) * (1e16 + 50.);
+    for cell in [[1, 0, 2, 3], [0, 1, 2, 3]] {
+        let cut = section_tet_mesh(&points, &[cell], [0., 0., 1.], fraction, || false)?;
+        assert_eq!(cut.triangles.len(), 1);
+        assert!(cut.points.iter().all(|p| (p[2] - height).abs() < 1e-13));
+        points.swap(0, 1);
+    }
+    Ok(())
+}
+
+#[test]
+fn oblique_plane_ignores_tangential_translation_of_extreme() -> Result<(), MeshError> {
+    let mut points = [
+        [0.; 3],
+        [1., 0., 0.],
+        [0., 1., 0.],
+        [0., 0., 2.],
+        [0., 0., 3.],
+    ];
+    let cut = |points: &[Point]| section_tet_mesh(points, &[[0, 1, 2, 3]], [1.; 3], 0.5, || false);
+    let expected = cut(&points)?;
+    points[4] = [1e17, -1e17, 3.];
+    let actual = cut(&points)?;
+    assert_eq!(actual.triangles, expected.triangles);
+    assert_eq!(actual.points.len(), 3);
+    for (a, b) in actual.points.iter().zip(expected.points) {
+        assert!(norm(sub(*a, b)) < 1e-14, "{a:?} != {b:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn opposite_large_coordinates_keep_the_midpoint_after_renumbering() -> Result<(), MeshError> {
+    let mut points = [
+        [1e16, 0., -1.],
+        [1e16 + 4., 0., -1.],
+        [1e16, 2., -1.],
+        [-1e16 + 2., 0., 1.],
+    ];
+    for cell in [[0, 1, 2, 3], [3, 1, 2, 0]] {
+        let cut = section_tet_mesh(&points, &[cell], [0., 0., 1.], 0.5, || false)?;
+        assert_eq!(section_area(&cut), 1.);
+        for point in [[1., 0., 0.], [3., 0., 0.], [1., 1., 0.]] {
+            assert!(cut.points.contains(&point));
+        }
+        points.swap(0, 3);
+    }
+    Ok(())
+}

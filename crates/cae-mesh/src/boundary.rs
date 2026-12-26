@@ -45,11 +45,16 @@ impl FaceKey {
 struct Incidence(Option<Slot>);
 
 pub(crate) struct Exterior {
-    faces: HashMap<FaceKey, Incidence>,
+    faces: Vec<HashMap<FaceKey, Incidence>>,
+    node_groups: Vec<u32>,
     count: usize,
 }
 
 impl Exterior {
+    pub(crate) fn count(&self) -> usize {
+        self.count
+    }
+
     pub(crate) fn visit<F>(
         mut self,
         boundary: &[F],
@@ -60,9 +65,11 @@ impl Exterior {
         for (triangle, item) in boundary.iter().enumerate() {
             checkpoint(triangle, &mut cancelled)?;
             let face = face_nodes(item);
+            let key = FaceKey::new(face);
             let slot = self
                 .faces
-                .remove(&FaceKey::new(face))
+                .get_mut(self.node_groups.get(key.0 as usize).copied().unwrap_or(0) as usize)
+                .and_then(|map| map.remove(&key))
                 .and_then(|entry| entry.0)
                 .ok_or(MeshError::InvalidBoundary { triangle })?;
             visit(slot, face)?;
@@ -108,7 +115,36 @@ pub(crate) fn pair_faces<T>(
     // 每个内部面有两次入射。输入边界未校验，预分配最多按全部面均在外部估算。
     let distinct = capacity / 2 + boundary_len.min(capacity) / 2;
     check_cancelled(&mut cancelled)?;
-    let mut faces = HashMap::<FaceKey, Incidence>::with_capacity(distinct);
+    // 按最小节点首次参与配对的单元段分表。共享面始终落在同一张表内，
+    // 节点重新编号不会打散连续单元的全部写入。大量未使用节点时使用单表。
+    const GROUP_CELLS: usize = 3072;
+    let requested = cells.len().div_ceil(GROUP_CELLS);
+    let groups = if points.len() <= capacity && requested < u32::MAX as usize {
+        requested
+    } else {
+        1
+    };
+    let mut owners = Vec::new();
+    if groups > 1 {
+        owners
+            .try_reserve_exact(points.len())
+            .map_err(|_| MeshError::NumericRange)?;
+        for chunk in points.chunks(INTERVAL) {
+            check_cancelled(&mut cancelled)?;
+            owners.resize(owners.len() + chunk.len(), u32::MAX);
+        }
+    }
+    let mut faces = Vec::with_capacity(groups);
+    for group in 0..groups {
+        if group > 0 {
+            check_cancelled(&mut cancelled)?;
+        }
+        let mut table = HashMap::<FaceKey, Incidence>::new();
+        table
+            .try_reserve(distinct.div_ceil(groups))
+            .map_err(|_| MeshError::NumericRange)?;
+        faces.push(table);
+    }
     for (index, item) in cells.iter().enumerate() {
         checkpoint(index, &mut cancelled)?;
         let cell = nodes(item);
@@ -117,7 +153,16 @@ pub(crate) fn pair_faces<T>(
             let current = Slot(
                 std::num::NonZeroUsize::new(index * 4 + side + 1).ok_or(MeshError::NumericRange)?,
             );
-            match faces.entry(FaceKey::new(face)) {
+            let face_key = FaceKey::new(face);
+            let group = if let Some(owner) = owners.get_mut(face_key.0 as usize) {
+                if *owner == u32::MAX {
+                    *owner = (index / GROUP_CELLS) as u32;
+                }
+                *owner as usize
+            } else {
+                0
+            };
+            match faces[group].entry(face_key) {
                 Entry::Vacant(entry) => {
                     entry.insert(Incidence(Some(current)));
                 }
@@ -134,10 +179,83 @@ pub(crate) fn pair_faces<T>(
         }
     }
     // 每个不同面计一次，扣除有两次入射的内部面，避免再扫描整张散列表。
-    let exterior = faces.len() - (capacity - faces.len());
+    let unique = faces.iter().map(HashMap::len).sum::<usize>();
+    let exterior = unique - (capacity - unique);
     Ok(Exterior {
         faces,
+        node_groups: owners,
         count: exterior,
+    })
+}
+
+// 直接生成调用方需要的记录，按节点键排序的接口无需为来源信息分配空间。
+fn collect_exterior<T, F>(
+    points: &[Point],
+    cells: &[T],
+    nodes: impl Fn(&T) -> Tet,
+    record: impl Fn(usize, usize, Face) -> F,
+) -> Result<Vec<F>, MeshError> {
+    // 每个单元用四位记录尚未配对的面。先释放入射表，再顺序写出结果。
+    let mut masks = Vec::new();
+    masks
+        .try_reserve_exact(cells.len())
+        .map_err(|_| MeshError::NumericRange)?;
+    masks.resize(cells.len(), 0b1111_u8);
+    let count = pair_faces(
+        points,
+        cells,
+        &nodes,
+        0,
+        || false,
+        |_, a, b| {
+            for slot in [a, b] {
+                masks[slot.cell()] &= !(1 << slot.side());
+            }
+            Ok(())
+        },
+    )?
+    .count();
+    let mut faces = Vec::with_capacity(count);
+    for (cell, mask) in masks.into_iter().enumerate() {
+        if mask == 0 {
+            continue;
+        }
+        for (side, face) in oriented_faces(nodes(&cells[cell])).into_iter().enumerate() {
+            if mask & (1 << side) != 0 {
+                faces.push(record(cell, side, face));
+            }
+        }
+    }
+    Ok(faces)
+}
+
+/// 外向三角形及其在四面体网格中的唯一来源。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BoundaryFace {
+    /// 按 [oriented_faces] 排列的节点索引。
+    pub nodes: Face,
+    /// 输入单元切片中的零基位置。
+    pub cell: usize,
+    /// 局部面号，等于对顶点在单元四个节点中的零基位置。
+    pub side: usize,
+}
+
+/// 从带标签的单元提取外向面，按单元号、局部面号依次升序返回。
+///
+/// `nodes` 可能多次访问同一单元，须返回一致的节点排列。
+/// 调用方可按来源读取标签。仅需按节点键排序的三角形时使用 [boundary_faces]。
+///
+/// # Errors
+/// 校验与 [boundary_faces] 一致，失败时不返回部分结果。
+pub fn boundary_faces_by<T>(
+    points: &[Point],
+    cells: &[T],
+    nodes: impl Fn(&T) -> Tet,
+) -> Result<Vec<BoundaryFace>, MeshError> {
+    collect_exterior(points, cells, nodes, |cell, side, nodes| BoundaryFace {
+        nodes,
+        cell,
+        side,
     })
 }
 
@@ -146,15 +264,7 @@ pub(crate) fn pair_faces<T>(
 /// # Errors
 /// 空网格、非法单元、同向共享面或超过两个单元共享面时返回错误。
 pub fn boundary_faces(points: &[Point], cells: &[Tet]) -> Result<Vec<Face>, MeshError> {
-    let exterior = pair_faces(points, cells, |cell| *cell, 0, || false, |_, _, _| Ok(()))?;
-    let mut faces = Vec::with_capacity(exterior.count);
-    faces.extend(
-        exterior
-            .faces
-            .into_values()
-            .filter_map(|entry| entry.0)
-            .map(|slot| slot.face(cells, |cell| *cell)),
-    );
+    let mut faces = collect_exterior(points, cells, |cell| *cell, |_, _, face| face)?;
     faces.sort_unstable_by_key(|face| key(*face));
     Ok(faces)
 }
@@ -190,7 +300,7 @@ pub fn orient_boundary_by<T, F>(
         || false,
         |_, _, _| Ok(()),
     )?;
-    let mut oriented = Vec::with_capacity(boundary.len());
+    let mut oriented = Vec::with_capacity(boundary.len().min(faces.count()));
     faces.visit(
         boundary,
         face_nodes,
@@ -217,6 +327,46 @@ mod tests {
         [0., 0., 2.],
     ];
     const CELLS: [Tet; 2] = [[0, 1, 2, 3], [0, 2, 1, 4]];
+
+    #[test]
+    fn oversized_boundary_reports_the_first_duplicate() {
+        let repeated = vec![(); usize::MAX];
+        assert_eq!(
+            orient_boundary_by(&POINTS, &CELLS[..1], &repeated, |cell| *cell, |_| [1, 2, 3]),
+            Err(MeshError::InvalidBoundary { triangle: 1 })
+        );
+    }
+
+    #[test]
+    fn sources_skip_shared_sides_without_renumbering() -> Result<(), MeshError> {
+        // 共享面分别位于局部面 3 和 0，第二个单元的外向面号从 1 开始。
+        let tagged = [(CELLS[0], 20), ([4, 1, 2, 0], 10)];
+        let faces = boundary_faces_by(&POINTS, &tagged, |item| item.0)?;
+        let mut triangles = Vec::new();
+        let mut labels = Vec::new();
+        for face in faces {
+            let (cell, label) = tagged[face.cell];
+            assert_eq!(face.nodes, oriented_faces(cell)[face.side]);
+            labels.push((label, face.side));
+            triangles.push(face.nodes);
+        }
+        assert_eq!(
+            labels,
+            [(20, 0), (20, 1), (20, 2), (10, 1), (10, 2), (10, 3)]
+        );
+        triangles.sort_unstable_by_key(|face| key(*face));
+        assert_eq!(triangles, boundary_faces(&POINTS, &tagged.map(|t| t.0))?);
+        Ok(())
+    }
+
+    #[test]
+    fn sources_report_original_cell_on_failure() {
+        let tagged = [(CELLS[0], 20), ([0, 1, 2, 4], 10)];
+        assert_eq!(
+            boundary_faces_by(&POINTS, &tagged, |item| item.0),
+            Err(MeshError::InvalidTet { cell: 1 })
+        );
+    }
 
     #[test]
     fn cancels_internal_face_and_preserves_labels() -> Result<(), MeshError> {
