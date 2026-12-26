@@ -210,11 +210,16 @@ fn measure(points: [Point; 4], cell: usize) -> Result<Metrics, MeshError> {
     let normals = std::array::from_fn::<_, 4, _>(|face| {
         outward[face].map(|value| value / doubled_areas[face])
     });
+    // 内二面角在 [0, π] 上随余弦递减。为法向归一化和点积的舍入留出余量，
+    // 极薄单元的多个余弦可能均舍入为 1，须保留这些候选并用正弦区分。
+    let pairs = [(0, 1), (0, 2), (0, 3), (1, 2), (1, 3), (2, 3)];
+    let cosines = pairs.map(|(i, j)| -dot(normals[i], normals[j]));
+    let best = cosines.into_iter().fold(f64::NEG_INFINITY, f64::max);
     let mut angle = f64::INFINITY;
-    for (face, normal) in normals.iter().copied().enumerate() {
-        for &other in &normals[face + 1..] {
-            let dihedral = norm(cross(normal, other))
-                .atan2(-dot(normal, other))
+    for ((i, j), cosine) in pairs.into_iter().zip(cosines) {
+        if cosine >= best - 32. * f64::EPSILON {
+            let dihedral = norm(cross(normals[i], normals[j]))
+                .atan2(cosine)
                 .to_degrees();
             angle = angle.min(dihedral);
         }

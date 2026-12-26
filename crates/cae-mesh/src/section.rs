@@ -28,11 +28,9 @@ pub struct TetSection {
     pub fraction: f64,
 }
 
+// 有效单元的边两端不同，重复编号可直接表示节点，无需单独保存枚举标签。
 #[derive(Clone, Copy, Hash, PartialEq, Eq)]
-enum PointKey {
-    Node(u32),
-    Edge(u32, u32),
-}
+struct PointKey(u32, u32);
 
 #[derive(Clone, Copy)]
 struct PolygonPoint {
@@ -90,6 +88,7 @@ pub fn section_tet_mesh_by<T>(
 
     let mut distances = plane_distances(points, normal, fraction, &cancelled)?;
     // 节点只在所有邻接单元的容差内才共面。任一单元超限即置位，无需保存最小容差。
+    let mut crossing = 0usize;
     let mut outside = vec![0u64; points.len().div_ceil(64)];
     for (index, item) in cells.iter().enumerate() {
         if index.is_multiple_of(256) && cancelled() {
@@ -98,12 +97,14 @@ pub fn section_tet_mesh_by<T>(
         let cell = nodes(item);
         validate_cell(points, cell, index)?;
         let d = cell.map(|i| distances[i as usize]);
-        let span = d.into_iter().fold(f64::NEG_INFINITY, f64::max)
-            - d.into_iter().fold(f64::INFINITY, f64::min);
+        let high = d.into_iter().fold(f64::NEG_INFINITY, f64::max);
+        let low = d.into_iter().fold(f64::INFINITY, f64::min);
+        let span = high - low;
         if !span.is_finite() || (span == 0. && d[0] == 0.) {
             return Err(MeshError::NumericRange);
         }
         let threshold = span * (16. * f64::EPSILON);
+        crossing += usize::from(low < -threshold && high > threshold);
         for (node, offset) in cell.into_iter().zip(d) {
             let n = node as usize;
             if offset.abs() > threshold {
@@ -120,14 +121,18 @@ pub fn section_tet_mesh_by<T>(
             }
         }
     }
+    // 严格穿过平面的单元通常产生一到两个三角形。用节点数限制预留，
+    // 避免相邻单元大量共享交点时按每个单元三个独立点分配。
+    let crossing = crossing.min(points.len());
+    let reserve = crossing.saturating_mul(3).min(points.len());
     let mut section = TetSection {
-        points: Vec::new(),
-        triangles: Vec::new(),
+        points: Vec::with_capacity(reserve),
+        triangles: Vec::with_capacity(crossing),
         normal,
         fraction,
     };
-    let mut point_ids = HashMap::new();
-    let mut triangles = HashSet::new();
+    let mut point_ids = HashMap::with_capacity(reserve);
+    let mut triangles = HashSet::with_capacity(crossing);
 
     // 平面与单元至多交于四点，所有候选单元复用同一缓冲区。
     let mut polygon = Vec::with_capacity(4);
@@ -205,13 +210,41 @@ fn normalize(normal: Point) -> Result<Point, MeshError> {
     Ok(scaled.map(|value| value / length))
 }
 
+// 斜切时，沿平面的巨大位移可能在坐标相减时抹去局部距离。
+// 投影项相消时将差值和乘积的舍入余量一起累加，极值比较和求距使用同一规则。
+fn projection_delta(point: Point, origin: Point, normal: Point) -> f64 {
+    let delta = sub(point, origin);
+    let projected = dot(delta, normal);
+    let magnitude = dot(delta.map(f64::abs), normal.map(f64::abs));
+    if magnitude == 0. || projected.abs() >= magnitude * 0.25 {
+        return projected;
+    }
+    let mut parts = [0.; 12];
+    let mut len = 0;
+    for i in 0..3 {
+        let (difference, tail) = two_sum(point[i], -origin[i]);
+        for value in [difference, tail] {
+            let term = value * normal[i];
+            len = crate::add_component(&mut parts, len, value.mul_add(normal[i], -term));
+            len = crate::add_component(&mut parts, len, term);
+        }
+    }
+    parts[..len].iter().sum()
+}
+
 fn plane_distances(
     points: &[Point],
     normal: Point,
     fraction: f64,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<Vec<f64>, MeshError> {
-    // 以离截面较近的极值点作为投影原点，避免大跨度减法抹掉端点附近的小单元。
+    // 轴向截面只需比较对应坐标，仍须校验所有分量。
+    let axis = match normal {
+        [_, 0., 0.] => Some(0),
+        [0., _, 0.] => Some(1),
+        [0., 0., _] => Some(2),
+        _ => None,
+    };
     let mut low = points[0];
     let mut high = points[0];
     for (node, &point) in points.iter().enumerate() {
@@ -221,8 +254,17 @@ fn plane_distances(
         if !point.iter().all(|value| value.is_finite()) {
             return Err(MeshError::NonFinitePoint { node });
         }
-        let below = dot(sub(point, low), normal);
-        let above = dot(sub(point, high), normal);
+        if let Some(i) = axis {
+            if point[i] < low[i] {
+                low = point;
+            }
+            if point[i] > high[i] {
+                high = point;
+            }
+            continue;
+        }
+        let below = projection_delta(point, low, normal);
+        let above = projection_delta(point, high, normal);
         if !below.is_finite() || !above.is_finite() {
             return Err(MeshError::NumericRange);
         }
@@ -233,27 +275,61 @@ fn plane_distances(
             high = point;
         }
     }
-    let extent = dot(sub(high, low), normal);
+    if axis.is_some_and(|i| normal[i] < 0.) {
+        std::mem::swap(&mut low, &mut high);
+    }
+    let extent = axis.map_or_else(
+        || projection_delta(high, low, normal),
+        |i| (high[i] - low[i]).abs(),
+    );
     if !extent.is_finite() || extent <= 0.0 {
         return Err(MeshError::NumericRange);
     }
-    let (reference, plane) = if fraction <= 0.5 {
-        (low, extent * fraction)
-    } else {
-        (high, -extent * (1. - fraction))
-    };
+    // 先沿极值点连线定位截面，再以此为原点。先从极值投影再减去长距离，
+    // 会抹掉内部截面附近的小单元。余量保留大坐标下不足一个 ULP 的位移。
+    let mut reference = [0.; 3];
+    let mut residual = [0.; 3];
+    for i in 0..3 {
+        if normal[i] != 0. {
+            (reference[i], residual[i]) = plane_coordinate(low[i], high[i], fraction);
+        }
+    }
+    let plane = dot(residual, normal);
     let mut distances = Vec::with_capacity(points.len());
     for (node, &point) in points.iter().enumerate() {
         if node.is_multiple_of(4096) && cancelled() {
             return Err(MeshError::Cancelled);
         }
-        let distance = dot(sub(point, reference), normal) - plane;
+        let distance = match axis {
+            Some(i) => (point[i] - reference[i]) * normal[i] - plane,
+            None => projection_delta(point, reference, normal) - plane,
+        };
         if !distance.is_finite() {
             return Err(MeshError::NumericRange);
         }
         distances.push(distance);
     }
     Ok(distances)
+}
+
+fn two_sum(a: f64, b: f64) -> (f64, f64) {
+    let total = a + b;
+    let rounded = total - a;
+    (total, (a - (total - rounded)) + (b - rounded))
+}
+
+// TwoSum 保留极值跨度和原点平移的舍入余量。靠近上端时从上端回退，
+// 避免在极小比例处求补数。每次截面最多计算三个坐标。
+fn plane_coordinate(low: f64, high: f64, fraction: f64) -> (f64, f64) {
+    let (start, end, t) = if fraction <= 0.5 {
+        (low, high, fraction)
+    } else {
+        (high, low, 1. - fraction)
+    };
+    let (span, tail) = two_sum(end, -start);
+    let shift = span * t;
+    let (origin, error) = two_sum(start, shift);
+    two_sum(origin, error + span.mul_add(t, -shift) + tail * t)
 }
 
 fn intersect_tet(
@@ -267,7 +343,7 @@ fn intersect_tet(
         let offset = distances[index];
         if offset == 0.0 {
             polygon.push(PolygonPoint {
-                key: PointKey::Node(node),
+                key: PointKey(node, node),
                 position: points[index],
             });
             continue;
@@ -278,24 +354,41 @@ fn intersect_tet(
                 continue;
             }
             let other_node = nodes[other];
-            // 规范化边方向，使共享网格边的相邻单元计算出相同交点。
-            let (a_index, b_index, da, db) = if node < other_node {
-                (index, other, offset.abs(), other_offset.abs())
+            // 从距离截面较近的端点插值，避免求补数时丢失较小的权重。
+            // 等距时用节点号打破平局，保证相邻单元的计算方向一致。
+            let (a, b, da, db) = if (offset.abs(), node) < (other_offset.abs(), other_node) {
+                (
+                    points[index],
+                    points[other],
+                    offset.abs(),
+                    other_offset.abs(),
+                )
             } else {
-                (other, index, other_offset.abs(), offset.abs())
+                (
+                    points[other],
+                    points[index],
+                    other_offset.abs(),
+                    offset.abs(),
+                )
             };
-            let scale = da.max(db);
-            let a = da / scale;
-            let b = db / scale;
-            let fraction = a / (a + b);
-            let position = std::array::from_fn(|axis| {
-                points[a_index][axis] * (1.0 - fraction) + points[b_index][axis] * fraction
+            // 两端异号，距离绝对值之和不超过已校验的单元投影跨度。
+            let fraction = da / (da + db);
+            let position = std::array::from_fn(|i| {
+                // 异号大坐标相减时最低位可能先于插值丢失，保留差值余项。
+                let (delta, tail) = two_sum(b[i], -a[i]);
+                if delta.is_finite() {
+                    tail.mul_add(fraction, delta.mul_add(fraction, a[i]))
+                } else {
+                    // 差值溢出时先等比例缩小端点，再还原交点。
+                    let (delta, tail) = two_sum(b[i] * 0.5, -a[i] * 0.5);
+                    2. * tail.mul_add(fraction, delta.mul_add(fraction, a[i] * 0.5))
+                }
             });
             if !position.iter().all(|value| value.is_finite()) {
                 return Err(MeshError::NumericRange);
             }
             polygon.push(PolygonPoint {
-                key: PointKey::Edge(node.min(other_node), node.max(other_node)),
+                key: PointKey(node.min(other_node), node.max(other_node)),
                 position,
             });
         }
@@ -306,12 +399,14 @@ fn intersect_tet(
 // 四边形只会由平面两侧各两个节点产生。对角交点所在的两条边没有公共端点。
 // 将对角点置于扇形剖分的第三位，避免极薄截面的极角因舍入相同而交叉排序。
 fn order_quad(polygon: &mut [PolygonPoint]) -> Result<(), MeshError> {
-    let PointKey::Edge(a, b) = polygon[0].key else {
-        return Err(MeshError::NumericRange);
-    };
-    let opposite = polygon.iter().position(|point| {
-        matches!(point.key, PointKey::Edge(c,d) if ![a,b].contains(&c) && ![a,b].contains(&d))
-    }).ok_or(MeshError::NumericRange)?;
+    let PointKey(a, b) = polygon[0].key;
+    let opposite = polygon
+        .iter()
+        .position(|point| {
+            let PointKey(c, d) = point.key;
+            ![a, b].contains(&c) && ![a, b].contains(&d)
+        })
+        .ok_or(MeshError::NumericRange)?;
     polygon.swap(2, opposite);
     Ok(())
 }

@@ -10,13 +10,19 @@ use std::collections::BinaryHeap;
 /// 判断所有单元能否经共享三角面互达。仅共边或共点不算连通。
 ///
 /// # Errors
-/// 空网格、无效单元或不一致的共享面返回错误。节点访问器须稳定。
+/// 空网格、无效单元、不一致的共享面或单元数量超出容量时返回错误。节点访问器须稳定。
 pub fn is_face_connected_by<T>(
     points: &[Point],
     cells: &[T],
     nodes: impl Fn(&T) -> Tet,
 ) -> Result<bool, MeshError> {
-    let mut neighbors = vec![[usize::MAX; 4]; cells.len()];
+    // 根存分量大小的负值，其他位置存父节点。分配成功保证单元号和大小均能用 isize 表示。
+    let mut links = Vec::<isize>::new();
+    links
+        .try_reserve_exact(cells.len())
+        .map_err(|_| MeshError::NumericRange)?;
+    links.resize(cells.len(), -1);
+    let mut components = cells.len();
     pair_faces(
         points,
         cells,
@@ -24,25 +30,34 @@ pub fn is_face_connected_by<T>(
         0,
         || false,
         |_, a, b| {
-            neighbors[a.cell()][a.side()] = b.cell();
-            neighbors[b.cell()][b.side()] = a.cell();
+            let mut a = component_root(&mut links, a.cell());
+            let mut b = component_root(&mut links, b.cell());
+            if a != b {
+                // 小分量挂到大分量，闭环上的重复连通不再扣减分量数。
+                if links[a] > links[b] {
+                    std::mem::swap(&mut a, &mut b);
+                }
+                links[a] += links[b];
+                links[b] = a as isize;
+                components -= 1;
+            }
             Ok(())
         },
     )?;
-    let mut seen = vec![false; neighbors.len()];
-    let mut pending = vec![0];
-    seen[0] = true;
-    let mut reached = 0;
-    while let Some(cell) = pending.pop() {
-        reached += 1;
-        for neighbor in neighbors[cell] {
-            if neighbor != usize::MAX && !seen[neighbor] {
-                seen[neighbor] = true;
-                pending.push(neighbor);
-            }
+    Ok(components == 1)
+}
+
+// 查找时将节点直接连向祖父，后续共享面只需沿压缩后的路径查找。
+fn component_root(links: &mut [isize], mut cell: usize) -> usize {
+    while links[cell] >= 0 {
+        let parent = links[cell] as usize;
+        if links[parent] < 0 {
+            return parent;
         }
+        links[cell] = links[parent];
+        cell = links[cell] as usize;
     }
-    Ok(reached == neighbors.len())
+    cell
 }
 
 #[derive(Clone, Copy)]
@@ -92,7 +107,7 @@ impl TetPaths {
     /// 按给定外边界顺序建立入口，节点访问器须稳定。
     ///
     /// # Errors
-    /// 拒绝非法单元、面入射和不完整或重复的边界，以及不可表示的距离。
+    /// 拒绝非法单元、面入射和不完整或重复的边界，以及不可表示的距离或图容量。
     pub fn new_by<T, F>(
         points: &[Point],
         cells: &[T],
@@ -116,7 +131,10 @@ impl TetPaths {
         mut cancelled: impl FnMut() -> bool,
     ) -> Result<Self, MeshError> {
         check_cancelled(&mut cancelled)?;
-        let mut neighbors = Vec::with_capacity(cells.len());
+        let mut neighbors = Vec::new();
+        neighbors
+            .try_reserve_exact(cells.len())
+            .map_err(|_| MeshError::NumericRange)?;
         for chunk in cells.chunks(INTERVAL) {
             check_cancelled(&mut cancelled)?;
             neighbors.resize(neighbors.len() + chunk.len(), [NO_NEIGHBOR; 4]);
@@ -149,7 +167,7 @@ impl TetPaths {
             },
         )?;
         check_cancelled(&mut cancelled)?;
-        let mut entrances = Vec::with_capacity(boundary.len());
+        let mut entrances = Vec::with_capacity(boundary.len().min(faces.count()));
         faces.visit(boundary, face_nodes, &mut cancelled, |slot, face| {
             let cell = slot.cell();
             let length = segment(slot, face)?;

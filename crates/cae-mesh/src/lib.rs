@@ -1,11 +1,14 @@
-//! 线性四面体的几何、拓扑与质量分析。坐标须使用统一单位和右手坐标系。
+//! 线性四面体的几何与质量分析，以及三角曲面的拓扑分析。坐标须使用统一单位和右手坐标系。
 //! 四面体节点按正有向体积排列，所有输入索引及返回的来源编号均从零开始。
 //!
 //! ```rust
 //! use cae_mesh::{boundary::boundary_faces, quality::tet_quality, section::section_tet_mesh};
 //! let nodes = [[0.,0.,0.], [1.,0.,0.], [0.,1.,0.], [0.,0.,1.]];
 //! let cells = [[0,1,2,3]];
-//! assert_eq!(boundary_faces(&nodes, &cells)?.len(), 4);
+//! let faces = boundary_faces(&nodes, &cells)?;
+//! assert_eq!(faces.len(), 4);
+//! let neighbours = cae_mesh::surface::closed_neighbours(&faces)?;
+//! assert!(neighbours.iter().flatten().all(|&face| face < 4));
 //! assert_eq!(tet_quality(&nodes, &cells)?.worst_dihedral_element, 0);
 //! let cut = section_tet_mesh(&nodes, &cells, [0.,0.,1.], 0.5, || false)?;
 //! assert_eq!(cut.triangles[0].source_tetrahedron, 0);
@@ -18,6 +21,7 @@ pub mod boundary;
 pub mod paths;
 pub mod quality;
 pub mod section;
+pub mod surface;
 
 /// 同一坐标系下的三维点或向量。
 pub type Point = [f64; 3];
@@ -30,7 +34,7 @@ pub type Face = [u32; 3];
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum MeshError {
-    /// 缺少所需的节点或四面体。
+    /// 缺少所需的节点、四面体或曲面三角形。
     EmptyMesh,
     /// 节点坐标包含非有限分量。
     NonFinitePoint { node: usize },
@@ -40,6 +44,12 @@ pub enum MeshError {
     InvalidTet { cell: usize },
     /// 共享面的入射次数或绕序错误。
     InvalidIncidence { face: Face },
+    /// 曲面三角形有重复节点，或与先前的三角形重合（按节点编号判断）。
+    InvalidTriangle { triangle: usize },
+    /// 三个或更多三角形共用同一条边，端点按编号升序排列。
+    NonManifoldEdge { edge: [u32; 2] },
+    /// 要求闭合时发现只有一个入射面的边，端点按编号升序排列。
+    OpenEdge { edge: [u32; 2] },
     /// 给定边界中包含重复面、内部面或未知面。
     InvalidBoundary { triangle: usize },
     /// 给定边界未覆盖所有外表面。
@@ -68,6 +78,16 @@ impl fmt::Display for MeshError {
             }
             Self::InvalidTet { cell } => write!(f, "tetrahedron {cell} is degenerate or inverted"),
             Self::InvalidIncidence { face } => write!(f, "inconsistent incidence at face {face:?}"),
+            Self::InvalidTriangle { triangle } => {
+                write!(
+                    f,
+                    "triangle {triangle} has repeated nodes or duplicates an earlier face"
+                )
+            }
+            Self::NonManifoldEdge { edge } => {
+                write!(f, "more than two triangles share edge {edge:?}")
+            }
+            Self::OpenEdge { edge } => write!(f, "surface is open at edge {edge:?}"),
             Self::InvalidBoundary { triangle } => write!(
                 f,
                 "boundary triangle {triangle} is not a unique external face"
@@ -140,7 +160,17 @@ fn positive_edges([o, a, b, c]: [Point; 4], cell: usize) -> Result<[Point; 3], M
         return Err(MeshError::InvalidTet { cell });
     }
     let [a, b, c] = edges.map(|edge| edge.map(|x| x / scale));
-    if dot(a, cross(b, c)) <= 0.0 {
+    let det = dot(a, cross(b, c));
+    // 公共尺度除法可能让原本共面或反向的边产生正余量。接近消去时
+    // 用原始边判向，区分几何无效与正向体积在质量计算中无法表示。
+    if det.abs() <= 256. * f64::EPSILON {
+        if scaled_orientation(edges)? <= 0.0 {
+            return Err(MeshError::InvalidTet { cell });
+        }
+        if det <= 0.0 {
+            return Err(MeshError::NumericRange);
+        }
+    } else if det < 0.0 {
         return Err(MeshError::InvalidTet { cell });
     }
     Ok([a, b, c])

@@ -4,7 +4,7 @@
 
 | Crate | 职责 |
 | --- | --- |
-| [`cae-mesh`](cae-mesh.md) | 线性四面体质量、外边界、面连通、路径和截面 |
+| [`cae-mesh`](cae-mesh.md) | 线性四面体的质量、外边界、连通、路径与截面，以及独立三角曲面的邻接与闭合检查 |
 | [`xtask`](xtask.md) | 本仓库检查策略、命令行与 Git hooks |
 
 产品维护领域数据、应用编排和 UI。[消费者迁移](consumer-integration.md)说明通用库来源。历史任务链接指向迁移前的架构文档。

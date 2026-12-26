@@ -118,6 +118,56 @@ fn repeated_sources_can_be_cancelled_and_retried() -> Result<(), MeshError> {
 }
 
 #[test]
+fn cycle_can_close_without_reaching_another_component() -> Result<(), MeshError> {
+    // 四个单元绕 z 轴连成环，第五个只与环共用原点。
+    let points = [
+        [0.; 3],
+        [0., 0., 1.],
+        [1., 0., 0.],
+        [0., 1., 0.],
+        [-1., 0., 0.],
+        [0., -1., 0.],
+        [1., 0., -1.],
+        [0., -1., -1.],
+        [0., 0., -1.],
+    ];
+    let cells = [
+        [0, 1, 2, 3],
+        [0, 1, 4, 5],
+        [0, 1, 3, 4],
+        [0, 1, 5, 2],
+        [0, 6, 7, 8],
+    ];
+    for (count, connected) in [(1, true), (2, false), (3, true), (4, true), (5, false)] {
+        assert_eq!(
+            is_face_connected_by(&points, &cells[..count], |t| *t)?,
+            connected
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn oversized_records_do_not_panic_or_hide_boundary_errors() {
+    // 零大小记录可以表示任意切片长度，无需分配对应数量的输入数据。
+    let records = vec![(); usize::MAX];
+    let cell = |_: &()| CELLS[0];
+    let face = |_: &()| [1, 2, 3];
+    assert_eq!(
+        is_face_connected_by(&POINTS, &records, cell),
+        Err(MeshError::NumericRange)
+    );
+    assert_eq!(
+        TetPaths::new_by(&POINTS, &records, &[], cell, face).err(),
+        Some(MeshError::NumericRange)
+    );
+    assert_eq!(
+        TetPaths::new_by(&POINTS, &CELLS[..1], &records, |t| *t, face).err(),
+        Some(MeshError::InvalidBoundary { triangle: 1 })
+    );
+}
+
+#[test]
 fn rejects_invalid_mesh_before_traversal() {
     let empty: &[Tet] = &[];
     assert_eq!(
