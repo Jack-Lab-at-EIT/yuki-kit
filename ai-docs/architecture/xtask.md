@@ -12,7 +12,7 @@
 | `cargo verify-changed` | 文档变更跳过 Rust 检查。代码变更按计划检查格式、分层、Clippy、全 feature 测试和相关 hooks。 |
 | [`cargo ci-test`](../../crates/xtask/src/ci_test.rs) | 默认全量测试。指定 `--base <ref>` 按包及其消费者选测，空计划或无法分类时全量执行。[CI 策略](../standards/ci.md) |
 | `cargo quality` | 检查完整工作区，额外运行 `xtask` 的全 feature 测试并构建 hooks。 |
-| `cargo ub-check` | 使用固定 nightly 运行 Miri，覆盖 `cae-material` 和 `cae-mesh`。[测试范围](../standards/testing.md#ci-与动态检查) |
+| `cargo ub-check` | 使用固定 nightly 运行 Miri，覆盖 `cae-material`、`cae-mesh`、`cae-post`。[测试范围](../standards/testing.md#ci-与动态检查) |
 | `cargo coverage`、`cargo dependency-audit` | 分别选择覆盖率报告基线和本仓库的 [deny.toml](../../deny.toml)。 |
 
 CLI 的 `LAYERING_POLICY` 登记[工作区成员](README.md)及允许的依赖边。新增成员时同步[分层规范](../standards/layering.md)与 CLI。命令参数错误和检查失败都以非零状态退出，顺序执行的检查在失败处停止。
