@@ -10,7 +10,7 @@
 //! ```
 
 use crate::blend;
-use std::fmt;
+use std::{fmt, num::NonZeroUsize};
 
 /// 输入或分配错误，位置从零开始。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -200,6 +200,79 @@ pub fn histogram(samples: &[f64], edges: &[f64]) -> Result<Histogram, Error> {
     })
 }
 
+/// 同 [histogram]，线程预算包括调用线程。小样本或箱数过多时串行处理。
+/// 工作线程独立计数，按原样本次序报告错误。线程启动失败时由调用线程处理余下样本。
+///
+/// # Errors
+/// 边界、样本和分配错误与 [histogram] 相同。
+pub fn histogram_with_threads(
+    samples: &[f64],
+    edges: &[f64],
+    threads: NonZeroUsize,
+) -> Result<Histogram, Error> {
+    let workers = histogram_threads(samples.len(), edges.len().saturating_sub(1), threads.get());
+    if workers == 1 {
+        return histogram(samples, edges);
+    }
+    parallel_histogram(samples, edges, workers)
+}
+
+fn parallel_histogram(samples: &[f64], edges: &[f64], workers: usize) -> Result<Histogram, Error> {
+    let count = |part: &[f64], start| {
+        histogram(part, edges).map_err(|error| match error {
+            Error::NonFiniteSample { index } => Error::NonFiniteSample {
+                index: start + index,
+            },
+            other => other,
+        })
+    };
+    std::thread::scope(|scope| {
+        let mut jobs = Vec::new();
+        if jobs.try_reserve_exact(workers - 1).is_err() {
+            return histogram(samples, edges);
+        }
+        let block = samples.len() / workers;
+        let mut start = 0;
+        for _ in 1..workers {
+            let part = &samples[start..start + block];
+            let Ok(job) =
+                std::thread::Builder::new().spawn_scoped(scope, move || count(part, start))
+            else {
+                break;
+            };
+            jobs.push(job);
+            start += block;
+        }
+        let mut result = count(&samples[start..], start);
+        // 按块顺序收集错误。调用线程处理末块，其错误最后返回。
+        for job in jobs {
+            let local = job
+                .join()
+                .unwrap_or_else(|panic| std::panic::resume_unwind(panic))?;
+            if let Ok(total) = &mut result {
+                total.underflow += local.underflow;
+                total.overflow += local.overflow;
+                for (sum, value) in total.counts.iter_mut().zip(local.counts) {
+                    *sum += value;
+                }
+            }
+        }
+        result
+    })
+}
+
+// 每块至少 64K 样本且平均每箱至少 8 个样本，额外计数最多占 1M 个 usize。
+fn histogram_threads(samples: usize, bins: usize, budget: usize) -> usize {
+    if bins == 0 {
+        return 1;
+    }
+    budget
+        .min(samples / 65_536)
+        .min(samples / bins / 8)
+        .min(1 + 1_048_576 / bins)
+        .max(1)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -279,6 +352,43 @@ mod tests {
         assert_eq!(histogram(&[], &edges)?.counts, [0, 0, 0]);
         assert_eq!(histogram(&[0., 1.], &[0., 1.])?.counts, [2]);
         Ok(())
+    }
+
+    #[test]
+    fn parallel_counts_keep_edges_and_first_sample_error() {
+        let edges = [-1., 0., 4., 6.];
+        let mut samples = [-2., -1., -0., 0., 4., 5., 6., 7., 6., 1.];
+        assert_eq!(
+            parallel_histogram(&samples, &edges, 3),
+            histogram(&samples, &edges)
+        );
+        samples[5] = f64::NAN;
+        samples[7] = f64::INFINITY;
+        assert_eq!(
+            parallel_histogram(&samples, &edges, 3),
+            Err(Error::NonFiniteSample { index: 5 })
+        );
+        assert_eq!(
+            parallel_histogram(&samples, &[0., 0.], 3),
+            Err(Error::InvalidEdge { index: 1 })
+        );
+        assert_eq!(
+            histogram_with_threads(&samples, &[], NonZeroUsize::MIN),
+            Err(Error::TooFewEdges)
+        );
+    }
+
+    #[test]
+    fn histogram_limits_threads_by_work_and_storage() {
+        assert_eq!(histogram_threads(131_071, 64, 4), 1);
+        assert_eq!(histogram_threads(131_072, 64, 4), 2);
+        assert_eq!(histogram_threads(1_048_576, 64, 3), 3);
+        assert_eq!(histogram_threads(1_048_576, 65_536, 4), 2);
+        assert_eq!(histogram_threads(usize::MAX, 1_048_577, 8), 1);
+        assert_eq!(histogram_threads(24 * 65_536, 64, 20), 20);
+        assert_eq!(histogram_threads(24 * 65_536, 64, usize::MAX), 24);
+        assert_eq!(histogram_threads(usize::MAX, 65_536, usize::MAX), 17);
+        assert_eq!(histogram_threads(usize::MAX, usize::MAX, usize::MAX), 1);
     }
 
     #[test]

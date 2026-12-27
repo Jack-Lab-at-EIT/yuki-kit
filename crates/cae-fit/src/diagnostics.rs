@@ -12,7 +12,11 @@
 //! ```
 
 use crate::{CompensatedSum, Error as FitError, LeastSquares, compensated_sum, reserve};
-use std::fmt;
+use std::{
+    fmt,
+    num::NonZeroUsize,
+    sync::atomic::{AtomicUsize, Ordering},
+};
 
 /// 诊断失败。行列下标从零开始，折标识保留调用方原值。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -221,6 +225,29 @@ pub fn cross_validate(
     folds: &[usize],
     relative_tolerance: f64,
 ) -> Result<Vec<f64>, Error> {
+    cross_validate_with_threads(
+        design,
+        columns,
+        observed,
+        folds,
+        relative_tolerance,
+        NonZeroUsize::MIN,
+    )
+}
+
+/// 与 [cross_validate] 相同，线程预算包含调用线程。按折数、工作量和额外缓冲区限制并行度。
+/// 每组独立分配训练矩阵与分解空间。线程启动失败时由调用线程接管未分配的折。
+///
+/// # Errors
+/// 输入及失败条件同 [cross_validate]。多折失败时报告标识最小的失败折。
+pub fn cross_validate_with_threads(
+    design: &[f64],
+    columns: usize,
+    observed: &[f64],
+    folds: &[usize],
+    relative_tolerance: f64,
+    threads: NonZeroUsize,
+) -> Result<Vec<f64>, Error> {
     let n = observed.len();
     if columns == 0
         || n == 0
@@ -246,6 +273,96 @@ pub fn cross_validate(
     if folds[order[0]] == folds[order[n - 1]] {
         return Err(FitError::InvalidShape.into());
     }
+    let predict = |range, stop| {
+        predict_folds(
+            design,
+            observed,
+            folds,
+            relative_tolerance,
+            &order,
+            range,
+            stop,
+        )
+    };
+    if threads.get() == 1 {
+        return predict(0..n, None);
+    }
+    let groups = order.chunk_by(|&i, &j| folds[i] == folds[j]);
+    let count = groups.clone().count();
+    let workers = fold_threads(n, columns, count, threads.get());
+    if workers == 1 {
+        return predict(0..n, None);
+    }
+    // 只取消失败组之后的任务。更早的组仍须完成，才能确定最小失败折号。
+    let stop = AtomicUsize::new(n);
+    let predict = |range: std::ops::Range<usize>| {
+        let start = range.start;
+        predict(range, Some(&stop)).inspect_err(|_| {
+            stop.fetch_min(start, Ordering::Relaxed);
+        })
+    };
+    std::thread::scope(|scope| {
+        let mut jobs = Vec::with_capacity(workers - 1);
+        let mut tail = groups.rev();
+        let mut end = n;
+        // 从尾部按整折分配，启动失败时未分配部分仍是连续前缀。
+        for i in (1..workers).rev() {
+            let size = count / workers + usize::from(i < count % workers);
+            let len = tail.by_ref().take(size).map(<[usize]>::len).sum::<usize>();
+            let start = end - len;
+            let Ok(job) =
+                std::thread::Builder::new().spawn_scoped(scope, move || predict(start..end))
+            else {
+                break;
+            };
+            jobs.push((start..end, job));
+            end = start;
+        }
+        let mut predictions = predict(0..end)?;
+        for (range, job) in jobs.into_iter().rev() {
+            let part = job
+                .join()
+                .unwrap_or_else(|panic| std::panic::resume_unwind(panic))?;
+            for &i in &order[range] {
+                predictions[i] = part[i];
+            }
+        }
+        Ok(predictions)
+    })
+}
+
+// 估算每个额外工作组的训练矩阵、Q、响应、预测、压缩 R、系数和置换表。
+// 最多为这些数组额外预留 32 MiB，不含线程栈。输入形状已验证。
+fn fold_threads(rows: usize, columns: usize, count: usize, budget: usize) -> usize {
+    if budget == 1 || columns >= rows {
+        return 1;
+    }
+    let entries = rows * columns;
+    // 每增加一个工作组都要独立复制训练数据并启动线程。
+    let work = entries.saturating_mul(columns).saturating_mul(count - 1);
+    let triangle = columns.saturating_mul(columns + 1) / 2;
+    let bytes = (entries + rows + columns)
+        .saturating_mul(2)
+        .saturating_add(triangle)
+        .saturating_mul(size_of::<f64>());
+    budget
+        .min(count)
+        .min(1 + work / 65_536)
+        .min(1 + (32 << 20) / bytes)
+        .max(1)
+}
+
+fn predict_folds(
+    design: &[f64],
+    observed: &[f64],
+    folds: &[usize],
+    relative_tolerance: f64,
+    order: &[usize],
+    range: std::ops::Range<usize>,
+    stop: Option<&AtomicUsize>,
+) -> Result<Vec<f64>, Error> {
+    let n = observed.len();
+    let columns = design.len() / n;
     let mut training = reserve(design.len())?;
     let mut response = reserve(n)?;
     let mut predictions = reserve(n)?;
@@ -253,12 +370,16 @@ pub fn cross_validate(
     let mut beta = Vec::new();
     let row = |i: usize| &design[i * columns..][..columns];
     // 只重排一次，让每一折占据连续区间，后续复用同一组缓冲区。
-    for &i in &order {
+    for &i in order {
         training.extend_from_slice(row(i));
         response.push(observed[i]);
     }
-    let mut start = 0;
-    for group in order.chunk_by(|&i, &j| folds[i] == folds[j]) {
+    let mut start = range.start;
+    for group in order[range].chunk_by(|&i, &j| folds[i] == folds[j]) {
+        // 只有已确定前组错误才会触发，部分预测由作用域回收。
+        if stop.is_some_and(|limit| start >= limit.load(Ordering::Relaxed)) {
+            break;
+        }
         let id = folds[group[0]];
         let fail = |source| Error::Fold { id, source };
         let end = start + group.len();
@@ -474,6 +595,72 @@ mod tests {
             scores(&[1e-300, 0.], &[f64::MAX; 2], 1, None),
             Err(Error::Fit(FitError::NumericRange))
         );
+    }
+
+    #[test]
+    fn fold_budget_respects_work_groups_and_scratch_space() {
+        assert_eq!(fold_threads(512, 4, 9, 1), 1);
+        assert_eq!(fold_threads(512, 4, 9, 8), 2);
+        assert_eq!(fold_threads(1024, 4, 8, 4), 2);
+        assert_eq!(fold_threads(512, 4, 17, 8), 3);
+        assert_eq!(fold_threads(2048, 8, 8, 5), 5);
+        assert_eq!(fold_threads(2048, 8, 8, usize::MAX), 8);
+        assert_eq!(fold_threads(100_000, 8, 8, 8), 3);
+        assert_eq!(fold_threads(300_000, 8, 8, 8), 1);
+    }
+
+    #[test]
+    fn stopped_group_skips_rank_deficient_training() -> Result<(), Error> {
+        let stop = AtomicUsize::new(0);
+        let groups = [0, 1];
+        // 后组若仍执行分解，全零设计矩阵会报秩亏。
+        let discarded = predict_folds(
+            &[0.; 2],
+            &[1.; 2],
+            &groups,
+            1e-12,
+            &groups,
+            1..2,
+            Some(&stop),
+        )?;
+        assert_eq!(discarded, [0.; 2]);
+        Ok(())
+    }
+
+    #[test]
+    fn parallel_folds_preserve_predictions_and_first_error() -> Result<(), Error> {
+        // 十七折大小不等，分成 6、6、5 三组。标识顺序与输入行序相反。
+        let folds: Vec<_> = (0..512).map(|i| usize::MAX - i % 17).collect();
+        let y: Vec<_> = (0..512).map(|i| f64::from(i % 17)).collect();
+        let mut design: Vec<_> = (0..512)
+            .flat_map(|i| [1., f64::from(i % 2), f64::from(i % 3), f64::from(i % 5)])
+            .collect();
+        let predict =
+            |x: &[f64]| cross_validate_with_threads(x, 4, &y, &folds, 1e-12, NonZeroUsize::MAX);
+        let serial = cross_validate(&design, 4, &y, &folds, 1e-12)?;
+        for (left, right) in predict(&design)?.iter().zip(serial) {
+            assert_eq!(left.to_bits(), right.to_bits());
+        }
+        // 仅中间组的一折持有第四列的非零值，留出这折时才秩亏。
+        for (row, &fold) in design.as_chunks_mut::<4>().0.iter_mut().zip(&folds) {
+            row[3] = f64::from(fold == usize::MAX - 8);
+        }
+        assert_eq!(
+            predict(&design),
+            Err(Error::Fold {
+                id: usize::MAX - 8,
+                source: FitError::RankDeficient { rank: 3 },
+            })
+        );
+        design.fill(1.);
+        assert_eq!(
+            predict(&design),
+            Err(Error::Fold {
+                id: usize::MAX - 16,
+                source: FitError::RankDeficient { rank: 1 },
+            })
+        );
+        Ok(())
     }
 
     #[test]

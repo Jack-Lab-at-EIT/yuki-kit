@@ -67,6 +67,9 @@
 | 061 | [五库性能复核](task/061-cae-hotpaths.md) | done | 060 |
 | 062 | [作用域计时与五库性能测试](task/062-test-perf.md) | done | 061 |
 | 063 | [三目标分层检索优化](task/063-pareto-three-objectives.md) | done | 062 |
+| 064 | [网格路径建图与并行质量汇总](task/064-mesh-paths.md) | done | 063 |
+| 065 | [工作区并行计算检查](task/065-thread-budgets.md) | done | 064 |
+| 066 | [按工作量和内存分配线程](task/066-adaptive-threads.md) | done | 065 |
 
 ## 状态
 

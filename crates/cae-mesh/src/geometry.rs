@@ -231,14 +231,17 @@ fn near_singular([a, b, c]: [Point; 3]) -> (f64, i32) {
     (0., 0)
 }
 
+pub(super) fn two_sum(sum: f64, value: f64) -> (f64, f64) {
+    let next = sum + value;
+    let rounded = next - sum;
+    (next, (sum - (next - rounded)) + (value - rounded))
+}
+
 // TwoSum 将本次求和的低位留在原位，高位继续与下一项相加。
 pub(super) fn add_component(parts: &mut [f64], len: usize, mut sum: f64) -> usize {
     let mut write = 0;
     for read in 0..len {
-        let value = parts[read];
-        let next = sum + value;
-        let rounded = next - sum;
-        let low = (sum - (next - rounded)) + (value - rounded);
+        let (next, low) = two_sum(sum, parts[read]);
         if low != 0. {
             parts[write] = low;
             write += 1;
