@@ -1,4 +1,4 @@
-# PR 与主分支推送门禁：格式、分层依赖检查、Clippy、Git hooks、依赖审计、Linux 测试与 Miri。
+# PR 门禁及每周诊断：格式、分层依赖检查、Clippy、Git hooks、依赖审计、Linux 测试与 Miri。
 # 纯 Markdown 与根目录 LICENSE 变更直接跳过。
 name: CI
 
@@ -9,11 +9,6 @@ on:
         description: 每周诊断在三个宿主上运行完整质量检查
         type: boolean
         default: false
-  push:
-    branches: [main]
-    paths-ignore:
-      - "**/*.md"
-      - "LICENSE"
   pull_request:
     paths-ignore:
       - "**/*.md"
@@ -127,7 +122,7 @@ jobs:
         with:
           profile: ci-lint
       - run: cargo lint clippy --package "${{ matrix.package }}" --check
-      # main 全量矩阵中仅由仓库 CLI 发布每个宿主的缓存。
+      # 每周诊断全量矩阵中仅由仓库 CLI 发布每个宿主的缓存。
       - if: github.ref == 'refs/heads/main' && matrix.package == 'xtask'
         uses: Yuki-Nagori/yuki-kit/.github/actions/rust-deps-cache@87d4c45ce5175eebbee6415381dc9d94158e781b
         with:
