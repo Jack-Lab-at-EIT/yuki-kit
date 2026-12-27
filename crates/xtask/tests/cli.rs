@@ -27,7 +27,7 @@ fn main() -> Result {
 }
 
 fn check_plans() -> Result {
-    const ALL_MIRI: &str = "miri_packages=cae-doe cae-fit cae-material cae-mesh cae-post";
+    const ALL_MIRI: &str = "miri_packages=cae-doe cae-fit cae-material cae-mesh cae-post test-perf";
     for package in ["cae-doe", "cae-fit", "cae-material", "cae-mesh", "cae-post"] {
         check_plan(
             &[],
@@ -35,10 +35,10 @@ fn check_plans() -> Result {
             &[
                 "changed_files=1",
                 &format!("packages_l1=[\"{package}\"]"),
-                "packages_l2=[]",
+                r#"packages_l2=["test-perf"]"#,
                 "rust=true",
                 "miri=true",
-                &format!("miri_packages={package}"),
+                &format!("miri_packages={package} test-perf"),
             ],
         )?;
     }
@@ -56,13 +56,24 @@ fn check_plans() -> Result {
         ),
         (
             &[],
-            "crates/cae-post/src/lib.rs\ncrates/xtask/src/main.rs\ncrates/cae-fit/src/lib.rs\ncrates/cae-fit/src/qr.rs\n",
+            "crates/test-perf/src/lib.rs\n",
             &[
-                "packages_l1=[\"cae-fit\",\"cae-post\",\"xtask\"]",
+                r#"packages_l1=["test-perf"]"#,
                 "packages_l2=[]",
                 "rust=true",
                 "miri=true",
-                "miri_packages=cae-fit cae-post",
+                "miri_packages=test-perf",
+            ],
+        ),
+        (
+            &[],
+            "crates/cae-post/src/lib.rs\ncrates/xtask/src/main.rs\ncrates/cae-fit/src/lib.rs\ncrates/cae-fit/src/qr.rs\n",
+            &[
+                "packages_l1=[\"cae-fit\",\"cae-post\",\"xtask\"]",
+                r#"packages_l2=["test-perf"]"#,
+                "rust=true",
+                "miri=true",
+                "miri_packages=cae-fit cae-post test-perf",
             ],
         ),
         (
@@ -99,7 +110,7 @@ fn check_plans() -> Result {
             &[
                 "full_scope=true",
                 "packages_l1=[]",
-                "packages_l2=[\"cae-doe\",\"cae-fit\",\"cae-material\",\"cae-mesh\",\"cae-post\",\"xtask\"]",
+                "packages_l2=[\"cae-doe\",\"cae-fit\",\"cae-material\",\"cae-mesh\",\"cae-post\",\"test-perf\",\"xtask\"]",
                 "rust=true",
                 "miri=true",
                 ALL_MIRI,

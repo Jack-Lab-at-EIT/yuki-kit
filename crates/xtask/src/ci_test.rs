@@ -56,6 +56,14 @@ mod tests {
         let workspace = super::metadata::WorkspaceMetadata::load_no_deps(&project)?;
         for package in &workspace.packages {
             for dependency in &package.dependencies {
+                if package.name == "test-perf" {
+                    assert!(
+                        dependency.kind.as_deref() == Some("dev")
+                            && dependency.path.is_some()
+                            && crate::CAE_LIBRARIES.contains(&dependency.name.as_str()),
+                        "test-perf 仅允许示例开发依赖，发现 {dependency:?}"
+                    );
+                }
                 if let Some(path) = &dependency.path {
                     assert!(
                         workspace.packages.iter().any(|member| {

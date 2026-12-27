@@ -153,11 +153,40 @@ pub fn scores(
     })
 }
 
-// 同组按原行号排序。标识可稀疏，无需以最大标识为容量。
+// 先按标识升序分组，组内保留原行序。
 fn group_order(groups: &[usize]) -> Result<Vec<usize>, Error> {
     let mut order = reserve(groups.len())?;
-    order.extend(0..groups.len());
-    order.sort_unstable_by_key(|&i| (groups[i], i));
+    if groups.is_sorted() {
+        order.extend(0..groups.len());
+        return Ok(order);
+    }
+    // 稠密标识用前缀和确定每组起点，按原行序填充。临时空间受样本数限制。
+    let (min, max) = groups
+        .iter()
+        .fold((usize::MAX, 0), |(lo, hi), &g| (lo.min(g), hi.max(g)));
+    let span = max - min;
+    if span < groups.len()
+        && let Ok(mut next) = reserve::<usize>(span + 1)
+    {
+        next.resize(span + 1, 0);
+        for &g in groups {
+            next[g - min] += 1;
+        }
+        let mut start = 0;
+        for slot in &mut next {
+            let count = *slot;
+            *slot = start;
+            start += count;
+        }
+        order.resize(groups.len(), 0);
+        for (i, &g) in groups.iter().enumerate() {
+            order[next[g - min]] = i;
+            next[g - min] += 1;
+        }
+    } else {
+        order.extend(0..groups.len());
+        order.sort_unstable_by_key(|&i| (groups[i], i));
+    }
     Ok(order)
 }
 
@@ -480,6 +509,25 @@ mod tests {
             lack_of_fit(&[1., 1., 2., 2.], &[1.5; 4], &[0, 0, 1, 1], 1)?.f_statistic,
             None
         );
+        Ok(())
+    }
+
+    #[test]
+    fn group_order_preserves_error_and_prediction_order() -> Result<(), Error> {
+        let dense = [5, 2, 0, 5, 0, 2];
+        let shifted = dense.map(|g| usize::MAX - (5 - g));
+        let sparse = dense.map(|g| if g == 5 { usize::MAX } else { g });
+        let y = [2., 3., 4., 1., 5., 6.];
+        let predict = |groups: &[usize]| cross_validate(&[1.; 6], 1, &y, groups, 1e-12);
+        assert_eq!(predict(&dense)?, predict(&sparse)?);
+        assert_eq!(predict(&dense)?, predict(&shifted)?);
+        for ids in [dense, shifted, sparse] {
+            // 最小标识的第二行在另一组首个不一致行之后，仍按标识优先报告。
+            assert_eq!(
+                lack_of_fit(&y, &y, &ids, 1),
+                Err(Error::InconsistentFit { index: 4 })
+            );
+        }
         Ok(())
     }
 

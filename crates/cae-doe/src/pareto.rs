@@ -154,44 +154,71 @@ fn classify(
     });
     let mut result = reserve(len)?;
     result.resize(len, 0);
-    // 二目标时，各层第二目标的最优值单调不减。单目标视作第二目标恒为零。
-    let mut tails: Vec<f64> = Vec::new();
+    let limit = if front_only { 1 } else { len };
     if width <= 2 {
-        tails = reserve(if front_only { 1 } else { len })?;
+        // 二目标时，各层第二目标的最优值单调不减。单目标视作第二目标恒为零。
+        let mut tails = reserve(limit)?;
+        for (position, &i) in order.iter().enumerate() {
+            let current = row(i);
+            if position != 0 && current == row(order[position - 1]) {
+                result[i] = result[order[position - 1]];
+                continue;
+            }
+            let key = if width == 2 {
+                directions[1].key(current[1])
+            } else {
+                0.
+            };
+            let rank = tails.partition_point(|&v| v <= key);
+            if rank < tails.len() {
+                tails[rank] = key;
+            } else if rank < limit {
+                tails.push(key);
+            }
+            result[i] = rank;
+        }
+        return Ok(result);
     }
+    // 每层用行号串成单链。重复点只保留一个代表，首层查询不存被支配点。
+    let mut heads = reserve(limit)?;
+    let mut previous = reserve(len)?;
+    previous.resize(len, usize::MAX);
     for (position, &i) in order.iter().enumerate() {
         let current = row(i);
         if position != 0 && current == row(order[position - 1]) {
             result[i] = result[order[position - 1]];
             continue;
         }
-        let mut rank = 0;
-        if width <= 2 {
-            let key = if width == 2 {
-                directions[1].key(current[1])
-            } else {
-                0.
-            };
-            rank = tails.partition_point(|&v| v <= key);
-            if rank < tails.len() {
-                tails[rank] = key;
-            } else if !front_only || rank == 0 {
-                tails.push(key);
-            }
-        } else {
-            for &j in order[..position].iter().rev() {
-                if result[j] >= rank
-                    && (!front_only || result[j] == 0)
-                    && dominates_valid(row(j), current, directions)
+        // 支配者的每个前层都有支配它的点，故可二分找首个无支配者的层。
+        let (mut lo, mut hi) = (0, heads.len());
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            let mut j = heads[mid];
+            while j != usize::MAX {
+                // 字典序和去重已保证首项不差且至少一项严格更优。
+                if row(j)[1..]
+                    .iter()
+                    .zip(&current[1..])
+                    .zip(&directions[1..])
+                    .all(|((&x, &y), &direction)| direction.key(x) <= direction.key(y))
                 {
-                    rank = result[j] + 1;
-                    if front_only {
-                        break;
-                    }
+                    break;
                 }
+                j = previous[j];
+            }
+            if j == usize::MAX {
+                hi = mid;
+            } else {
+                lo = mid + 1;
             }
         }
-        result[i] = rank;
+        if lo < heads.len() {
+            previous[i] = heads[lo];
+            heads[lo] = i;
+        } else if lo < limit {
+            heads.push(i);
+        }
+        result[i] = lo;
     }
     Ok(result)
 }
@@ -210,6 +237,24 @@ mod tests {
         assert!(dominates(&[-f64::MAX, 1.], &[f64::MAX, 1.], &d)?);
         assert_eq!(ranks(&[3., 2., 2., 7.], &[Maximize])?, [1, 2, 2, 0]);
         assert!(front(&[], &d)?.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn layers_preserve_duplicates_and_mixed_directions() -> Result<(), Error> {
+        let d = [Minimize, Maximize, Minimize, Maximize];
+        let rows = [
+            [3., -3., 3., -3.],
+            [0., 0., 0., -0.],
+            [1., -1., 1., -1.],
+            [2., -2., 2., -2.],
+            [-0., -0., -0., 0.],
+            [0., 1., 1., 1.],
+            [1., -1., 1., -1.],
+            [4., -4., 4., -4.],
+        ];
+        assert_eq!(front(rows.as_flattened(), &d)?, [1, 4, 5]);
+        assert_eq!(ranks(rows.as_flattened(), &d)?, [3, 0, 1, 2, 0, 0, 1, 4]);
         Ok(())
     }
 

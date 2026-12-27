@@ -92,17 +92,38 @@ fn sample_threads(len: usize, budget: usize) -> usize {
 fn summarize(dihedrals: &mut [f64], ratios: &mut [f64]) -> TetQuality {
     let mut worst_dihedral_element = 0;
     let mut worst_radius_ratio_element = 0;
-    for index in 1..dihedrals.len() {
-        if dihedrals[index] < dihedrals[worst_dihedral_element] {
+    let mut angle = dihedrals[0];
+    let mut ratio = ratios[0];
+    let mut uniform = true;
+    for (index, (&a, &r)) in dihedrals.iter().zip(ratios.iter()).enumerate().skip(1) {
+        uniform &= (a == angle) & (r == ratio);
+        if a < angle {
+            angle = a;
             worst_dihedral_element = index;
         }
-        if ratios[index] > ratios[worst_radius_ratio_element] {
+        if r > ratio {
+            ratio = r;
             worst_radius_ratio_element = index;
         }
     }
+    // 两列指标各自恒定时，跳过两次分位选择。
+    let summary = |values: &mut [f64]| {
+        if uniform {
+            let v = values[0];
+            QualityDistribution {
+                min: v,
+                p05: v,
+                p50: v,
+                p95: v,
+                max: v,
+            }
+        } else {
+            distribution(values)
+        }
+    };
     TetQuality {
-        min_dihedral_degrees: distribution(dihedrals),
-        radius_ratio: distribution(ratios),
+        min_dihedral_degrees: summary(dihedrals),
+        radius_ratio: summary(ratios),
         worst_dihedral_element,
         worst_radius_ratio_element,
     }

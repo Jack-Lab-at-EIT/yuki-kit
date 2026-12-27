@@ -64,6 +64,8 @@
 | 058 | [配对标量误差统计](task/058-paired-errors.md) | done | 057 |
 | 059 | [后处理误差统计性能与结构复核](task/059-post-metrics-review.md) | done | 058 |
 | 060 | [多目标、试验分析与统计计算](task/060-doe-statistics.md) | done | 059 |
+| 061 | [五库性能复核](task/061-cae-hotpaths.md) | done | 060 |
+| 062 | [作用域计时与五库性能测试](task/062-test-perf.md) | done | 061 |
 
 ## 状态
 

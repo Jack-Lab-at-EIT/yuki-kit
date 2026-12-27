@@ -18,6 +18,8 @@ const XTASK_PACKAGE: &str = "xtask";
 const HOOK_BINARY: &str = "kit-git-hook";
 const COVERAGE_BASELINE_PCT: f64 = 85.0;
 
+const CAE_LIBRARIES: &[&str] = &["cae-doe", "cae-fit", "cae-material", "cae-mesh", "cae-post"];
+
 // 与 ai-docs/standards/layering.md 的允许边一同维护。
 const LAYERING_POLICY: LayeringPolicy = LayeringPolicy {
     layers: &[
@@ -52,6 +54,13 @@ const LAYERING_POLICY: LayeringPolicy = LayeringPolicy {
             zero_required_dependencies: true,
         },
         LayerSpec {
+            package: "test-perf",
+            rank: 2,
+            allowed: CAE_LIBRARIES,
+            // 上游零依赖规则也限制开发依赖，示例边的类型由元数据测试单独核对。
+            zero_required_dependencies: false,
+        },
+        LayerSpec {
             package: "xtask",
             rank: 3,
             allowed: &[],
@@ -64,7 +73,14 @@ const LAYERING_POLICY: LayeringPolicy = LayeringPolicy {
 };
 
 const MIRI_SPEC: MiriSpec<'static> = MiriSpec {
-    lib_packages: &["cae-doe", "cae-fit", "cae-material", "cae-mesh", "cae-post"],
+    lib_packages: &[
+        "cae-doe",
+        "cae-fit",
+        "cae-material",
+        "cae-mesh",
+        "cae-post",
+        "test-perf",
+    ],
     bin_targets: &[],
 };
 

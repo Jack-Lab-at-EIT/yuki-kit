@@ -44,7 +44,7 @@ impl fmt::Display for Error {
 }
 impl std::error::Error for Error {}
 
-/// 批量计算排序位置 (n − 1)p 处的线性分位数。只排序一次副本，不修改输入。
+/// 批量计算排序位置 (n − 1)p 处的线性分位数。不修改输入。
 /// 输出保持概率的输入次序，允许重复或空概率列。
 ///
 /// # Errors
@@ -66,13 +66,25 @@ pub fn quantiles(samples: &[f64], probabilities: &[f64]) -> Result<Vec<f64>, Err
     result
         .try_reserve_exact(probabilities.len())
         .map_err(|_| Error::Capacity)?;
-    let mut sorted = Vec::new();
-    sorted
-        .try_reserve_exact(samples.len())
-        .map_err(|_| Error::Capacity)?;
-    sorted.extend_from_slice(samples);
-    sorted.sort_unstable_by(f64::total_cmp);
-    let last = sorted.len() - 1;
+    let last = samples.len() - 1;
+    let sparse = probabilities.len() <= MAX_SPARSE && samples.len() >= 512;
+    let mut scratch = Vec::new();
+    let sorted = if sparse && samples.is_sorted_by(|x, y| x.total_cmp(y).is_le()) {
+        samples
+    } else {
+        scratch
+            .try_reserve_exact(samples.len())
+            .map_err(|_| Error::Capacity)?;
+        scratch.extend_from_slice(samples);
+        if !sparse {
+            scratch.sort_unstable_by(f64::total_cmp);
+        } else if scratch.is_sorted_by(|x, y| x.total_cmp(y).is_ge()) {
+            scratch.reverse();
+        } else {
+            select_quantiles(&mut scratch, probabilities);
+        }
+        &scratch
+    };
     for &p in probabilities {
         let rank = last as f64 * p;
         let i = (rank as usize).min(last);
@@ -83,6 +95,43 @@ pub fn quantiles(samples: &[f64], probabilities: &[f64]) -> Result<Vec<f64>, Err
         });
     }
     Ok(result)
+}
+
+const MAX_SPARSE: usize = 8;
+
+fn select_quantiles(values: &mut [f64], probabilities: &[f64]) {
+    let last = values.len() - 1;
+    // 每个概率最多用到两个秩。只划分含目标秩的区间。
+    let mut ranks = [0; 2 * MAX_SPARSE];
+    let mut n = 0;
+    for &p in probabilities {
+        let rank = last as f64 * p;
+        let i = (rank as usize).min(last);
+        ranks[n] = i;
+        n += 1;
+        if i < last && rank.fract() != 0. {
+            ranks[n] = i + 1;
+            n += 1;
+        }
+    }
+    let ranks = &mut ranks[..n];
+    ranks.sort_unstable();
+    select(values, 0, ranks);
+}
+
+// 以目标秩的中位数分区，重复秩由同一次选择确定。
+fn select(values: &mut [f64], start: usize, ranks: &[usize]) {
+    if ranks.is_empty() {
+        return;
+    }
+    let rank = ranks[ranks.len() / 2];
+    let (low, _, high) = values.select_nth_unstable_by(rank - start, f64::total_cmp);
+    select(low, start, &ranks[..ranks.partition_point(|&i| i < rank)]);
+    select(
+        high,
+        rank + 1,
+        &ranks[ranks.partition_point(|&i| i <= rank)..],
+    );
 }
 
 /// 每个有限样本恰好计入一个箱或一个越界计数。
@@ -114,6 +163,14 @@ pub fn histogram(samples: &[f64], edges: &[f64]) -> Result<Histogram, Error> {
     let mut counts = Vec::new();
     counts.try_reserve_exact(n).map_err(|_| Error::Capacity)?;
     counts.resize(n, 0);
+    // 仅在样本足够多时为等宽箱预计算比例。浮点乘法可能把边界附近的值推入邻箱，
+    // 候选位置必须用原始边界确认，未命中时仍用二分。
+    let width = edges[1] - edges[0];
+    let inverse = width.recip();
+    let direct = n >= 16
+        && samples.len() >= n
+        && inverse.is_normal()
+        && edges.windows(2).all(|pair| pair[1] - pair[0] == width);
     let mut underflow = 0;
     let mut overflow = 0;
     for (index, &value) in samples.iter().enumerate() {
@@ -125,6 +182,13 @@ pub fn histogram(samples: &[f64], edges: &[f64]) -> Result<Histogram, Error> {
         } else if value > edges[n] {
             overflow += 1;
         } else {
+            if direct {
+                let i = (((value - edges[0]) * inverse) as usize).min(n - 1);
+                if edges[i] <= value && (i == n - 1 || value < edges[i + 1]) {
+                    counts[i] += 1;
+                    continue;
+                }
+            }
             // 只搜索内部边界，末端点自然归入末箱。
             counts[edges[1..n].partition_point(|&x| x <= value)] += 1;
         }
@@ -151,6 +215,53 @@ mod tests {
         assert!(quantiles(&[3.], &[])?.is_empty());
         let m = f64::MAX;
         assert_eq!(quantiles(&[-m, m], &[0.5, 0., 1.])?, [0., -m, m]);
+        Ok(())
+    }
+
+    #[test]
+    fn sparse_ranks_match_full_sort_bitwise() -> Result<(), Error> {
+        let mut samples: Vec<_> = (0..513)
+            .map(|i| [0., -0., 3., -f64::MAX, f64::MAX][i % 5])
+            .collect();
+        let p = [0.75, 0., 1., 0.25, 0.5, 0.25, 0.501, 0.499, 0.125];
+        for mode in 0..3 {
+            if mode == 1 {
+                samples.sort_unstable_by(f64::total_cmp);
+            }
+            if mode == 2 {
+                samples.reverse();
+            }
+            let expected = quantiles(&samples, &p)?;
+            let actual = quantiles(&samples, &p[..8])?;
+            for (x, y) in actual.iter().zip(expected) {
+                assert_eq!(x.to_bits(), y.to_bits());
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn uniform_bins_confirm_rounded_indices_against_edges() -> Result<(), Error> {
+        for width in [
+            1.,
+            49.,
+            f64::from_bits(1),
+            f64::from_bits(2042_u64 << 52),
+            f64::MAX / 32.,
+        ] {
+            let edges: Vec<_> = (-20..=20).map(|i| f64::from(i) * width).collect();
+            let samples: Vec<_> = edges
+                .iter()
+                .flat_map(|&x| [x.next_down(), x, x.next_up()])
+                .collect();
+            let h = histogram(&samples, &edges)?;
+            let mut expected = vec![0; 40];
+            for &x in &samples[1..samples.len() - 1] {
+                expected[edges[1..40].partition_point(|&e| e <= x)] += 1;
+            }
+            assert_eq!(h.counts, expected);
+            assert_eq!((h.underflow, h.overflow), (1, 1));
+        }
         Ok(())
     }
 

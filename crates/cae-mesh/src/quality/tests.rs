@@ -23,6 +23,26 @@ fn distribution_matches_sorted_ranks_for_small_samples_and_ties() {
     }
 }
 
+#[test]
+fn uniform_summary_requires_both_columns_to_be_constant() {
+    let report = summarize(&mut [30.; 8], &mut [2.; 8]);
+    assert_eq!(
+        (
+            report.worst_dihedral_element,
+            report.worst_radius_ratio_element
+        ),
+        (0, 0)
+    );
+    assert_eq!(report.radius_ratio.p95, 2.);
+    assert_eq!(report.min_dihedral_degrees.p05, 30.);
+    let report = summarize(&mut [30.; 3], &mut [2., 2., 3.]);
+    assert_eq!(report.radius_ratio.max, 3.);
+    assert_eq!(report.worst_radius_ratio_element, 2);
+    let report = summarize(&mut [30., 30., 15.], &mut [2.; 3]);
+    assert_eq!(report.min_dihedral_degrees.min, 15.);
+    assert_eq!(report.worst_dihedral_element, 2);
+}
+
 fn regular_points() -> [[f64; 3]; 4] {
     let root_three = 3.0_f64.sqrt();
     [
