@@ -1,5 +1,6 @@
 //! 加权三维位移拟合。输入为一一对应的参考点和位移，不需要单元或表面信息。
 mod rotation;
+use crate::sum::Sum;
 use std::fmt;
 
 /// 三维直角坐标，分量依次为 x、y、z。
@@ -133,35 +134,6 @@ fn finite(v: Vector) -> Result<Vector, Error> {
         Ok(v)
     } else {
         Err(Error::NumericRange)
-    }
-}
-
-// 保留不同权重样本相加时舍入的低位。
-#[derive(Clone, Copy, Default)]
-struct Sum {
-    hi: f64,
-    lo: f64,
-}
-impl Sum {
-    fn add(&mut self, value: f64) {
-        let next = self.hi + value;
-        self.lo += if self.hi.abs() >= value.abs() {
-            (self.hi - next) + value
-        } else {
-            (value - next) + self.hi
-        };
-        self.hi = next;
-    }
-    // 归一化权重和二阶矩用 TwoSum 回收低位，不需比较两项大小。
-    // 原始坐标的累加仍用上面的分支，避免反推加数时在极值附近溢出。
-    fn add_normalized(&mut self, value: f64) {
-        let next = self.hi + value;
-        let delta = next - self.hi;
-        self.lo += (self.hi - (next - delta)) + (value - delta);
-        self.hi = next;
-    }
-    fn value(self) -> f64 {
-        self.hi + self.lo
     }
 }
 
@@ -312,19 +284,6 @@ mod tests {
             max_abs(sub(actual, expected)) < 1e-12,
             "{actual:?} vs {expected:?}"
         );
-    }
-
-    #[test]
-    fn normalized_moments_recover_both_orders_of_cancellation() {
-        // 两种顺序均将单次加法会舍去的贡献保留到大项相消之后。
-        let tiny = f64::EPSILON / 4.;
-        for terms in [[1., tiny, -1.], [tiny, -1., 1.]] {
-            let mut sum = Sum::default();
-            for value in terms {
-                sum.add_normalized(value);
-            }
-            assert_eq!(sum.value(), tiny);
-        }
     }
 
     #[test]

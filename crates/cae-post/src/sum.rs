@@ -1,0 +1,47 @@
+//! 位移对齐和配对统计共用的补偿求和。
+
+#[derive(Clone, Copy, Default)]
+pub(super) struct Sum {
+    hi: f64,
+    lo: f64,
+}
+impl Sum {
+    pub(super) fn add(&mut self, value: f64) {
+        let next = self.hi + value;
+        self.lo += if self.hi.abs() >= value.abs() {
+            (self.hi - next) + value
+        } else {
+            (value - next) + self.hi
+        };
+        self.hi = next;
+    }
+    // 归一化数据用 TwoSum 回收低位，不需比较两项大小。
+    // 原始坐标的累加仍用上面的分支，避免反推加数时在极值附近溢出。
+    pub(super) fn add_normalized(&mut self, value: f64) {
+        let next = self.hi + value;
+        let delta = next - self.hi;
+        self.lo += (self.hi - (next - delta)) + (value - delta);
+        self.hi = next;
+    }
+    pub(super) fn value(self) -> f64 {
+        self.hi + self.lo
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Sum;
+
+    #[test]
+    fn normalized_sum_recovers_both_orders_of_cancellation() {
+        // 两种顺序均将单次加法会舍去的贡献保留到大项相消之后。
+        let tiny = f64::EPSILON / 4.;
+        for terms in [[1., tiny, -1.], [tiny, -1., 1.]] {
+            let mut sum = Sum::default();
+            for value in terms {
+                sum.add_normalized(value);
+            }
+            assert_eq!(sum.value(), tiny);
+        }
+    }
+}

@@ -1,4 +1,4 @@
-//! 独立的 CAE 结果后处理。所有坐标、位移、时间和应力均使用调用方提供的一致单位。
+//! 独立的 CAE 结果后处理。所有坐标、位移、时间、应力和配对标量均使用调用方提供的一致单位。
 //!
 //! ```
 //! use cae_post::history::first_reach_by;
@@ -13,4 +13,7 @@
 
 pub mod alignment;
 pub mod history;
+pub mod metrics;
 pub mod stress;
+
+mod sum;
