@@ -4,11 +4,11 @@
 
 | Crate | 职责 |
 | --- | --- |
-| [`cae-doe`](ai-docs/architecture/cae-doe.md) | 全因子、面心中心复合与 Box–Behnken 试验设计 |
-| [`cae-fit`](ai-docs/architecture/cae-fit.md) | 稠密最小二乘、杠杆值与二次响应面 |
+| [`cae-doe`](ai-docs/architecture/cae-doe.md) | 全因子、响应面与正交设计，Pareto 分层、方差分析及 F 分布推断 |
+| [`cae-fit`](ai-docs/architecture/cae-fit.md) | 稠密最小二乘、杠杆值、二次响应面、分组交叉验证与失拟统计 |
 | [`cae-material`](ai-docs/architecture/cae-material.md) | 热物性表插值与积分、Cross 系列黏度和双域 Tait 比容与密度 |
 | [`cae-mesh`](ai-docs/architecture/cae-mesh.md) | 线性四面体的质量、体积、边界、连通分量、路径与截面，以及三角曲面拓扑和面积加权 |
-| [`cae-post`](ai-docs/architecture/cae-post.md) | 三维位移对齐、时序首次到达、等效应力与配对误差统计 |
+| [`cae-post`](ai-docs/architecture/cae-post.md) | 三维位移对齐、时序首次到达、等效应力、配对误差、分位数、直方图与曲线重采样 |
 | [`xtask`](ai-docs/architecture/xtask.md) | 本仓库质量检查和 Git hooks 入口 |
 
 ```sh

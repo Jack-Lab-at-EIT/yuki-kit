@@ -1,4 +1,4 @@
-//! 独立的 CAE 结果后处理。所有坐标、位移、时间、应力和配对标量均使用调用方提供的一致单位。
+//! CAE 结果后处理，包含位移对齐、时序与曲线、应力、误差统计和样本分布。各列使用一致单位。
 //!
 //! ```
 //! use cae_post::history::first_reach_by;
@@ -12,8 +12,24 @@
 //! ```
 
 pub mod alignment;
+pub mod distribution;
 pub mod history;
 pub mod metrics;
+pub mod resample;
 pub mod stress;
 
 mod sum;
+
+// 调用方保证端点有限且比例在闭区间内。差值溢出时改用凸组合。
+fn blend(a: f64, b: f64, fraction: f64) -> f64 {
+    let delta = b - a;
+    if fraction == 0.5 {
+        a.midpoint(b)
+    } else if !delta.is_finite() {
+        a * (1. - fraction) + b * fraction
+    } else if fraction < 0.5 {
+        delta.mul_add(fraction, a)
+    } else {
+        (-delta).mul_add(1. - fraction, b)
+    }
+}

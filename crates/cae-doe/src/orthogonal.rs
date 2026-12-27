@@ -1,0 +1,257 @@
+//! 二、三水平正交表生成和混合水平表的两两平衡检查。水平下标从零开始。
+//!
+//! ```
+//! use cae_doe::orthogonal::{generate_into, check_balance};
+//! let mut matrix = [0; 9 * 4];
+//! generate_into(3, 4, &mut matrix)?;
+//! check_balance(&matrix, &[3; 4])?;
+//! # Ok::<(), cae_doe::orthogonal::Error>(())
+//! ```
+use std::fmt;
+
+/// 正交设计生成或验证失败，行号和列号从零开始。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Error {
+    /// 空表、零列或行不完整。
+    InvalidShape,
+    /// 生成器仅支持二、三水平，行数须为水平数的正整数次幂。
+    UnsupportedSeries,
+    /// 请求列数超过该行数与水平数能生成的最大列数。
+    TooManyFactors { maximum: usize },
+    /// 检查表时，各因子的水平数至少为二。
+    InvalidLevels { column: usize },
+    /// 水平下标越界。
+    InvalidEntry { row: usize, column: usize },
+    /// 某列各水平出现次数不一致。
+    UnbalancedColumn { column: usize },
+    /// 某两列各水平组合出现次数不一致。
+    UnbalancedPair { first: usize, second: usize },
+    /// 计数空间分配失败。
+    Capacity,
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidShape => f.write_str("invalid orthogonal array dimensions"),
+            Self::UnsupportedSeries => f.write_str("unsupported orthogonal array series"),
+            Self::TooManyFactors { maximum } => write!(f, "at most {maximum} factors supported"),
+            Self::InvalidLevels { column } => write!(f, "invalid level count in column {column}"),
+            Self::InvalidEntry { row, column } => {
+                write!(f, "invalid level at row {row}, column {column}")
+            }
+            Self::UnbalancedColumn { column } => write!(f, "unbalanced column {column}"),
+            Self::UnbalancedPair { first, second } => {
+                write!(f, "unbalanced columns {first} and {second}")
+            }
+            Self::Capacity => f.write_str("cannot allocate balance counters"),
+        }
+    }
+}
+impl std::error::Error for Error {}
+
+fn rows(len: usize, factors: usize) -> Result<usize, Error> {
+    if factors == 0 || len == 0 || !len.is_multiple_of(factors) {
+        return Err(Error::InvalidShape);
+    }
+    Ok(len / factors)
+}
+
+/// 按行优先写入两两正交的等水平试验表。水平数 q 为 2 或 3，
+/// 行数 N = out.len() / factors 为 q 的正整数次幂，最大列数为 (N−1)/(q−1)。
+/// 列来自模 q 的线性组合；取更少列时保留同一表的前缀。无堆分配。
+///
+/// # Errors
+/// 维度、系列或列数不合法时返回错误，缓冲区保持原样。
+pub fn generate_into(levels: usize, factors: usize, out: &mut [usize]) -> Result<(), Error> {
+    let runs = rows(out.len(), factors)?;
+    if !(2..=3).contains(&levels) || runs < levels {
+        return Err(Error::UnsupportedSeries);
+    }
+    let mut power = runs;
+    while power.is_multiple_of(levels) {
+        power /= levels;
+    }
+    if power != 1 {
+        return Err(Error::UnsupportedSeries);
+    }
+    let maximum = (runs - 1) / (levels - 1);
+    if factors > maximum {
+        return Err(Error::TooManyFactors { maximum });
+    }
+    for (index, row) in out.chunks_exact_mut(factors).enumerate() {
+        if levels == 2 {
+            // 列号加一即非零系数掩码。点积只需计算相交位数的奇偶性。
+            for (j, x) in row.iter_mut().enumerate() {
+                *x = ((index & (j + 1)).count_ones() & 1) as usize;
+            }
+        } else {
+            ternary_row(index, row);
+        }
+    }
+    Ok(())
+}
+
+// 每个方向只选最高非零系数为 1 的代表。新坐标本身和它加减已有各列
+// 恰好生成下一组方向；任意两列线性无关，因此九种水平组合等频。
+fn ternary_row(mut index: usize, row: &mut [usize]) {
+    let mut written = 0;
+    while written < row.len() {
+        let digit = index % 3;
+        index /= 3;
+        let (prior, next) = row.split_at_mut(written);
+        next[0] = digit;
+        for (&x, pair) in prior.iter().zip(next[1..].chunks_mut(2)) {
+            pair[0] = (digit + x) % 3;
+            if pair.len() == 2 {
+                pair[1] = (digit + 3 - x) % 3;
+            }
+        }
+        written = written * 3 + 1;
+    }
+}
+
+/// 检查行优先矩阵的各列及每对列是否平衡。levels 给出各列水平数，可混合。
+/// 单列只查边际频次。允许重复行，所有行等权。
+///
+/// # Errors
+/// 先检查形状、水平数及行优先的首个越界值，再按列号及列对字典序报告
+/// 首个失衡。计数工作区分配失败时返回 [Error::Capacity]。
+pub fn check_balance(matrix: &[usize], levels: &[usize]) -> Result<(), Error> {
+    let width = levels.len();
+    let runs = rows(matrix.len(), width)?;
+    if let Some(column) = levels.iter().position(|&n| n < 2) {
+        return Err(Error::InvalidLevels { column });
+    }
+    for (row, values) in matrix.chunks_exact(width).enumerate() {
+        if let Some(column) = values.iter().zip(levels).position(|(x, n)| x >= n) {
+            return Err(Error::InvalidEntry { row, column });
+        }
+    }
+    let mut counts = Vec::new();
+    for (column, &n) in levels.iter().enumerate() {
+        if !balanced(
+            &mut counts,
+            runs,
+            n,
+            matrix.chunks_exact(width).map(|row| row[column]),
+        )? {
+            return Err(Error::UnbalancedColumn { column });
+        }
+    }
+    for (first, &m) in levels.iter().enumerate() {
+        for (second, &n) in levels.iter().enumerate().skip(first + 1) {
+            let err = Error::UnbalancedPair { first, second };
+            let bins = m.checked_mul(n).ok_or(err)?;
+            if !balanced(
+                &mut counts,
+                runs,
+                bins,
+                matrix
+                    .chunks_exact(width)
+                    .map(|row| row[first] * n + row[second]),
+            )? {
+                return Err(err);
+            }
+        }
+    }
+    Ok(())
+}
+
+// 每种组合最多出现 N / bins 次时，总数 N 强制所有频次相等。
+fn balanced(
+    counts: &mut Vec<usize>,
+    runs: usize,
+    bins: usize,
+    keys: impl Iterator<Item = usize>,
+) -> Result<bool, Error> {
+    if !runs.is_multiple_of(bins) {
+        return Ok(false);
+    }
+    counts.clear();
+    counts.try_reserve(bins).map_err(|_| Error::Capacity)?;
+    counts.resize(bins, 0);
+    let expected = runs / bins;
+    for k in keys {
+        counts[k] += 1;
+        if counts[k] > expected {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn series_and_prefixes() -> Result<(), Error> {
+        for (q, runs) in [(2, 4), (2, 8), (2, 16), (3, 9), (3, 27)] {
+            let cols = (runs - 1) / (q - 1);
+            let mut full = vec![99; runs * cols];
+            generate_into(q, cols, &mut full)?;
+            check_balance(&full, &vec![q; cols])?;
+            let mut part = vec![99; runs * (cols - 1)];
+            generate_into(q, cols - 1, &mut part)?;
+            for (a, b) in full.chunks_exact(cols).zip(part.chunks_exact(cols - 1)) {
+                assert_eq!(&a[..cols - 1], b);
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn mixed_balance_and_validation_order() -> Result<(), Error> {
+        check_balance(&[0, 0, 1, 0, 0, 1, 1, 1, 0, 2, 1, 2], &[2, 3])?;
+        check_balance(&[0, 1, 1, 0], &[2])?;
+        assert_eq!(
+            check_balance(&[0, 0, 1, 1, 1, 1, 0, 0], &[2, 2]),
+            Err(Error::UnbalancedPair {
+                first: 0,
+                second: 1
+            })
+        );
+        assert_eq!(
+            check_balance(&[0, 0, 1, 1], &[2, 2]),
+            Err(Error::UnbalancedPair {
+                first: 0,
+                second: 1
+            })
+        );
+        assert_eq!(
+            check_balance(&[0, 0, 0, 1], &[2, 2]),
+            Err(Error::UnbalancedColumn { column: 0 })
+        );
+        assert_eq!(
+            check_balance(&[0, 0, 0, 2], &[2, 2]),
+            Err(Error::InvalidEntry { row: 1, column: 1 })
+        );
+        assert_eq!(
+            check_balance(&[0], &[usize::MAX]),
+            Err(Error::UnbalancedColumn { column: 0 })
+        );
+        assert_eq!(
+            check_balance(&[0], &[1]),
+            Err(Error::InvalidLevels { column: 0 })
+        );
+        assert_eq!(check_balance(&[], &[]), Err(Error::InvalidShape));
+        Ok(())
+    }
+
+    #[test]
+    fn invalid_series_never_overwrites_output() {
+        let mut out = [99; 8];
+        for (levels, cols, error) in [
+            (2, 0, Error::InvalidShape),
+            (2, 3, Error::InvalidShape),
+            (4, 2, Error::UnsupportedSeries),
+            (3, 2, Error::UnsupportedSeries),
+            (2, 4, Error::TooManyFactors { maximum: 1 }),
+        ] {
+            assert_eq!(generate_into(levels, cols, &mut out), Err(error));
+            assert_eq!(out, [99; 8]);
+        }
+    }
+}

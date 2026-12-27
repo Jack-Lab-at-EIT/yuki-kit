@@ -1,0 +1,199 @@
+//! 标量样本的等权分位数和直方图。分位数在相邻秩间插值。
+//!
+//! ```
+//! use cae_post::distribution::{histogram, quantiles};
+//!
+//! let data = [6., 0., 2., 4.];
+//! assert_eq!(quantiles(&data, &[0.25, 0.5])?, [1.5, 3.]);
+//! assert_eq!(histogram(&data, &[0., 2., 6.])?.counts, [1, 3]);
+//! # Ok::<(), cae_post::distribution::Error>(())
+//! ```
+
+use crate::blend;
+use std::fmt;
+
+/// 输入或分配错误，位置从零开始。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Error {
+    /// 空样本没有分位数。
+    EmptySample,
+    /// 样本值非有限。
+    NonFiniteSample { index: usize },
+    /// 分位概率不在闭区间 [0, 1] 内。
+    InvalidProbability { index: usize },
+    /// 至少需要两条分箱边界。
+    TooFewEdges,
+    /// 边界非有限或未严格递增。
+    InvalidEdge { index: usize },
+    /// 输出或临时空间分配失败。
+    Capacity,
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::EmptySample => f.write_str("empty sample for quantiles"),
+            Self::NonFiniteSample { index } => write!(f, "non-finite sample at index {index}"),
+            Self::InvalidProbability { index } => write!(f, "invalid probability at index {index}"),
+            Self::TooFewEdges => f.write_str("at least two histogram edges required"),
+            Self::InvalidEdge { index } => write!(f, "invalid histogram edge at index {index}"),
+            Self::Capacity => f.write_str("cannot allocate distribution storage"),
+        }
+    }
+}
+impl std::error::Error for Error {}
+
+/// 批量计算排序位置 (n − 1)p 处的线性分位数。只排序一次副本，不修改输入。
+/// 输出保持概率的输入次序，允许重复或空概率列。
+///
+/// # Errors
+/// 拒绝空样本、非法概率及非有限样本。分配失败时返回 [Error::Capacity]。
+pub fn quantiles(samples: &[f64], probabilities: &[f64]) -> Result<Vec<f64>, Error> {
+    if samples.is_empty() {
+        return Err(Error::EmptySample);
+    }
+    if let Some(index) = probabilities.iter().position(|p| !(0.0..=1.0).contains(p)) {
+        return Err(Error::InvalidProbability { index });
+    }
+    if let Some(index) = samples.iter().position(|x| !x.is_finite()) {
+        return Err(Error::NonFiniteSample { index });
+    }
+    let mut result = Vec::new();
+    if probabilities.is_empty() {
+        return Ok(result);
+    }
+    result
+        .try_reserve_exact(probabilities.len())
+        .map_err(|_| Error::Capacity)?;
+    let mut sorted = Vec::new();
+    sorted
+        .try_reserve_exact(samples.len())
+        .map_err(|_| Error::Capacity)?;
+    sorted.extend_from_slice(samples);
+    sorted.sort_unstable_by(f64::total_cmp);
+    let last = sorted.len() - 1;
+    for &p in probabilities {
+        let rank = last as f64 * p;
+        let i = (rank as usize).min(last);
+        result.push(if i == last || rank.fract() == 0. {
+            sorted[i]
+        } else {
+            blend(sorted[i], sorted[i + 1], rank.fract())
+        });
+    }
+    Ok(result)
+}
+
+/// 每个有限样本恰好计入一个箱或一个越界计数。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Histogram {
+    /// 按边界顺序排列，各箱左闭右开，最后一箱包含右端点。
+    pub counts: Vec<usize>,
+    /// 严格小于首边界的样本数。
+    pub underflow: usize,
+    /// 严格大于末边界的样本数。
+    pub overflow: usize,
+}
+
+/// 以显式边界统计直方图。空样本的计数均为零，无需预先排序。
+///
+/// # Errors
+/// 先检查至少两条有限且严格递增的边界，再按输入顺序检查样本。
+/// 非有限样本或分配失败时不返回部分结果。
+pub fn histogram(samples: &[f64], edges: &[f64]) -> Result<Histogram, Error> {
+    if edges.len() < 2 {
+        return Err(Error::TooFewEdges);
+    }
+    for (index, &x) in edges.iter().enumerate() {
+        if !x.is_finite() || (index > 0 && x <= edges[index - 1]) {
+            return Err(Error::InvalidEdge { index });
+        }
+    }
+    let n = edges.len() - 1;
+    let mut counts = Vec::new();
+    counts.try_reserve_exact(n).map_err(|_| Error::Capacity)?;
+    counts.resize(n, 0);
+    let mut underflow = 0;
+    let mut overflow = 0;
+    for (index, &value) in samples.iter().enumerate() {
+        if !value.is_finite() {
+            return Err(Error::NonFiniteSample { index });
+        }
+        if value < edges[0] {
+            underflow += 1;
+        } else if value > edges[n] {
+            overflow += 1;
+        } else {
+            // 只搜索内部边界，末端点自然归入末箱。
+            counts[edges[1..n].partition_point(|&x| x <= value)] += 1;
+        }
+    }
+    Ok(Histogram {
+        counts,
+        underflow,
+        overflow,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn quantile_order_ties_and_extremes() -> Result<(), Error> {
+        let x = [8., 0., 2., 2., 4.];
+        assert_eq!(
+            quantiles(&x, &[1., 0.125, 0., 0.875, 0.5, 0.125])?,
+            [8., 1., 0., 6., 2., 1.]
+        );
+        assert_eq!(quantiles(&[3.], &[0., 0.5, 1.])?, [3.; 3]);
+        assert!(quantiles(&[3.], &[])?.is_empty());
+        let m = f64::MAX;
+        assert_eq!(quantiles(&[-m, m], &[0.5, 0., 1.])?, [0., -m, m]);
+        Ok(())
+    }
+
+    #[test]
+    fn histogram_edges_include_rightmost_only() -> Result<(), Error> {
+        let edges = [-1., 0., 4., 6.];
+        assert_eq!(
+            histogram(&[-2., -1., -0., 0., 4., 5., 6., 7.], &edges)?,
+            Histogram {
+                counts: vec![1, 2, 3],
+                underflow: 1,
+                overflow: 1
+            }
+        );
+        assert_eq!(histogram(&[], &edges)?.counts, [0, 0, 0]);
+        assert_eq!(histogram(&[0., 1.], &[0., 1.])?.counts, [2]);
+        Ok(())
+    }
+
+    #[test]
+    fn rejects_invalid_inputs_by_original_index() {
+        assert_eq!(quantiles(&[], &[0.]), Err(Error::EmptySample));
+        for p in [-1., 1.1, f64::NAN] {
+            assert_eq!(
+                quantiles(&[0.], &[0., p]),
+                Err(Error::InvalidProbability { index: 1 })
+            );
+        }
+        let bad = [5., f64::INFINITY];
+        assert_eq!(
+            quantiles(&bad, &[]),
+            Err(Error::NonFiniteSample { index: 1 })
+        );
+        assert_eq!(
+            histogram(&bad, &[0., 1.]),
+            Err(Error::NonFiniteSample { index: 1 })
+        );
+        assert_eq!(histogram(&[], &[0.]), Err(Error::TooFewEdges));
+        for x in [0., -1., f64::NAN] {
+            assert_eq!(
+                histogram(&[], &[0., x]),
+                Err(Error::InvalidEdge { index: 1 })
+            );
+        }
+    }
+}
