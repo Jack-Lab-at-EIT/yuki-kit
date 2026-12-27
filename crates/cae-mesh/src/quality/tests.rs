@@ -24,8 +24,8 @@ fn distribution_matches_sorted_ranks_for_small_samples_and_ties() {
 }
 
 #[test]
-fn uniform_summary_requires_both_columns_to_be_constant() {
-    let report = summarize(&mut [30.; 8], &mut [2.; 8]);
+fn summary_handles_one_or_two_constant_columns() -> Result<(), MeshError> {
+    let report = summarize(&mut [30.; 8], &mut [2.; 8], 1)?;
     assert_eq!(
         (
             report.worst_dihedral_element,
@@ -35,12 +35,13 @@ fn uniform_summary_requires_both_columns_to_be_constant() {
     );
     assert_eq!(report.radius_ratio.p95, 2.);
     assert_eq!(report.min_dihedral_degrees.p05, 30.);
-    let report = summarize(&mut [30.; 3], &mut [2., 2., 3.]);
+    let report = summarize(&mut [30.; 3], &mut [2., 2., 3.], 1)?;
     assert_eq!(report.radius_ratio.max, 3.);
     assert_eq!(report.worst_radius_ratio_element, 2);
-    let report = summarize(&mut [30., 30., 15.], &mut [2.; 3]);
+    let report = summarize(&mut [30., 30., 15.], &mut [2.; 3], 1)?;
     assert_eq!(report.min_dihedral_degrees.min, 15.);
     assert_eq!(report.worst_dihedral_element, 2);
+    Ok(())
 }
 
 fn regular_points() -> [[f64; 3]; 4] {
@@ -93,11 +94,28 @@ fn rejects_invalid_input_and_identifies_slivers() -> Result<(), MeshError> {
 }
 
 #[test]
-fn equal_extrema_keep_the_first_element_for_each_metric() {
+fn equal_extrema_keep_the_first_element_for_each_metric() -> Result<(), MeshError> {
     // 相同几何的 atan2 结果末位可能不同，直接用精确并列的指标验证编号。
-    let report = summarize(&mut [30., 5., 20., 5.], &mut [1., 2., 4., 4.]);
+    let report = summarize(&mut [30., 5., 20., 5.], &mut [1., 2., 4., 4.], 1)?;
     assert_eq!(report.worst_dihedral_element, 1);
     assert_eq!(report.worst_radius_ratio_element, 2);
+    Ok(())
+}
+
+#[test]
+fn parallel_summary_preserves_ranks_and_first_ties() -> Result<(), MeshError> {
+    let mut angles = vec![30.; PARALLEL_SUMMARY_MIN];
+    let mut ratios = vec![2.; PARALLEL_SUMMARY_MIN];
+    angles[13] = 1.;
+    ratios[17] = 5.;
+    angles[PARALLEL_SUMMARY_MIN / 2..].fill(1.);
+    ratios[PARALLEL_SUMMARY_MIN * 3 / 4..].fill(5.);
+    let serial = summarize(&mut angles.clone(), &mut ratios.clone(), 1)?;
+    let parallel = summarize(&mut angles, &mut ratios, 2)?;
+    assert_eq!(parallel, serial);
+    assert_eq!(parallel.worst_dihedral_element, 13);
+    assert_eq!(parallel.worst_radius_ratio_element, 17);
+    Ok(())
 }
 
 #[test]

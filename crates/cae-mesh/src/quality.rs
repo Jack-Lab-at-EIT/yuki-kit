@@ -80,7 +80,7 @@ pub fn tet_quality_by<T: Sync>(
     } else {
         fill_samples_in_parallel_by(points, cells, workers, &mut dihedrals, &mut ratios, &nodes)?;
     }
-    Ok(summarize(&mut dihedrals, &mut ratios))
+    summarize(&mut dihedrals, &mut ratios, workers)
 }
 
 // 每个线程至少处理约 512 个单元，调用线程也计入预算。
@@ -89,14 +89,20 @@ fn sample_threads(len: usize, budget: usize) -> usize {
 }
 
 // 两组非空样本按同一单元顺序排列，分位数选择会重排样本，须先记录最差编号。
-fn summarize(dihedrals: &mut [f64], ratios: &mut [f64]) -> TetQuality {
+fn summarize(
+    dihedrals: &mut [f64],
+    ratios: &mut [f64],
+    workers: usize,
+) -> Result<TetQuality, MeshError> {
     let mut worst_dihedral_element = 0;
     let mut worst_radius_ratio_element = 0;
     let mut angle = dihedrals[0];
     let mut ratio = ratios[0];
-    let mut uniform = true;
+    let mut uniform_angles = true;
+    let mut uniform_ratios = true;
     for (index, (&a, &r)) in dihedrals.iter().zip(ratios.iter()).enumerate().skip(1) {
-        uniform &= (a == angle) & (r == ratio);
+        uniform_angles &= a == angle;
+        uniform_ratios &= r == ratio;
         if a < angle {
             angle = a;
             worst_dihedral_element = index;
@@ -106,8 +112,29 @@ fn summarize(dihedrals: &mut [f64], ratios: &mut [f64]) -> TetQuality {
             worst_radius_ratio_element = index;
         }
     }
-    // 两列指标各自恒定时，跳过两次分位选择。
-    let summary = |values: &mut [f64]| {
+    let report = |min_dihedral_degrees, radius_ratio| TetQuality {
+        min_dihedral_degrees,
+        radius_ratio,
+        worst_dihedral_element,
+        worst_radius_ratio_element,
+    };
+    // 采样线程已全部回收。仅当两列均需大规模选秩时再借用一个线程。
+    if workers > 1
+        && dihedrals.len() >= PARALLEL_SUMMARY_MIN
+        && !uniform_angles
+        && !uniform_ratios
+        && let Some(result) = std::thread::scope(|scope| {
+            let worker = std::thread::Builder::new()
+                .spawn_scoped(scope, || distribution(dihedrals))
+                .ok()?;
+            let ratios = distribution(ratios);
+            Some(worker.join().map(|angles| report(angles, ratios)))
+        })
+    {
+        return result.map_err(|_| MeshError::WorkerFailed);
+    }
+    // 新线程未能启动时，两列仍未重排，可在调用线程完成。
+    let summary = |values: &mut [f64], uniform| {
         if uniform {
             let v = values[0];
             QualityDistribution {
@@ -121,13 +148,13 @@ fn summarize(dihedrals: &mut [f64], ratios: &mut [f64]) -> TetQuality {
             distribution(values)
         }
     };
-    TetQuality {
-        min_dihedral_degrees: summary(dihedrals),
-        radius_ratio: summary(ratios),
-        worst_dihedral_element,
-        worst_radius_ratio_element,
-    }
+    Ok(report(
+        summary(dihedrals, uniform_angles),
+        summary(ratios, uniform_ratios),
+    ))
 }
+
+const PARALLEL_SUMMARY_MIN: usize = 32_768;
 
 fn fill_samples_in_parallel_by<T: Sync, F: Fn(&T) -> Tet + Sync>(
     points: &[Point],
@@ -138,41 +165,13 @@ fn fill_samples_in_parallel_by<T: Sync, F: Fn(&T) -> Tet + Sync>(
     nodes: &F,
 ) -> Result<(), MeshError> {
     let block_len = cells.len().div_ceil(threads);
-    let mut blocks = cells
+    let blocks = cells
         .chunks(block_len)
         .zip(dihedrals.chunks_mut(block_len))
         .zip(ratios.chunks_mut(block_len))
         .enumerate();
-    let caller = blocks.next_back();
-    std::thread::scope(|scope| {
-        let mut workers = Vec::with_capacity(blocks.len());
-        let mut pending = Ok(());
-        for (block, ((cells, angles), ratios)) in blocks {
-            match std::thread::Builder::new().spawn_scoped(scope, move || {
-                fill_samples_by(points, cells, block * block_len, angles, ratios, nodes)
-            }) {
-                Ok(worker) => workers.push(worker),
-                Err(_) => {
-                    pending = Err(MeshError::WorkerFailed);
-                    break;
-                }
-            }
-        }
-        let caller_result = pending.and_then(|()| {
-            caller.map_or(Ok(()), |(block, ((cells, angles), ratios))| {
-                fill_samples_by(points, cells, block * block_len, angles, ratios, nodes)
-            })
-        });
-        // 按输入次序保留首个错误，并在返回前回收全部已启动的工作线程。
-        let mut result = Ok(());
-        for worker in workers {
-            let completed = worker
-                .join()
-                .map_err(|_| MeshError::WorkerFailed)
-                .and_then(|completed| completed);
-            result = result.and(completed);
-        }
-        result.and(caller_result)
+    crate::run_blocks(blocks, |(block, ((cells, angles), ratios))| {
+        fill_samples_by(points, cells, block * block_len, angles, ratios, nodes)
     })
 }
 

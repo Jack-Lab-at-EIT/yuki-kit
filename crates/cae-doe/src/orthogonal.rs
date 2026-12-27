@@ -7,7 +7,7 @@
 //! check_balance(&matrix, &[3; 4])?;
 //! # Ok::<(), cae_doe::orthogonal::Error>(())
 //! ```
-use std::fmt;
+use std::{fmt, num::NonZeroUsize};
 
 /// 正交设计生成或验证失败，行号和列号从零开始。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -65,6 +65,20 @@ fn rows(len: usize, factors: usize) -> Result<usize, Error> {
 /// # Errors
 /// 维度、系列或列数不合法时返回错误，缓冲区保持原样。
 pub fn generate_into(levels: usize, factors: usize, out: &mut [usize]) -> Result<(), Error> {
+    generate_into_with_threads(levels, factors, out, NonZeroUsize::MIN)
+}
+
+/// 按 [generate_into] 的顺序生成正交表，线程上限包含调用线程。
+/// 小表串行生成。每个线程直接写入整行，不另建矩阵。启动线程失败时改用串行。
+///
+/// # Errors
+/// 同 [generate_into]。写入前完成全部参数检查。
+pub fn generate_into_with_threads(
+    levels: usize,
+    factors: usize,
+    out: &mut [usize],
+    threads: NonZeroUsize,
+) -> Result<(), Error> {
     let runs = rows(out.len(), factors)?;
     if !(2..=3).contains(&levels) || runs < levels {
         return Err(Error::UnsupportedSeries);
@@ -80,7 +94,47 @@ pub fn generate_into(levels: usize, factors: usize, out: &mut [usize]) -> Result
     if factors > maximum {
         return Err(Error::TooManyFactors { maximum });
     }
-    for (index, row) in out.chunks_exact_mut(factors).enumerate() {
+    let workers = generation_threads(levels, out.len(), runs, threads.get());
+    if workers == 1 {
+        fill_rows(levels, factors, 0, out);
+    } else {
+        fill_blocks(levels, factors, out, workers);
+    }
+    Ok(())
+}
+
+// 二水平只需一次掩码奇偶性计算，每个线程需要更多元素才能摊薄启动成本。
+fn generation_threads(levels: usize, entries: usize, runs: usize, budget: usize) -> usize {
+    let block = if levels == 2 { 262_144 } else { 65_536 };
+    budget.min(runs).min((entries / block).max(1))
+}
+
+fn fill_blocks(levels: usize, factors: usize, out: &mut [usize], workers: usize) {
+    let rows = (out.len() / factors).div_ceil(workers);
+    let completed = std::thread::scope(|scope| {
+        let (caller, rest) = out.split_at_mut(rows * factors);
+        for (block, chunk) in rest.chunks_mut(rows * factors).enumerate() {
+            if std::thread::Builder::new()
+                .spawn_scoped(scope, move || {
+                    fill_rows(levels, factors, (block + 1) * rows, chunk)
+                })
+                .is_err()
+            {
+                return false;
+            }
+        }
+        fill_rows(levels, factors, 0, caller);
+        true
+    });
+    if !completed {
+        // 已启动线程都已退出，串行重写不会与先前分块并发。
+        fill_rows(levels, factors, 0, out);
+    }
+}
+
+fn fill_rows(levels: usize, factors: usize, first: usize, out: &mut [usize]) {
+    for (offset, row) in out.chunks_exact_mut(factors).enumerate() {
+        let index = first + offset;
         if levels == 2 {
             // 列号加一即非零系数掩码。点积只需计算相交位数的奇偶性。
             for (j, x) in row.iter_mut().enumerate() {
@@ -90,7 +144,6 @@ pub fn generate_into(levels: usize, factors: usize, out: &mut [usize]) -> Result
             ternary_row(index, row);
         }
     }
-    Ok(())
 }
 
 // 每个方向只选最高非零系数为 1 的代表。新坐标本身和它加减已有各列
@@ -203,6 +256,30 @@ mod tests {
     }
 
     #[test]
+    fn generation_respects_work_and_thread_limits() {
+        assert_eq!(generation_threads(2, 524_287, 4096, 4), 1);
+        assert_eq!(generation_threads(2, 524_288, 4096, 4), 2);
+        assert_eq!(generation_threads(3, 131_071, 2187, 4), 1);
+        assert_eq!(generation_threads(3, 131_072, 2187, 4), 2);
+        assert_eq!(generation_threads(3, usize::MAX, usize::MAX, 1), 1);
+        assert_eq!(generation_threads(3, 6561 * 256, 6561, 12), 12);
+        assert_eq!(generation_threads(2, 16_384 * 256, 16_384, usize::MAX), 16);
+        assert_eq!(generation_threads(2, usize::MAX, 512, usize::MAX), 512);
+    }
+
+    #[test]
+    fn uneven_blocks_preserve_row_numbers_and_column_prefixes() -> Result<(), Error> {
+        for (q, runs, cols) in [(2, 16, 9), (3, 27, 11)] {
+            let mut serial = vec![0; runs * cols];
+            let mut parallel = vec![99; runs * cols];
+            generate_into(q, cols, &mut serial)?;
+            fill_blocks(q, cols, &mut parallel, 10);
+            assert_eq!(parallel, serial);
+        }
+        Ok(())
+    }
+
+    #[test]
     fn mixed_balance_and_validation_order() -> Result<(), Error> {
         check_balance(&[0, 0, 1, 0, 0, 1, 1, 1, 0, 2, 1, 2], &[2, 3])?;
         check_balance(&[0, 1, 1, 0], &[2])?;
@@ -251,6 +328,10 @@ mod tests {
             (2, 4, Error::TooManyFactors { maximum: 1 }),
         ] {
             assert_eq!(generate_into(levels, cols, &mut out), Err(error));
+            assert_eq!(
+                generate_into_with_threads(levels, cols, &mut out, NonZeroUsize::MAX),
+                Err(error)
+            );
             assert_eq!(out, [99; 8]);
         }
     }

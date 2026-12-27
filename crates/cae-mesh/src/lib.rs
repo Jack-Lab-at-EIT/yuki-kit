@@ -129,3 +129,36 @@ impl std::error::Error for MeshError {}
 
 mod geometry;
 use geometry::*;
+
+// 最后一段在调用线程执行，前面的段并发处理。按原始段序汇集结果。
+fn run_blocks<B: Send>(
+    mut blocks: impl DoubleEndedIterator<Item = B> + ExactSizeIterator,
+    run: impl Fn(B) -> Result<(), MeshError> + Sync,
+) -> Result<(), MeshError> {
+    let caller = blocks.next_back();
+    let run = &run;
+    std::thread::scope(|scope| {
+        let mut workers = Vec::with_capacity(blocks.len());
+        let mut pending = Ok(());
+        for block in blocks {
+            match std::thread::Builder::new().spawn_scoped(scope, move || run(block)) {
+                Ok(worker) => workers.push(worker),
+                Err(_) => {
+                    pending = Err(MeshError::WorkerFailed);
+                    break;
+                }
+            }
+        }
+        let caller_result = pending.and_then(|()| caller.map_or(Ok(()), run));
+        // 按输入次序保留首个错误，并在返回前回收全部已启动的工作线程。
+        let mut result = Ok(());
+        for worker in workers {
+            let completed = worker
+                .join()
+                .map_err(|_| MeshError::WorkerFailed)
+                .and_then(|completed| completed);
+            result = result.and(completed);
+        }
+        result.and(caller_result)
+    })
+}

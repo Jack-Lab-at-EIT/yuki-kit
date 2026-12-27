@@ -4,6 +4,7 @@ use crate::{
     MeshError, Point, Tet, add_component, binary_scale, cell_determinant, paths::component_forest,
     vertices,
 };
+use std::num::NonZeroUsize;
 
 /// 分量中最大体积四面体的来源和几何信息。
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -33,10 +34,51 @@ pub fn cell_volumes_by<T>(
         .try_reserve_exact(cells.len())
         .map_err(|_| MeshError::NumericRange)?;
     for (cell, item) in cells.iter().enumerate() {
-        let det = determinant(vertices(points, nodes(item), cell)?, cell)?;
-        volumes.push(restore_volume(det, cell)?);
+        volumes.push(cell_volume(points, nodes(item), cell)?);
     }
     Ok(volumes)
+}
+
+/// 在指定线程额度内按输入顺序计算体积，额度包含调用线程。
+/// 每满 4,096 个单元允许一个线程，不足两个线程时转用 [cell_volumes_by]。
+/// 节点访问器须稳定，可能并发访问，也可能在错误位置之后被调用。
+///
+/// # Errors
+/// 几何错误同 [cell_volumes_by]，保留原始单元号。工作线程创建或回收失败返回
+/// [MeshError::WorkerFailed]。
+pub fn cell_volumes_by_with_threads<T: Sync>(
+    points: &[Point],
+    cells: &[T],
+    nodes: impl Fn(&T) -> Tet + Sync,
+    threads: NonZeroUsize,
+) -> Result<Vec<f64>, MeshError> {
+    let workers = volume_threads(cells.len(), threads);
+    if workers == 1 {
+        return cell_volumes_by(points, cells, nodes);
+    }
+    let mut volumes = Vec::new();
+    volumes
+        .try_reserve_exact(cells.len())
+        .map_err(|_| MeshError::NumericRange)?;
+    volumes.resize(cells.len(), 0.);
+    let len = cells.len().div_ceil(workers);
+    let blocks = cells.chunks(len).zip(volumes.chunks_mut(len)).enumerate();
+    crate::run_blocks(blocks, |(block, (input, output))| {
+        for (index, (item, value)) in input.iter().zip(output).enumerate() {
+            *value = cell_volume(points, nodes(item), block * len + index)?;
+        }
+        Ok(())
+    })?;
+    Ok(volumes)
+}
+
+fn volume_threads(cells: usize, budget: NonZeroUsize) -> usize {
+    budget.get().min((cells / 4096).max(1))
+}
+
+fn cell_volume(points: &[Point], nodes: Tet, cell: usize) -> Result<f64, MeshError> {
+    let det = determinant(vertices(points, nodes, cell)?, cell)?;
+    restore_volume(det, cell)
 }
 
 /// 每个面连通分量选择体积最大的单元，计算值相同保留输入中的首个。
@@ -138,6 +180,52 @@ mod tests {
     const CELL: Tet = [0, 1, 2, 3];
     fn axes(x: f64, y: f64, z: f64) -> [Point; 4] {
         [[0.; 3], [x, 0., 0.], [0., y, 0.], [0., 0., z]]
+    }
+
+    #[test]
+    fn volume_threads_follow_work_and_budget() {
+        assert_eq!(volume_threads(8191, NonZeroUsize::MAX), 1);
+        assert_eq!(volume_threads(8192, NonZeroUsize::MAX), 2);
+        assert_eq!(volume_threads(4096 * 17, NonZeroUsize::MAX), 17);
+        assert_eq!(volume_threads(usize::MAX, NonZeroUsize::MIN), 1);
+        assert_eq!(
+            volume_threads(usize::MAX, NonZeroUsize::MAX),
+            usize::MAX / 4096
+        );
+    }
+
+    #[test]
+    fn parallel_volumes_keep_cell_order_and_first_error() -> Result<(), MeshError> {
+        let points = [
+            [0.; 3],
+            [1., 0., 0.],
+            [0., 1., 0.],
+            [0., 0., 1.],
+            [0., 0., 2.],
+        ];
+        let mut cells = vec![CELL; 8193];
+        cells[4097][3] = 4;
+        let calculate =
+            |cells: &[Tet]| cell_volumes_by_with_threads(&points, cells, |t| *t, NonZeroUsize::MAX);
+        assert_eq!(
+            calculate(&cells)?,
+            cell_volumes_by(&points, &cells, |t| *t)?
+        );
+        cells[4100][3] = 5;
+        assert_eq!(
+            calculate(&cells),
+            Err(MeshError::MissingNode {
+                cell: 4100,
+                node: 5
+            })
+        );
+        cells[17][3] = 6;
+        assert_eq!(
+            calculate(&cells),
+            Err(MeshError::MissingNode { cell: 17, node: 6 })
+        );
+        assert_eq!(calculate(&[]), Err(MeshError::EmptyMesh));
+        Ok(())
     }
 
     #[test]

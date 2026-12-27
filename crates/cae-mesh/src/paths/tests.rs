@@ -258,6 +258,27 @@ fn rejects_missing_repeated_internal_and_unknown_boundary_faces() -> Result<(), 
 }
 
 #[test]
+fn offset_sum_keeps_the_first_roundoff_and_the_remaining_terms() {
+    let large = 2_f64.powi(60);
+    // 将首次舍入放在各次加法上。随后消去大项时，先前的低位必须保留。
+    for i in 0..5 {
+        let mut terms = [0.; 5];
+        terms[i] = 1.;
+        if i < 4 {
+            terms[i + 1] = -large;
+            assert_eq!(offset_sum(large, terms), 1.);
+        } else {
+            assert_eq!(offset_sum(large, terms), large);
+        }
+    }
+    // 两个不同尺度的残差在高位相消后仍会参与求和。
+    assert_eq!(
+        offset_sum(large, [1., f64::EPSILON, -large, -1., 0.]),
+        f64::EPSILON
+    );
+}
+
+#[test]
 fn translation_does_not_erase_the_center_distance() -> Result<(), MeshError> {
     let offset = 2_f64.powi(52);
     let points =

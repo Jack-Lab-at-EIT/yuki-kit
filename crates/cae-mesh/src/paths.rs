@@ -258,19 +258,32 @@ fn center_distance(face: [Point; 3], opposite: Point) -> Result<f64, MeshError> 
         } else {
             1.
         };
-        let mut parts = [0.; 6];
-        let mut len = 0;
-        for point in face {
-            len = crate::add_component(&mut parts, len, point[i] * scale);
-            len = crate::add_component(&mut parts, len, -opposite[i] * scale);
-        }
-        parts[..len].iter().sum::<f64>() / (12. * scale)
+        let [a, b, c] = face.map(|point| point[i] * scale);
+        let offset = -opposite[i] * scale;
+        offset_sum(a, [offset, b, offset, c, offset]) / (12. * scale)
     });
     let distance = finite(norm(delta))?;
     if distance == 0. {
         return Err(MeshError::NumericRange);
     }
     Ok(distance)
+}
+
+// 只有出现非零舍入残差时才需要多项展开。首个残差之前，展开始终只有一项。
+fn offset_sum(mut sum: f64, terms: [f64; 5]) -> f64 {
+    for (i, &term) in terms.iter().enumerate() {
+        let (next, low) = crate::two_sum(term, sum);
+        if low != 0. {
+            let mut parts = [low, next, 0., 0., 0., 0.];
+            let mut len = 2;
+            for &rest in &terms[i + 1..] {
+                len = crate::add_component(&mut parts, len, rest);
+            }
+            return parts[..len].iter().sum();
+        }
+        sum = next;
+    }
+    sum
 }
 
 fn enqueue(distances: &mut [f64], queue: &mut BinaryHeap<Step>, step: Step) {
