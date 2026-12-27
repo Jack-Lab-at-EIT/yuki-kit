@@ -91,8 +91,22 @@ impl<'a> PropertyTable<'a> {
 
     fn integrate_segments(&self, from: f64, to: f64) -> Result<f64, MaterialError> {
         let (low, high) = (from.min(to), from.max(to));
-        let start = self.knots.partition_point(|&k| k < low);
-        let end = self.knots.partition_point(|&k| k < high);
+        let last = self.knots.len() - 1;
+        let start = if low <= self.knots[0] {
+            0
+        } else if low > self.knots[last] {
+            last + 1
+        } else {
+            self.knots.partition_point(|&k| k < low)
+        };
+        // 两端落在同一区间时，直接复用左端的定位结果。
+        let end = if high > self.knots[last] {
+            last + 1
+        } else if high <= self.knots[start] {
+            start
+        } else {
+            self.knots.partition_point(|&k| k < high)
+        };
         let mut left = (low, self.sample(low, start));
         let first = start + usize::from(self.knots.get(start) == Some(&low));
         let inner = self.knots[first..end]
@@ -194,6 +208,23 @@ fn roundoff(a: f64, b: f64, sum: f64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn interval_lookup_includes_clamped_and_exact_endpoints() -> Result<(), MaterialError> {
+        let t = PropertyTable::new(&[0., 2., 4.], &[2., 6., 4.])?;
+        for (a, b, area) in [
+            (-3., -1., 4.),
+            (-1., 0., 2.),
+            (0.5, 1.5, 4.),
+            (1., 2., 5.),
+            (2., 4., 10.),
+            (5., 7., 8.),
+        ] {
+            assert_eq!(t.integral(a, b)?, area);
+            assert_eq!(t.integral(b, a)?, -area);
+        }
+        Ok(())
+    }
 
     #[test]
     fn constant_with_or_without_knot() -> Result<(), MaterialError> {
