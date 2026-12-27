@@ -1,5 +1,6 @@
 //! 通过真实 CLI 检查选择计划，并在隔离的 PATH 中记录 Cargo 参数和失败传播。
 
+use std::collections::BTreeSet;
 use std::env;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
@@ -26,56 +27,59 @@ fn main() -> Result {
 }
 
 fn check_plans() -> Result {
+    const ALL_MIRI: &str = "miri_packages=cae-doe cae-fit cae-material cae-mesh cae-post";
+    for package in ["cae-doe", "cae-fit", "cae-material", "cae-mesh", "cae-post"] {
+        check_plan(
+            &[],
+            &format!("crates/{package}/src/lib.rs\n"),
+            &[
+                "changed_files=1",
+                &format!("packages_l1=[\"{package}\"]"),
+                "packages_l2=[]",
+                "rust=true",
+                "miri=true",
+                &format!("miri_packages={package}"),
+            ],
+        )?;
+    }
     for (args, input, expected) in [
         (
             &[][..],
-            "crates/cae-fit/src/lib.rs\n",
+            "crates/xtask/src/main.rs\n",
             &[
-                "changed_files=1",
-                "packages_l1=[\"cae-fit\"]",
+                "packages_l1=[\"xtask\"]",
                 "packages_l2=[]",
-                "miri=true",
-            ][..],
-        ),
-        (
-            &[][..],
-            "crates/cae-material/src/lib.rs\n",
-            &[
-                "changed_files=1",
-                "packages_l1=[\"cae-material\"]",
-                "packages_l2=[]",
-                "miri=true",
-            ][..],
-        ),
-        (
-            &[][..],
-            "crates/cae-post/src/lib.rs\n",
-            &[
-                "changed_files=1",
-                "packages_l1=[\"cae-post\"]",
-                "packages_l2=[]",
-                "miri=true",
-            ][..],
-        ),
-        (
-            &[][..],
-            "crates/cae-mesh/src/lib.rs\n",
-            &[
-                "changed_files=1",
-                "packages_l1=[\"cae-mesh\"]",
-                "packages_l2=[]",
-                "miri=true",
+                "rust=true",
+                "miri=false",
+                "miri_packages=",
             ][..],
         ),
         (
             &[],
-            "crates/xtask/src/main.rs\n",
-            &["packages_l1=[\"xtask\"]", "packages_l2=[]", "miri=true"],
+            "crates/cae-post/src/lib.rs\ncrates/xtask/src/main.rs\ncrates/cae-fit/src/lib.rs\ncrates/cae-fit/src/qr.rs\n",
+            &[
+                "packages_l1=[\"cae-fit\",\"cae-post\",\"xtask\"]",
+                "packages_l2=[]",
+                "rust=true",
+                "miri=true",
+                "miri_packages=cae-fit cae-post",
+            ],
         ),
         (
             &[],
             "README.md\nLICENSE\n",
-            &["docs_only=true", "packages=[]", "miri=false"],
+            &[
+                "docs_only=true",
+                "packages=[]",
+                "rust=false",
+                "miri=false",
+                "miri_packages=",
+            ],
+        ),
+        (
+            &[],
+            "Cargo.toml\n",
+            &["full_scope=true", "rust=true", "miri=true", ALL_MIRI],
         ),
         (
             &[],
@@ -84,7 +88,9 @@ fn check_plans() -> Result {
                 "changed_files=0",
                 "full_scope=true",
                 "packages_l1=[]",
+                "rust=true",
                 "miri=true",
+                ALL_MIRI,
             ],
         ),
         (
@@ -93,31 +99,43 @@ fn check_plans() -> Result {
             &[
                 "full_scope=true",
                 "packages_l1=[]",
-                "packages_l2=[\"cae-fit\",\"cae-material\",\"cae-mesh\",\"cae-post\",\"xtask\"]",
+                "packages_l2=[\"cae-doe\",\"cae-fit\",\"cae-material\",\"cae-mesh\",\"cae-post\",\"xtask\"]",
+                "rust=true",
                 "miri=true",
+                ALL_MIRI,
             ],
         ),
     ] {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_xtask"))
-            .args(["test-plan", "--ci"])
-            .args(args)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()?;
-        child
-            .stdin
-            .take()
-            .ok_or("未连接标准输入")?
-            .write_all(input.as_bytes())?;
-        let output = child.wait_with_output()?;
-        assert!(output.status.success(), "{output:?}");
-        let stdout = String::from_utf8(output.stdout)?;
-        for line in expected {
-            assert!(
-                stdout.lines().any(|actual| actual == *line),
-                "{line}: {stdout}"
-            );
-        }
+        check_plan(args, input, expected)?;
+    }
+    Ok(())
+}
+
+fn check_plan(args: &[&str], input: &str, expected: &[&str]) -> Result {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_xtask"))
+        .args(["test-plan", "--ci"])
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()?;
+    child
+        .stdin
+        .take()
+        .ok_or("未连接标准输入")?
+        .write_all(input.as_bytes())?;
+    let output = child.wait_with_output()?;
+    assert!(output.status.success(), "{output:?}");
+    let stdout = String::from_utf8(output.stdout)?;
+    let mut keys = BTreeSet::new();
+    for line in stdout.lines() {
+        let (key, _) = line.split_once('=').ok_or("CI 输出缺少等号")?;
+        assert!(keys.insert(key), "重复的 CI 输出 {key}: {stdout}");
+    }
+    for line in expected {
+        assert!(
+            stdout.lines().any(|actual| actual == *line),
+            "{line}: {stdout}"
+        );
     }
     Ok(())
 }
@@ -202,6 +220,10 @@ fn check_dispatch() -> Result {
         &["test-plan", "--ci", "--base"],
         &["test-plan", "--ci", "--base", "--force-full"],
         &["test-plan", "--ci", "--unknown"],
+        &["ub-check", "xtask"],
+        &["ub-check", "*"],
+        &["ub-check", "cae-doe", "unknown"],
+        &["ub-check", ""],
         &["test-rust"],
         &["test-rust", "--workspace", "xtask"],
         &["test-rust", "xtask", "unknown"],

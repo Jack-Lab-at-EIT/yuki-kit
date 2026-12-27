@@ -64,6 +64,8 @@ impl std::error::Error for Error {}
 #[derive(Clone, Copy)]
 pub struct Fit {
     rotation: [Vector; 3],
+    // sR − I 只计算一次，供所有观测点复用。
+    correction: [Vector; 3],
     scale: f64,
     anchor: Vector,
     anchor_shift: Vector,
@@ -95,11 +97,7 @@ impl Fit {
         let x = sub(sub(point, self.anchor), self.center);
         let u = sub(sub(displacement, self.anchor_shift), self.shift);
         // 直接求 (sR − I)x，不把微小的位移加到远离原点的坐标上。
-        let rest: Vector = std::array::from_fn(|i| {
-            let mut row = self.rotation[i].map(|v| v * self.scale);
-            row[i] -= 1.;
-            u[i] - dot(row, x)
-        });
+        let rest: Vector = std::array::from_fn(|i| u[i] - dot(self.correction[i], x));
         let result = match frame {
             Frame::Deformed => rest,
             Frame::Reference => std::array::from_fn(|i| dot(self.rotation.map(|row| row[i]), rest)),
@@ -152,6 +150,14 @@ impl Sum {
         } else {
             (value - next) + self.hi
         };
+        self.hi = next;
+    }
+    // 归一化权重和二阶矩用 TwoSum 回收低位，不需比较两项大小。
+    // 原始坐标的累加仍用上面的分支，避免反推加数时在极值附近溢出。
+    fn add_normalized(&mut self, value: f64) {
+        let next = self.hi + value;
+        let delta = next - self.hi;
+        self.lo += (self.hi - (next - delta)) + (value - delta);
         self.hi = next;
     }
     fn value(self) -> f64 {
@@ -221,7 +227,7 @@ fn solve(
         if !w.is_normal() {
             return Err(Error::NumericRange);
         }
-        total.add(w);
+        total.add_normalized(w);
         for i in 0..3 {
             center[i].add(p[i] * w);
             shift[i].add(u[i] * w);
@@ -246,11 +252,11 @@ fn solve(
         let change = sub(u, shift);
         let y = finite(std::array::from_fn(|i| (x[i] + change[i]) / sy))?;
         let x = x.map(|v| v / sx);
-        spread.add(w * dot(x, x));
-        deformed_spread.add(w * dot(y, y));
+        spread.add_normalized(w * dot(x, x));
+        deformed_spread.add_normalized(w * dot(y, y));
         for (row, y) in covariance.iter_mut().zip(y) {
             for (entry, x) in row.iter_mut().zip(x) {
-                entry.add((w * y) * x);
+                entry.add_normalized((w * y) * x);
             }
         }
     }
@@ -281,7 +287,12 @@ fn solve(
             scale
         }
     };
+    let mut correction = rotation.map(|row| row.map(|v| v * scale));
+    for (i, row) in correction.iter_mut().enumerate() {
+        row[i] -= 1.;
+    }
     Ok(Fit {
+        correction,
         rotation,
         scale,
         anchor,
@@ -301,6 +312,19 @@ mod tests {
             max_abs(sub(actual, expected)) < 1e-12,
             "{actual:?} vs {expected:?}"
         );
+    }
+
+    #[test]
+    fn normalized_moments_recover_both_orders_of_cancellation() {
+        // 两种顺序均将单次加法会舍去的贡献保留到大项相消之后。
+        let tiny = f64::EPSILON / 4.;
+        for terms in [[1., tiny, -1.], [tiny, -1., 1.]] {
+            let mut sum = Sum::default();
+            for value in terms {
+                sum.add_normalized(value);
+            }
+            assert_eq!(sum.value(), tiny);
+        }
     }
 
     #[test]

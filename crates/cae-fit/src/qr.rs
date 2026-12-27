@@ -1,5 +1,5 @@
 //! 带列主元的 Householder QR。分解期间按列连续存储，求解时复用薄 Q。
-use crate::{Error, compensated_sum, reserve};
+use crate::{CompensatedSum, Error, compensated_sum, reserve};
 
 /// 满列秩设计矩阵的分解。可对同一组样本重复拟合不同标量响应。
 pub struct LeastSquares {
@@ -16,14 +16,43 @@ fn column_start(j: usize) -> usize {
     j * (j + 1) / 2
 }
 
+// 两列共享一个向量，独立补偿累加，保持每列原有的运算顺序。
+#[inline]
+fn dot_pair(v: &[f64], a: &[f64], b: &[f64]) -> (f64, f64) {
+    let mut x = CompensatedSum::default();
+    let mut y = CompensatedSum::default();
+    for ((&value, &u), &w) in v.iter().zip(a).zip(b) {
+        x.add(value * u);
+        y.add(value * w);
+    }
+    (x.total(), y.total())
+}
+
 // 反射向量首分量隐含为 1。首槽直接保存 1−τ，避免 τ 接近 1 时丢掉小分量。
-fn reflect(v: &[f64], column: &mut [f64]) {
+#[inline]
+fn reflect(v: &[f64], column: &mut [f64], tail: f64) {
     let tau = 1. - v[0];
-    let tail = compensated_sum(v[1..].iter().zip(&column[1..]).map(|(a, b)| a * b));
     let amount = tau * (column[0] + tail);
     column[0] = v[0] * column[0] - tau * tail;
     for (&a, b) in v[1..].iter().zip(&mut column[1..]) {
         *b -= amount * a;
+    }
+}
+
+fn reflect_columns(v: &[f64], right: &mut [f64], rows: usize) {
+    let k = rows - v.len();
+    let mut cols = right.chunks_exact_mut(rows);
+    while let Some(col) = cols.next() {
+        let a = &mut col[k..];
+        if let Some(second) = cols.next() {
+            let b = &mut second[k..];
+            let (u, w) = dot_pair(&v[1..], &a[1..], &b[1..]);
+            reflect(v, a, u);
+            reflect(v, b, w);
+        } else {
+            let tail = compensated_sum(v[1..].iter().zip(&a[1..]).map(|(x, y)| x * y));
+            reflect(v, a, tail);
+        }
     }
 }
 
@@ -123,17 +152,13 @@ impl LeastSquares {
             for x in &mut v[1..] {
                 *x /= first;
             }
-            for col in right.chunks_exact_mut(rows) {
-                reflect(v, &mut col[k..]);
-            }
+            reflect_columns(v, right, rows);
         }
         // 逆序将反射作用在单位阵的前几列上，原地得到薄 Q。
         for k in (0..columns).rev() {
             let (left, right) = q.split_at_mut((k + 1) * rows);
             let (upper, v) = left[k * rows..].split_at_mut(k);
-            for col in right.chunks_exact_mut(rows) {
-                reflect(v, &mut col[k..]);
-            }
+            reflect_columns(v, right, rows);
             upper.fill(0.);
             let tau = 1. - v[0];
             for x in &mut v[1..] {
@@ -237,13 +262,19 @@ impl LeastSquares {
         out: &mut [f64],
     ) -> Result<(), Error> {
         let n = self.order.len();
-        for k in (0..n).rev() {
-            let col = &self.q[k * self.rows..][..self.rows];
-            let projection = if regular {
-                compensated_sum(col.iter().zip(response).map(|(q, y)| q * y))
+        // 投影直接按原列序存入系数缓冲区，回代时依次覆盖。
+        let mut cols = self.q.chunks_exact(self.rows).zip(&self.order);
+        while let Some((a, &i)) = cols.next() {
+            if regular && let Some((b, &j)) = cols.next() {
+                (out[i], out[j]) = dot_pair(response, a, b);
+            } else if regular {
+                out[i] = compensated_sum(a.iter().zip(response).map(|(q, y)| q * y));
             } else {
-                checked_dot(col.iter().copied().zip(response.iter().copied()), divisor)?
-            };
+                out[i] = checked_dot(a.iter().copied().zip(response.iter().copied()), divisor)?;
+            }
+        }
+        for k in (0..n).rev() {
+            let projection = out[self.order[k]];
             let known = checked_dot(
                 (k + 1..n).map(|j| (self.r[column_start(j) + k], out[self.order[j]])),
                 1.,
@@ -274,6 +305,27 @@ mod tests {
         for (a, b) in actual.iter().zip(expected) {
             assert!((a - b).abs() < 1e-12, "{a} vs {b}");
         }
+    }
+
+    #[test]
+    fn paired_dots_keep_independent_cancellation() {
+        // 每列的大项在不同位置相消，低位必须分别保留。
+        let a = [1e20, 3., -1e20, 1.];
+        let b = [2., -1e20, 7., 1e20];
+        assert_eq!(dot_pair(&[1.; 4], &a, &b), (4., 9.));
+    }
+
+    #[test]
+    fn paired_projection_matches_checked_path_with_odd_column_count() -> Result<(), Error> {
+        let design = quadratic::design(&[-2., -1., 0., 1., 2.], 1)?;
+        let mut model = LeastSquares::new(&design, 3, 1e-12)?;
+        assert_eq!(model.order[0], 2);
+        let y = [4., -3., 7., 1., 2.];
+        let result = model.solve(&y)?;
+        // 两条路径的每列运算顺序一致，比较时不需要容差。
+        model.regular_q = false;
+        assert_eq!(result, model.solve(&y)?);
+        Ok(())
     }
 
     #[test]

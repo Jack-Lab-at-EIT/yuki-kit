@@ -3,9 +3,11 @@
 use crate::{Face, MeshError, Point, Tet, validate_cell};
 use std::collections::{HashMap, hash_map::Entry};
 
-fn key(mut face: Face) -> Face {
-    face.sort_unstable();
-    face
+fn key([a, b, c]: Face) -> Face {
+    // 先排前两个节点，第三个节点夹到区间内即为中位数。
+    let lo = a.min(b);
+    let hi = a.max(b);
+    [lo.min(c), lo.max(hi.min(c)), hi.max(c)]
 }
 
 /// 四个外向面，顺序与其对顶点一致。
@@ -330,6 +332,21 @@ mod tests {
         [0., 0., 2.],
     ];
     const CELLS: [Tet; 2] = [[0, 1, 2, 3], [0, 2, 1, 4]];
+
+    #[test]
+    fn face_keys_match_sorted_ids_for_all_windings_and_ties() {
+        // 配对后还会按输入边界查表，查表时节点可重复或越界。
+        let ids = [0, 1, u32::MAX - 1, u32::MAX];
+        for a in ids {
+            for b in ids {
+                for c in ids {
+                    let mut expected = [a, b, c];
+                    expected.sort_unstable();
+                    assert_eq!(key([a, b, c]), expected);
+                }
+            }
+        }
+    }
 
     #[test]
     fn oversized_boundary_reports_the_first_duplicate() {

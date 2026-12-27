@@ -54,6 +54,7 @@ impl ModifiedTait {
     /// # Errors
     /// 温度须为正，压力非负，输入和系数须有限，两个分支的 b1、b3 和公共
     /// b5 须为正。相变温度越界、基准比容或压缩因子非正、结果越界时返回错误。
+    #[inline]
     pub fn specific_volume(
         &self,
         temperature_k: f64,
@@ -61,6 +62,10 @@ impl ModifiedTait {
     ) -> Result<f64, MaterialError> {
         check_state(temperature_k, pressure_pa)?;
         self.validate()?;
+        self.volume_at(temperature_k, pressure_pa)
+    }
+
+    fn volume_at(&self, temperature_k: f64, pressure_pa: f64) -> Result<f64, MaterialError> {
         let boundary = positive_result(self.b5_k + self.b6_k_per_pa * pressure_pa)?;
         let solid = temperature_k < boundary
             || (temperature_k == boundary && self.at_transition == TransitionSide::Solid);
@@ -110,10 +115,12 @@ impl ModifiedTait {
     ///
     /// # Errors
     /// 除 [Self::specific_volume] 的错误外，倒数超出可表示范围也返回错误。
+    #[inline]
     pub fn density(&self, temperature_k: f64, pressure_pa: f64) -> Result<f64, MaterialError> {
         positive_result(self.specific_volume(temperature_k, pressure_pa)?.recip())
     }
 
+    #[inline]
     fn validate(&self) -> Result<(), MaterialError> {
         for (branch, names) in [
             (

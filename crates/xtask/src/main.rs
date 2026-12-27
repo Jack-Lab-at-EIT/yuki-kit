@@ -22,6 +22,12 @@ const COVERAGE_BASELINE_PCT: f64 = 85.0;
 const LAYERING_POLICY: LayeringPolicy = LayeringPolicy {
     layers: &[
         LayerSpec {
+            package: "cae-doe",
+            rank: 1,
+            allowed: &[],
+            zero_required_dependencies: true,
+        },
+        LayerSpec {
             package: "cae-fit",
             rank: 1,
             allowed: &[],
@@ -58,7 +64,7 @@ const LAYERING_POLICY: LayeringPolicy = LayeringPolicy {
 };
 
 const MIRI_SPEC: MiriSpec<'static> = MiriSpec {
-    lib_packages: &["cae-fit", "cae-material", "cae-mesh", "cae-post"],
+    lib_packages: &["cae-doe", "cae-fit", "cae-material", "cae-mesh", "cae-post"],
     bin_targets: &[],
 };
 
@@ -103,10 +109,7 @@ fn dispatch() -> Result {
             ci_test::run_full(&project)?;
             hooks::check_build(&project, XTASK_PACKAGE, HOOK_BINARY, true)
         }
-        Some("ub-check") => {
-            reject_extra_args("ub-check", &args[1..])?;
-            diagnostics::miri(&project, &MIRI_SPEC)
-        }
+        Some("ub-check") => run_miri(&project, &args[1..]),
         Some("coverage") => {
             reject_extra_args("coverage", &args[1..])?;
             diagnostics::coverage(&project, COVERAGE_BASELINE_PCT)
@@ -221,13 +224,41 @@ fn run_test_plan(project: &Project, args: &[String]) -> Result {
         }
     };
     let mut output = io::stdout().lock();
-    let plan = test_scope::write_ci_plan(project, &paths, force_full, &mut output)?;
-    writeln!(
-        output,
-        "miri={}",
-        plan.full_scope || !plan.packages.is_empty()
-    )?;
+    let policy = test_scope::CiPolicy {
+        miri_packages: MIRI_SPEC.lib_packages,
+        ..Default::default()
+    };
+    let plan = policy.write_ci_plan(project, &paths, force_full, &mut output)?;
+    let selected = MIRI_SPEC
+        .lib_packages
+        .iter()
+        .copied()
+        .filter(|&name| plan.full_scope || plan.packages.contains(name))
+        .collect::<Vec<_>>();
+    writeln!(output, "miri_packages={}", selected.join(" "))?;
     Ok(())
+}
+
+fn run_miri(project: &Project, args: &[String]) -> Result {
+    if args.is_empty() {
+        return diagnostics::miri(project, &MIRI_SPEC);
+    }
+    let mut packages = Vec::with_capacity(args.len());
+    for name in args {
+        if !MIRI_SPEC.lib_packages.contains(&name.as_str()) {
+            return Err(format!("未知 Miri 库：{name:?}").into());
+        }
+        if !packages.contains(&name.as_str()) {
+            packages.push(name.as_str());
+        }
+    }
+    diagnostics::miri(
+        project,
+        &MiriSpec {
+            lib_packages: &packages,
+            bin_targets: &[],
+        },
+    )
 }
 
 fn usage() -> &'static str {
@@ -235,7 +266,7 @@ fn usage() -> &'static str {
      - cargo format [--check]\n\
      - cargo lint [layering|clippy [--package <pkg>]] --check\n\
      - cargo quality\n\
-     - cargo ub-check\n\
+     - cargo ub-check [package ...]\n\
      - cargo coverage\n\
      - cargo dependency-audit\n\
      - cargo test-plan [--base <ref> | --ci [--force-full | --base <ref>]]\n\

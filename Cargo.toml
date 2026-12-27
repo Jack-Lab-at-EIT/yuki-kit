@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/cae-fit", "crates/cae-material", "crates/cae-mesh", "crates/cae-post", "crates/xtask"]
+members = ["crates/cae-doe", "crates/cae-fit", "crates/cae-material", "crates/cae-mesh", "crates/cae-post", "crates/xtask"]
 resolver = "3"
 
 [workspace.package]

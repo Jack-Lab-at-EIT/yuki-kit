@@ -59,6 +59,8 @@
 | 053 | [材料物性计算评审与优化](task/053-material-review.md) | done | 052 |
 | 054 | [CAE 结果后处理](task/054-postprocessing.md) | done | 无 |
 | 055 | [最小二乘与二次响应面](task/055-least-squares.md) | done | 无 |
+| 056 | [试验设计矩阵与 CI 按包检查](task/056-experimental-design.md) | done | 无 |
+| 057 | [CAE 热点性能优化](task/057-cae-performance.md) | done | 056 |
 
 ## 状态
 

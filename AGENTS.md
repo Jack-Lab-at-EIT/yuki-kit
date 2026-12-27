@@ -1,6 +1,6 @@
 # 仓库协作指南
 
-`yuki-kit` 是采用 Apache-2.0 许可的 Rust 工作区。共享库提供 CAE 拟合、材料、网格与结果后处理算法，仓库 CLI 负责本地与 CI 检查。通用库由消费者直接从公开上游获取。各 crate 的职责见[架构总览](ai-docs/architecture/README.md)，实施与验收进度见[任务索引](ai-docs/task-index.md)。
+`yuki-kit` 是采用 Apache-2.0 许可的 Rust 工作区。共享库提供 CAE 试验设计、拟合、材料、网格与结果后处理算法，仓库 CLI 负责本地与 CI 检查。通用库由消费者直接从公开上游获取。各 crate 的职责见[架构总览](ai-docs/architecture/README.md)，实施与验收进度见[任务索引](ai-docs/task-index.md)。
 
 ## 工作入口
 
