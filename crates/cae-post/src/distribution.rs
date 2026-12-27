@@ -88,6 +88,19 @@ pub fn quantiles(samples: &[f64], probabilities: &[f64]) -> Result<Vec<f64>, Err
                 }
             })
         });
+    // 只取端点时，直接归约全序键，省去整列副本并区分正负零。
+    if !ordered && probabilities.iter().all(|&p| p == 0. || p == 1.) {
+        let (lo, hi) = samples
+            .iter()
+            .map(|x| ordered_bits(x.to_bits() as i64))
+            .fold((i64::MAX, i64::MIN), |(lo, hi), x| (lo.min(x), hi.max(x)));
+        result.extend(
+            probabilities
+                .iter()
+                .map(|&p| f64::from_bits(ordered_bits(if p == 0. { lo } else { hi }) as u64)),
+        );
+        return Ok(result);
+    }
     let mut scratch = Vec::new();
     if !ordered {
         scratch
@@ -197,24 +210,47 @@ pub fn histogram(samples: &[f64], edges: &[f64]) -> Result<Histogram, Error> {
         n >= 16 && samples.len() >= n && inverse.is_normal() && near_uniform(edges, inverse);
     let mut underflow = 0;
     let mut overflow = 0;
-    for (index, &value) in samples.iter().enumerate() {
-        if !value.is_finite() {
-            return Err(Error::NonFiniteSample { index });
-        }
-        if value < edges[0] {
-            underflow += 1;
-        } else if value > edges[n] {
-            overflow += 1;
-        } else {
-            if direct {
-                let i = (((value - edges[0]) * inverse) as usize).min(n - 1);
-                if edges[i] <= value && (i == n - 1 || value < edges[i + 1]) {
-                    counts[i] += 1;
-                    continue;
+    // 分块限制偶发越界对后续查找的影响。每块首个异常组起逐项处理，
+    // 以原始下标报告首错，下一块重新尝试交错查找。
+    let batched = !direct && n >= 64 && samples.len() >= 256;
+    let size = if batched { 1024 } else { samples.len().max(1) };
+    for (part, chunk) in samples.chunks(size).enumerate() {
+        let mut prefix = 0;
+        if batched {
+            for block in chunk.as_chunks::<4>().0 {
+                if !block
+                    .iter()
+                    .fold(true, |ok, &x| ok & (x >= edges[0]) & (x <= edges[n]))
+                {
+                    break;
                 }
+                for bin in locate_four(edges, block) {
+                    counts[bin] += 1;
+                }
+                prefix += 4;
             }
-            // 只搜索内部边界，末端点自然归入末箱。
-            counts[edges[1..n].partition_point(|&x| x <= value)] += 1;
+        }
+        for (index, &value) in chunk[prefix..].iter().enumerate() {
+            if !value.is_finite() {
+                return Err(Error::NonFiniteSample {
+                    index: part * size + prefix + index,
+                });
+            }
+            if value < edges[0] {
+                underflow += 1;
+            } else if value > edges[n] {
+                overflow += 1;
+            } else {
+                if direct {
+                    let i = (((value - edges[0]) * inverse) as usize).min(n - 1);
+                    if edges[i] <= value && (i == n - 1 || value < edges[i + 1]) {
+                        counts[i] += 1;
+                        continue;
+                    }
+                }
+                // 只搜索内部边界，末端点自然归入末箱。
+                counts[edges[1..n].partition_point(|&x| x <= value)] += 1;
+            }
         }
     }
     Ok(Histogram {
@@ -222,6 +258,24 @@ pub fn histogram(samples: &[f64], edges: &[f64]) -> Result<Histogram, Error> {
         underflow,
         overflow,
     })
+}
+
+// 每个箱号都在 [bin, bin + size) 内。奇数长度时左半段多保留一个
+// 候选，四次查找即可共用步长。只比较内部边界，右端点落入末箱。
+fn locate_four(edges: &[f64], values: &[f64; 4]) -> [usize; 4] {
+    let mut bins = [0; 4];
+    let mut size = edges.len() - 1;
+    while size > 1 {
+        let step = size / 2;
+        for (bin, &value) in bins.iter_mut().zip(values) {
+            let mid = *bin + step;
+            if edges[mid] <= value {
+                *bin = mid;
+            }
+        }
+        size -= step;
+    }
+    bins
 }
 
 // 以箱宽为单位累计边界相对理想位置的偏差。均匀采样时，偏差越大，二分回退越频繁。
@@ -329,6 +383,29 @@ mod tests {
     }
 
     #[test]
+    fn endpoint_quantiles_preserve_order_and_signed_zero() -> Result<(), Error> {
+        let p = [1., -0., 1., 0.];
+        let zeros = quantiles(&[0., -0., 0.], &p)?;
+        assert_eq!(
+            zeros.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+            [0., -0., 0., -0.].map(f64::to_bits)
+        );
+        let mut x = [1.; 513];
+        x[63] = -f64::MAX;
+        x[128] = f64::MAX;
+        assert_eq!(
+            quantiles(&x, &p)?,
+            [f64::MAX, -f64::MAX, f64::MAX, -f64::MAX]
+        );
+        x[512] = f64::NAN;
+        assert_eq!(
+            quantiles(&x, &p),
+            Err(Error::NonFiniteSample { index: 512 })
+        );
+        Ok(())
+    }
+
+    #[test]
     fn integer_keys_preserve_finite_total_order_and_bits() {
         let tiny = f64::from_bits(1);
         let values = [-f64::MAX, -1., -tiny, -0., 0., tiny, 1., f64::MAX];
@@ -432,6 +509,58 @@ mod tests {
         assert_eq!(parallel_histogram(&samples, &edges, 3)?, actual);
         edges[2..10].iter_mut().for_each(|x| *x += 0.025);
         assert!(!near_uniform(&edges, 10.));
+        Ok(())
+    }
+
+    #[test]
+    fn irregular_bins_match_scalar_search_through_fallback() -> Result<(), Error> {
+        for n in [64, 65, 127] {
+            let edges: Vec<_> = (0..=n).map(|i| f64::from(i * i)).collect();
+            let mut samples: Vec<_> = edges[1..n as usize]
+                .iter()
+                .cycle()
+                .take(89)
+                .flat_map(|&x| [x.next_down(), x, x.next_up()])
+                .collect();
+            let last = f64::from(n * n);
+            samples[..4].copy_from_slice(&[last, 0., -0., last]);
+            samples.extend([-1., last.next_up(), 1., 0.]);
+            let mut expected = vec![0; n as usize];
+            for &x in &samples {
+                if (0.0..=last).contains(&x) {
+                    expected[edges[1..n as usize].partition_point(|&e| e <= x)] += 1;
+                }
+            }
+            let h = histogram(&samples, &edges)?;
+            assert_eq!(h.counts, expected);
+            assert_eq!((h.underflow, h.overflow), (1, 1));
+            samples[257] = f64::NAN;
+            samples[259] = f64::INFINITY;
+            assert_eq!(
+                histogram(&samples, &edges),
+                Err(Error::NonFiniteSample { index: 257 })
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn irregular_bins_resume_after_outliers_and_report_global_index() -> Result<(), Error> {
+        let edges: Vec<_> = (0..=65).map(|i| f64::from(i * i)).collect();
+        let mut samples = vec![4.; 2051];
+        samples[2] = -1.;
+        samples[1023] = 5000.;
+        samples[1024] = 4225.;
+        samples[2048] = 0.;
+        let h = histogram(&samples, &edges)?;
+        assert_eq!((h.underflow, h.overflow), (1, 1));
+        assert_eq!((h.counts[0], h.counts[2], h.counts[64]), (1, 2047, 1));
+        samples[2037] = f64::NAN;
+        samples[2049] = f64::INFINITY;
+        assert_eq!(
+            histogram(&samples, &edges),
+            Err(Error::NonFiniteSample { index: 2037 })
+        );
         Ok(())
     }
 

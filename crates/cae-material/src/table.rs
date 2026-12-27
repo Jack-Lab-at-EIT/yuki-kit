@@ -31,7 +31,7 @@ impl<'a> PropertyTable<'a> {
         if knots.len() >= 2 {
             let last = knots.len() - 1;
             let inv = last as f64 / (knots[last] - knots[0]);
-            // 允许节点偏离理想位置至多半个平均步长。该判断只影响定位开销。
+            // 定位会核对相邻区间，允许节点偏离理想位置至多一个平均步长。
             let mut regular = inv.is_normal();
             for (block, chunk) in knots[1..].chunks(BLOCK).enumerate() {
                 let start = block * BLOCK;
@@ -40,7 +40,7 @@ impl<'a> PropertyTable<'a> {
                 let mut valid = knots[start + chunk.len()].is_finite();
                 for (i, w) in pairs.clone().enumerate() {
                     valid &= w[1] > w[0];
-                    regular &= ((w[0] - knots[0]) * inv - (start + i) as f64).abs() <= 0.5;
+                    regular &= ((w[0] - knots[0]) * inv - (start + i) as f64).abs() <= 1.;
                 }
                 if !valid && let Some(i) = pairs.position(|w| !w[1].is_finite() || w[1] <= w[0]) {
                     return Err(MaterialError::InvalidKnot {
@@ -316,7 +316,24 @@ mod tests {
             assert_eq!(table.locate(x), xs.partition_point(|&k| k < x));
             assert_eq!(table.value(x)?, x);
         }
-        xs[2] -= 0.02;
+        Ok(())
+    }
+
+    #[test]
+    fn one_step_offsets_preserve_node_order_and_integrals() -> Result<(), MaterialError> {
+        // 中点恰好偏离一个平均步长，正向偏移时精确命中节点也可能回退二分。
+        for xs in [[0., 6., 12., 14., 16.], [0., 2., 4., 10., 16.]] {
+            let table = PropertyTable::new(&xs, &xs)?;
+            assert!(table.inverse_step > 0.);
+            for &k in &xs[1..4] {
+                for x in [k.next_down(), k, k.next_up()] {
+                    assert_eq!(table.locate(x), xs.partition_point(|&v| v < x));
+                }
+            }
+            assert_eq!(table.integral(1., 15.)?, 112.);
+            assert_eq!(table.integral(15., 1.)?, -112.);
+        }
+        let xs = [0., 7., 14., 15., 16.];
         assert_eq!(PropertyTable::new(&xs, &xs)?.inverse_step, 0.);
         Ok(())
     }

@@ -121,6 +121,16 @@ fn checked_dot(pairs: impl Iterator<Item = (f64, f64)>, divisor: f64) -> Result<
     }
 }
 
+fn reuse<T>(mut buffer: Vec<T>, size: usize) -> Result<Vec<T>, Error> {
+    if buffer.capacity() < size {
+        // 训练行数可能增加，先释放旧数组，避免同时保留两份 Q。
+        drop(buffer);
+        return reserve(size);
+    }
+    buffer.clear();
+    Ok(buffer)
+}
+
 impl LeastSquares {
     /// 分解按行排列的设计矩阵。列数须为正，行数不能小于列数。
     /// 主元绝对值不超过首主元乘相对阈值时拒绝继续。阈值下限为机器精度乘较大维度。
@@ -128,6 +138,16 @@ impl LeastSquares {
     /// # Errors
     /// 形状、相对阈值或输入分量非法、归一化越界、数值秩不足或分配失败时返回错误。
     pub fn new(design: &[f64], columns: usize, relative_tolerance: f64) -> Result<Self, Error> {
+        Self::factor(design, columns, relative_tolerance, None)
+    }
+
+    // 同一工作组的折按顺序训练。复用前一折的空间，每次完整重建分解。
+    pub(crate) fn factor(
+        design: &[f64],
+        columns: usize,
+        relative_tolerance: f64,
+        previous: Option<Self>,
+    ) -> Result<Self, Error> {
         if columns == 0 || !design.len().is_multiple_of(columns) || design.len() / columns < columns
         {
             return Err(Error::InvalidShape);
@@ -143,7 +163,10 @@ impl LeastSquares {
         if scale == 0. {
             return Err(Error::RankDeficient { rank: 0 });
         }
-        let mut q = reserve(design.len())?;
+        let (q, r, order) = previous
+            .map(|model| (model.q, model.r, model.order))
+            .unwrap_or_default();
+        let mut q = reuse(q, design.len())?;
         // 首主元在按列归一化时选出，后续主元由上一次反射给出。
         let (mut pivot, mut largest) = (0, 0.);
         for j in 0..columns {
@@ -160,8 +183,8 @@ impl LeastSquares {
                 (pivot, largest) = (j, norm2);
             }
         }
-        let mut r = reserve(column_start(columns))?;
-        let mut order = reserve(columns)?;
+        let mut r = reuse(r, column_start(columns))?;
+        let mut order = reuse(order, columns)?;
         order.extend(0..columns);
         let mut threshold = 0.;
         for k in 0..columns {

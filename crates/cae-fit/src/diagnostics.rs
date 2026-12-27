@@ -187,17 +187,33 @@ fn group_order(groups: &[usize]) -> Result<Vec<usize>, Error> {
 
 fn unsorted_order(groups: &[usize]) -> Result<Vec<usize>, Error> {
     let mut order = reserve(groups.len())?;
-    // 稠密标识用前缀和确定每组起点，按原行序填充。临时空间受样本数限制。
     let (min, max) = groups
         .iter()
         .fold((usize::MAX, 0), |(lo, hi), &g| (lo.min(g), hi.max(g)));
     let span = max - min;
-    if span < groups.len()
-        && let Ok(mut next) = reserve::<usize>(span + 1)
-    {
-        next.resize(span + 1, 0);
+    // 乱序输入至少两行。稀疏标识只取高位，使桶数不超过行数。
+    let shift = if span < groups.len() {
+        0
+    } else {
+        span.ilog2() + 1 - groups.len().ilog2()
+    };
+    let size = (span >> shift) + 1;
+    let bucket = |g: usize| (g - min) >> shift;
+    // 稀疏小表直接排序。大表先检查前 16 行，若不同标识已挤入同一桶，
+    // 直接排序以免为集中分布重复工作。未探测到的冲突仍会在散射后处理。
+    let scatter = shift == 0
+        || (groups.len() >= 64 && {
+            let mut probe = std::array::from_fn::<_, 16, _>(|i| groups[i]);
+            probe.sort_unstable();
+            probe
+                .windows(2)
+                .all(|w| w[0] == w[1] || bucket(w[0]) != bucket(w[1]))
+        });
+    let key = |&i: &usize| (groups[i], i);
+    if scatter && let Ok(mut next) = reserve::<usize>(size) {
+        next.resize(size, 0);
         for &g in groups {
-            next[g - min] += 1;
+            next[bucket(g)] += 1;
         }
         let mut start = 0;
         for slot in &mut next {
@@ -207,12 +223,23 @@ fn unsorted_order(groups: &[usize]) -> Result<Vec<usize>, Error> {
         }
         order.resize(groups.len(), 0);
         for (i, &g) in groups.iter().enumerate() {
-            order[next[g - min]] = i;
-            next[g - min] += 1;
+            order[next[bucket(g)]] = i;
+            next[bucket(g)] += 1;
+        }
+        // 稳定散射后每个起点已推进至桶尾，只需重排桶内发生逆序的部分。
+        if shift > 0 && !order.is_sorted_by_key(|&i| groups[i]) {
+            let mut start = 0;
+            for end in next {
+                let range = &mut order[start..end];
+                if !range.is_sorted_by_key(|&i| groups[i]) {
+                    range.sort_unstable_by_key(key);
+                }
+                start = end;
+            }
         }
     } else {
         order.extend(0..groups.len());
-        order.sort_unstable_by_key(|&i| (groups[i], i));
+        order.sort_unstable_by_key(key);
     }
     Ok(order)
 }
@@ -373,6 +400,7 @@ fn predict_folds(
     let mut predictions = reserve(n)?;
     predictions.resize(n, 0.);
     let mut beta = Vec::new();
+    let mut previous = None;
     let row = |i: usize| &design[i * columns..][..columns];
     // 只重排一次，让每一折占据连续区间，后续复用同一组缓冲区。
     for &i in order {
@@ -393,11 +421,17 @@ fn predict_folds(
         let moved = group.len().min(n - end);
         training.copy_within((n - moved) * columns.., start * columns);
         response.copy_within(n - moved.., start);
-        let model = LeastSquares::new(&training[..keep * columns], columns, relative_tolerance)
-            .map_err(fail)?;
+        let model = LeastSquares::factor(
+            &training[..keep * columns],
+            columns,
+            relative_tolerance,
+            previous,
+        )
+        .map_err(fail)?;
         model
             .solve_into(&response[..keep], &mut beta)
             .map_err(fail)?;
+        previous = Some(model);
         for (offset, &i) in group.iter().enumerate() {
             let mut value = CompensatedSum::default();
             for (&x, &b) in row(i).iter().zip(&beta) {
@@ -707,6 +741,19 @@ mod tests {
     }
 
     #[test]
+    fn varying_fold_sizes_rebuild_the_entire_factorization() -> Result<(), Error> {
+        // 依次留出 3、1、2 行，训练矩阵先扩大再缩小。后两折改用第二列作为首主元。
+        let folds = [0, 0, 0, 1, 2, 2];
+        let design = [1., 6., 1., 7., 1., 8., 1., 0., 1., 0.25, 1., 0.5];
+        let y = [13., 15., 17., 1., 1.5, 2.];
+        let predictions = cross_validate(&design, 2, &y, &folds, 1e-12)?;
+        for (value, expected) in predictions.iter().zip(y) {
+            assert!((value - expected).abs() < 1e-12);
+        }
+        Ok(())
+    }
+
+    #[test]
     fn folds_reject_bad_input_and_report_rank_failure() {
         let fit = |x: &[f64], y: &[f64], g: &[usize]| cross_validate(x, 1, y, g, 1e-12);
         assert_eq!(
@@ -810,6 +857,23 @@ mod tests {
                 lack_of_fit(&y, &y, &ids, 1),
                 Err(Error::InconsistentFit { index: 4 })
             );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn sparse_buckets_keep_row_order_after_late_collisions() -> Result<(), Error> {
+        let mut groups = std::array::from_fn::<_, 65, _>(|i| usize::MAX / 32 * (i % 32));
+        groups[17] = 2;
+        groups[18] = 1;
+        groups[19] = 2;
+        groups[20] = usize::MAX;
+        groups[21] = usize::MAX - 1;
+        for offset in [0, 8] {
+            groups.rotate_left(offset);
+            let mut expected: Vec<_> = (0..groups.len()).collect();
+            expected.sort_by_key(|&i| groups[i]);
+            assert_eq!(group_order(&groups)?, expected);
         }
         Ok(())
     }
