@@ -174,18 +174,15 @@ fn ternary_row(mut index: usize, row: &mut [usize]) {
 pub fn check_balance(matrix: &[usize], levels: &[usize]) -> Result<(), Error> {
     let width = levels.len();
     let runs = rows(matrix.len(), width)?;
-    // 每列最多与原表一样多的字，乘积不会超过输入长度。临时位表上限 8 MiB。
-    let words = runs.div_ceil(64) * width;
-    if width > 1 && runs.is_multiple_of(4) && words <= 1_048_576 && levels.iter().all(|&m| m == 2) {
-        if let Some(index) = matrix.iter().position(|&v| v > 1) {
-            return Err(Error::InvalidEntry {
-                row: index / width,
-                column: index % width,
-            });
+    // 每 64 行占一个位组，每列的组数不会超过行数。位表最多占 8 MiB。
+    const MAX_WORDS: usize = (8 << 20) / size_of::<u64>();
+    let groups = runs.div_ceil(64) * width;
+    if width > 1 && groups <= MAX_WORDS {
+        if runs.is_multiple_of(4) && levels.iter().all(|&m| m == 2) {
+            return check_packed::<1>(matrix, levels, runs, groups);
         }
-        let mut packed = Vec::new();
-        if packed.try_reserve_exact(words).is_ok() {
-            return check_binary(matrix, runs, width, &mut packed);
+        if groups <= MAX_WORDS / 2 && runs.is_multiple_of(9) && levels.iter().all(|&m| m == 3) {
+            return check_packed::<2>(matrix, levels, runs, groups);
         }
     }
     check_general(matrix, levels, runs)
@@ -233,37 +230,57 @@ fn check_general(matrix: &[usize], levels: &[usize], runs: usize) -> Result<(), 
     Ok(())
 }
 
-// 两列各有一半的值为 1 时，四种组合等频等价于两列恰有一半位置不同。
-// 每列以 64 行为一组，末组的空位均为零，不影响异或计数。
-fn check_binary(
+// 仅用于二、三水平，非零水平 1 和 2 各自恰有一位为 1。末组空位补零。
+fn check_packed<const BITS: usize>(
     matrix: &[usize],
+    levels: &[usize],
     runs: usize,
-    width: usize,
-    packed: &mut Vec<u64>,
+    groups: usize,
 ) -> Result<(), Error> {
+    let width = levels.len();
+    if let Some(index) = matrix.iter().position(|&v| v > BITS) {
+        return Err(Error::InvalidEntry {
+            row: index / width,
+            column: index % width,
+        });
+    }
+    let mut packed = Vec::new();
+    if packed.try_reserve_exact(groups).is_err() {
+        return check_general(matrix, levels, runs);
+    }
     let stride = runs.div_ceil(64);
+    let per_level = runs / (BITS + 1);
+    let per_pair = per_level / (BITS + 1);
     for column in 0..width {
-        let mut ones = 0;
+        let mut counts = [0usize; BITS];
         for block in matrix.chunks(width * 64) {
-            let mut bits = 0u64;
+            let mut bits = [0u64; BITS];
             for row in block.chunks_exact(width) {
-                bits = (bits << 1) | row[column] as u64;
+                for (shift, word) in bits.iter_mut().enumerate() {
+                    *word = (*word << 1) | ((row[column] >> shift) & 1) as u64;
+                }
             }
-            ones += bits.count_ones() as usize;
+            for (count, word) in counts.iter_mut().zip(bits) {
+                *count += word.count_ones() as usize;
+            }
             packed.push(bits);
         }
-        if ones != runs / 2 {
+        if counts != [per_level; BITS] {
             return Err(Error::UnbalancedColumn { column });
         }
     }
     for (first, a) in packed.chunks_exact(stride).enumerate() {
         for (second, b) in packed.chunks_exact(stride).enumerate().skip(first + 1) {
-            let different: usize = a
-                .iter()
-                .zip(b)
-                .map(|(x, y)| (x ^ y).count_ones() as usize)
-                .sum();
-            if different != runs / 2 {
+            // 边际已平衡，含 0 的格子由其余格子唯一确定。
+            let mut counts = [[0usize; BITS]; BITS];
+            for (x, y) in a.iter().zip(b) {
+                for (&left, row) in x.iter().zip(&mut counts) {
+                    for (&right, count) in y.iter().zip(row) {
+                        *count += (left & right).count_ones() as usize;
+                    }
+                }
+            }
+            if counts != [[per_pair; BITS]; BITS] {
                 return Err(Error::UnbalancedPair { first, second });
             }
         }
@@ -363,6 +380,36 @@ mod tests {
         assert_eq!(
             check_balance(&matrix, &levels),
             Err(Error::InvalidEntry { row: 66, column: 1 })
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn ternary_tail_preserves_margins_and_error_order() -> Result<(), Error> {
+        let levels = [3; 4];
+        let mut base = [0; 9 * 4];
+        generate_into(3, 4, &mut base)?;
+        let mut matrix = base.repeat(8);
+        check_balance(&matrix, &levels)?;
+        // 仅交换末组两行的第三列，保留各列频次，破坏多个列对。
+        matrix.swap(70 * 4 + 2, 71 * 4 + 2);
+        assert_eq!(
+            check_balance(&matrix, &levels),
+            Err(Error::UnbalancedPair {
+                first: 0,
+                second: 2
+            })
+        );
+        matrix[71 * 4] = 0;
+        assert_eq!(
+            check_balance(&matrix, &levels),
+            Err(Error::UnbalancedColumn { column: 0 })
+        );
+        matrix[71 * 4] = usize::MAX;
+        matrix[70 * 4 + 3] = 3;
+        assert_eq!(
+            check_balance(&matrix, &levels),
+            Err(Error::InvalidEntry { row: 70, column: 3 })
         );
         Ok(())
     }

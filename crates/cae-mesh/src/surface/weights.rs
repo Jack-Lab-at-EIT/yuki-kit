@@ -88,12 +88,17 @@ impl<'a> SurfaceWeights<'a> {
     /// 字段长度不等于面数，或参与平均的面积总和溢出时返回错误。
     pub fn average_to_points(&self, values: &[f64]) -> Result<Vec<f64>, MeshError> {
         check_length(self.faces.len(), values.len())?;
+        // 两轮累加共用首个有效面。全缺测时只分配输出，省去逐节点补偿量。
+        let Some(first) = values.iter().position(|x| x.is_finite()) else {
+            return Ok(vec![f64::NAN; self.point_count]);
+        };
         let mut result = vec![0.; self.point_count];
         let valid = self
             .faces
             .iter()
             .zip(&self.areas)
             .zip(values)
+            .skip(first)
             .filter(|(_, value)| value.is_finite());
         for ((face, &area), _) in valid.clone() {
             for &node in face {
@@ -107,11 +112,12 @@ impl<'a> SurfaceWeights<'a> {
                 sums[i].add(value, area, result[i])?;
             }
         }
-        for (weight, sum) in result.iter_mut().zip(sums) {
+        // 体网格常有大量内部点，仅在有贡献时读取对应的补偿和。
+        for (i, weight) in result.iter_mut().enumerate() {
             *weight = if *weight == 0. {
                 f64::NAN
             } else {
-                sum.value(*weight, 1.)
+                sums[i].value(*weight, 1.)
             };
         }
         Ok(result)
@@ -271,8 +277,33 @@ mod tests {
     }
 
     #[test]
+    fn projection_keeps_original_node_indices_across_gaps() -> Result<(), MeshError> {
+        let mut points = [[0.; 3]; 64];
+        for (i, p) in [3, 8, 41, 63].into_iter().zip(POINTS) {
+            points[i] = p;
+        }
+        let faces = [[3, 8, 41], [8, 3, 63]];
+        let projected = SurfaceWeights::new(&points, &faces)?.average_to_points(&[2., 10.])?;
+        for (i, &value) in projected.iter().enumerate() {
+            match i {
+                3 | 8 => assert_eq!(value, 8.),
+                41 => assert_eq!(value, 2.),
+                63 => assert_eq!(value, 10.),
+                _ => assert!(value.is_nan()),
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
     fn missing_samples_exclude_their_whole_face() -> Result<(), MeshError> {
         let weights = SurfaceWeights::new(&POINTS, &FACES)?;
+        let missing = weights.average_to_points(&[f64::NAN, f64::NEG_INFINITY])?;
+        assert_eq!(missing.len(), POINTS.len());
+        assert!(missing.iter().all(|x| x.is_nan()));
+        let trailing = weights.average_to_points(&[f64::NAN, 7.])?;
+        assert_eq!([trailing[0], trailing[1], trailing[3]], [7.; 3]);
+        assert!(trailing[2].is_nan() && trailing[4].is_nan());
         let projected = weights.average_to_points(&[-2., f64::INFINITY])?;
         assert_eq!(&projected[..3], &[-2.; 3]);
         assert!(projected[3..].iter().all(|x| x.is_nan()));

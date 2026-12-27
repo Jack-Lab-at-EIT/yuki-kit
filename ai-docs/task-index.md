@@ -76,6 +76,9 @@
 | 070 | [错位曲线与公共前缀](task/070-curve-prefix.md) | done | 069 |
 | 071 | [多模块热点复测](task/071-hotspot-sweep.md) | done | 070 |
 | 072 | [全工作区逐库性能复核](task/072-workspace-sweep.md) | done | 071 |
+| 073 | [逐库性能机会复查](task/073-crate-audit.md) | done | 072 |
+| 074 | [稀疏输入与区间查找复测](task/074-sparse-lookups.md) | done | 073 |
+| 075 | [多库热点并行复测](task/075-parallel-audit.md) | done | 074 |
 
 ## 状态
 
