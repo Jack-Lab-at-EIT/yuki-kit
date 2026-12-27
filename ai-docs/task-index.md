@@ -79,6 +79,7 @@
 | 073 | [逐库性能机会复查](task/073-crate-audit.md) | done | 072 |
 | 074 | [稀疏输入与区间查找复测](task/074-sparse-lookups.md) | done | 073 |
 | 075 | [多库热点并行复测](task/075-parallel-audit.md) | done | 074 |
+| 076 | [插值与几何计算性能复核](task/076-geometry-kernels.md) | done | 075 |
 
 ## 状态
 
