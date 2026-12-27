@@ -174,6 +174,27 @@ fn ternary_row(mut index: usize, row: &mut [usize]) {
 pub fn check_balance(matrix: &[usize], levels: &[usize]) -> Result<(), Error> {
     let width = levels.len();
     let runs = rows(matrix.len(), width)?;
+    // 每列最多与原表一样多的字，乘积不会超过输入长度。临时位表上限 8 MiB。
+    let words = runs.div_ceil(64) * width;
+    if width > 1 && runs.is_multiple_of(4) && words <= 1_048_576 && levels.iter().all(|&m| m == 2) {
+        if let Some(index) = matrix.iter().position(|&v| v > 1) {
+            return Err(Error::InvalidEntry {
+                row: index / width,
+                column: index % width,
+            });
+        }
+        let mut packed = Vec::new();
+        if packed.try_reserve_exact(words).is_ok() {
+            return check_binary(matrix, runs, width, &mut packed);
+        }
+    }
+    check_general(matrix, levels, runs)
+}
+
+// 独立编译通用计数循环，避免分派逻辑改变混合水平表的内层循环。
+#[inline(never)]
+fn check_general(matrix: &[usize], levels: &[usize], runs: usize) -> Result<(), Error> {
+    let width = levels.len();
     if let Some(column) = levels.iter().position(|&n| n < 2) {
         return Err(Error::InvalidLevels { column });
     }
@@ -206,6 +227,44 @@ pub fn check_balance(matrix: &[usize], levels: &[usize]) -> Result<(), Error> {
                     .map(|row| row[first] * n + row[second]),
             )? {
                 return Err(err);
+            }
+        }
+    }
+    Ok(())
+}
+
+// 两列各有一半的值为 1 时，四种组合等频等价于两列恰有一半位置不同。
+// 每列以 64 行为一组，末组的空位均为零，不影响异或计数。
+fn check_binary(
+    matrix: &[usize],
+    runs: usize,
+    width: usize,
+    packed: &mut Vec<u64>,
+) -> Result<(), Error> {
+    let stride = runs.div_ceil(64);
+    for column in 0..width {
+        let mut ones = 0;
+        for block in matrix.chunks(width * 64) {
+            let mut bits = 0u64;
+            for row in block.chunks_exact(width) {
+                bits = (bits << 1) | row[column] as u64;
+            }
+            ones += bits.count_ones() as usize;
+            packed.push(bits);
+        }
+        if ones != runs / 2 {
+            return Err(Error::UnbalancedColumn { column });
+        }
+    }
+    for (first, a) in packed.chunks_exact(stride).enumerate() {
+        for (second, b) in packed.chunks_exact(stride).enumerate().skip(first + 1) {
+            let different: usize = a
+                .iter()
+                .zip(b)
+                .map(|(x, y)| (x ^ y).count_ones() as usize)
+                .sum();
+            if different != runs / 2 {
+                return Err(Error::UnbalancedPair { first, second });
             }
         }
     }
@@ -276,6 +335,35 @@ mod tests {
             fill_blocks(q, cols, &mut parallel, 10);
             assert_eq!(parallel, serial);
         }
+        Ok(())
+    }
+
+    #[test]
+    fn binary_tail_preserves_column_and_pair_error_order() -> Result<(), Error> {
+        // 17 份二因素全因子表，第三列为异或。末尾四行跨出首个 64 位字。
+        let mut matrix = [0, 0, 0, 0, 1, 1, 1, 0, 1, 1, 1, 0].repeat(17);
+        let levels = [2; 3];
+        check_balance(&matrix, &levels)?;
+        for row in matrix.chunks_mut(3) {
+            row[2] = row[1];
+        }
+        assert_eq!(
+            check_balance(&matrix, &levels),
+            Err(Error::UnbalancedPair {
+                first: 1,
+                second: 2
+            })
+        );
+        matrix[67 * 3] = 0;
+        assert_eq!(
+            check_balance(&matrix, &levels),
+            Err(Error::UnbalancedColumn { column: 0 })
+        );
+        matrix[66 * 3 + 1] = 2;
+        assert_eq!(
+            check_balance(&matrix, &levels),
+            Err(Error::InvalidEntry { row: 66, column: 1 })
+        );
         Ok(())
     }
 

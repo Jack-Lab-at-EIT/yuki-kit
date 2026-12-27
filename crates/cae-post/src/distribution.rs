@@ -56,8 +56,15 @@ pub fn quantiles(samples: &[f64], probabilities: &[f64]) -> Result<Vec<f64>, Err
     if let Some(index) = probabilities.iter().position(|p| !(0.0..=1.0).contains(p)) {
         return Err(Error::InvalidProbability { index });
     }
-    if let Some(index) = samples.iter().position(|x| !x.is_finite()) {
-        return Err(Error::NonFiniteSample { index });
+    // 只在校验失败的块内回查原始下标，空概率列也须校验样本。
+    for (block, chunk) in samples.chunks(1024).enumerate() {
+        if !chunk.iter().fold(true, |valid, x| valid & x.is_finite())
+            && let Some(i) = chunk.iter().position(|x| !x.is_finite())
+        {
+            return Err(Error::NonFiniteSample {
+                index: block * 1024 + i,
+            });
+        }
     }
     let mut result = Vec::new();
     if probabilities.is_empty() {
@@ -67,39 +74,60 @@ pub fn quantiles(samples: &[f64], probabilities: &[f64]) -> Result<Vec<f64>, Err
         .try_reserve_exact(probabilities.len())
         .map_err(|_| Error::Capacity)?;
     let last = samples.len() - 1;
-    let sparse = probabilities.len() <= MAX_SPARSE && samples.len() >= 512;
+    // 首尾只决定尝试的方向。每块多读一个节点，覆盖跨块相邻对。
+    let reverse = samples[0].total_cmp(&samples[last]).is_gt();
+    const BLOCK: usize = 256;
+    let ordered = samples.len() >= 64
+        && (0..last).step_by(BLOCK).all(|start| {
+            let chunk = &samples[start..(start + BLOCK + 1).min(samples.len())];
+            chunk.windows(2).fold(true, |ok, pair| {
+                ok & if reverse {
+                    pair[0].total_cmp(&pair[1]).is_ge()
+                } else {
+                    pair[0].total_cmp(&pair[1]).is_le()
+                }
+            })
+        });
     let mut scratch = Vec::new();
-    let sorted = if sparse && samples.is_sorted_by(|x, y| x.total_cmp(y).is_le()) {
-        samples
-    } else {
+    if !ordered {
         scratch
             .try_reserve_exact(samples.len())
             .map_err(|_| Error::Capacity)?;
-        scratch.extend_from_slice(samples);
-        if !sparse {
-            scratch.sort_unstable_by(f64::total_cmp);
-        } else if scratch.is_sorted_by(|x, y| x.total_cmp(y).is_ge()) {
-            scratch.reverse();
-        } else {
+        scratch.extend(samples.iter().map(|x| ordered_bits(x.to_bits() as i64)));
+        if samples.len() >= 512 && probabilities.len() <= MAX_SPARSE {
             select_quantiles(&mut scratch, probabilities);
+        } else {
+            scratch.sort_unstable();
         }
-        &scratch
+    }
+    let at = |i: usize| {
+        if ordered {
+            samples[if reverse { last - i } else { i }]
+        } else {
+            f64::from_bits(ordered_bits(scratch[i]) as u64)
+        }
     };
     for &p in probabilities {
         let rank = last as f64 * p;
         let i = (rank as usize).min(last);
         result.push(if i == last || rank.fract() == 0. {
-            sorted[i]
+            at(i)
         } else {
-            blend(sorted[i], sorted[i + 1], rank.fract())
+            blend(at(i), at(i + 1), rank.fract())
         });
     }
     Ok(result)
 }
 
+// 非负值按原位序排列。负值保留符号位并翻转其余位，与 f64 全序一致。
+// 同一变换也能还原原始位，保留正负零。
+fn ordered_bits(bits: i64) -> i64 {
+    bits ^ ((bits >> 63) & i64::MAX)
+}
+
 const MAX_SPARSE: usize = 8;
 
-fn select_quantiles(values: &mut [f64], probabilities: &[f64]) {
+fn select_quantiles(values: &mut [i64], probabilities: &[f64]) {
     let last = values.len() - 1;
     // 每个概率最多用到两个秩。只划分含目标秩的区间。
     let mut ranks = [0; 2 * MAX_SPARSE];
@@ -120,12 +148,12 @@ fn select_quantiles(values: &mut [f64], probabilities: &[f64]) {
 }
 
 // 以目标秩的中位数分区，重复秩由同一次选择确定。
-fn select(values: &mut [f64], start: usize, ranks: &[usize]) {
+fn select(values: &mut [i64], start: usize, ranks: &[usize]) {
     if ranks.is_empty() {
         return;
     }
     let rank = ranks[ranks.len() / 2];
-    let (low, _, high) = values.select_nth_unstable_by(rank - start, f64::total_cmp);
+    let (low, _, high) = values.select_nth_unstable(rank - start);
     select(low, start, &ranks[..ranks.partition_point(|&i| i < rank)]);
     select(
         high,
@@ -163,14 +191,10 @@ pub fn histogram(samples: &[f64], edges: &[f64]) -> Result<Histogram, Error> {
     let mut counts = Vec::new();
     counts.try_reserve_exact(n).map_err(|_| Error::Capacity)?;
     counts.resize(n, 0);
-    // 仅在样本足够多时为等宽箱预计算比例。浮点乘法可能把边界附近的值推入邻箱，
-    // 候选位置必须用原始边界确认，未命中时仍用二分。
-    let width = edges[1] - edges[0];
-    let inverse = width.recip();
-    let direct = n >= 16
-        && samples.len() >= n
-        && inverse.is_normal()
-        && edges.windows(2).all(|pair| pair[1] - pair[0] == width);
+    // 按全距估算箱号，避免十进制等步长被舍入误差误判为不等宽。
+    let inverse = n as f64 / (edges[n] - edges[0]);
+    let direct =
+        n >= 16 && samples.len() >= n && inverse.is_normal() && near_uniform(edges, inverse);
     let mut underflow = 0;
     let mut overflow = 0;
     for (index, &value) in samples.iter().enumerate() {
@@ -198,6 +222,19 @@ pub fn histogram(samples: &[f64], edges: &[f64]) -> Result<Histogram, Error> {
         underflow,
         overflow,
     })
+}
+
+// 以箱宽为单位累计边界相对理想位置的偏差。均匀采样时，偏差越大，二分回退越频繁。
+// 预算只决定是否尝试估算，实际归箱必须用原边界核实。
+fn near_uniform(edges: &[f64], inverse: f64) -> bool {
+    let mut remaining = (edges.len() - 1) as f64 / 32.;
+    for (i, &edge) in edges.iter().enumerate() {
+        remaining -= ((edge - edges[0]) * inverse - i as f64).abs();
+        if remaining < 0. {
+            return false;
+        }
+    }
+    true
 }
 
 /// 同 [histogram]，线程预算包括调用线程。小样本或箱数过多时串行处理。
@@ -292,6 +329,41 @@ mod tests {
     }
 
     #[test]
+    fn integer_keys_preserve_finite_total_order_and_bits() {
+        let tiny = f64::from_bits(1);
+        let values = [-f64::MAX, -1., -tiny, -0., 0., tiny, 1., f64::MAX];
+        let keys = values.map(|x| ordered_bits(x.to_bits() as i64));
+        assert!(keys.windows(2).all(|w| w[0] < w[1]));
+        assert_eq!(
+            keys.map(|k| ordered_bits(k) as u64),
+            values.map(f64::to_bits)
+        );
+    }
+
+    #[test]
+    fn ordered_ranks_preserve_zero_sign_and_check_block_boundaries() -> Result<(), Error> {
+        let mut data = vec![-0.; 513];
+        data[257..].fill(0.);
+        let p = [0., 1., 0.5, 257. / 512., 0.25, 0.75, 1., 0., 0.5];
+        for _ in 0..2 {
+            let result = quantiles(&data, &p)?;
+            assert_eq!(result[2].to_bits(), (-0_f64).to_bits());
+            assert_eq!(result[3].to_bits(), 0_f64.to_bits());
+            data.reverse();
+        }
+        data.swap(256, 257);
+        assert_eq!(quantiles(&data, &p)?[2].to_bits(), (-0_f64).to_bits());
+        let mut invalid = vec![0.; 1026];
+        invalid[1024] = f64::INFINITY;
+        invalid[1025] = f64::NAN;
+        assert_eq!(
+            quantiles(&invalid, &[]),
+            Err(Error::NonFiniteSample { index: 1024 })
+        );
+        Ok(())
+    }
+
+    #[test]
     fn sparse_ranks_match_full_sort_bitwise() -> Result<(), Error> {
         let mut samples: Vec<_> = (0..513)
             .map(|i| [0., -0., 3., -f64::MAX, f64::MAX][i % 5])
@@ -335,6 +407,31 @@ mod tests {
             assert_eq!(h.counts, expected);
             assert_eq!((h.underflow, h.overflow), (1, 1));
         }
+        Ok(())
+    }
+
+    #[test]
+    fn near_uniform_bins_check_original_edges_before_counting() -> Result<(), Error> {
+        let mut edges: Vec<_> = (0..=64).map(|i| f64::from(i) * 0.1).collect();
+        assert!(near_uniform(&edges, 10.));
+        // 两个方向的估算误差都应回到真实边界，内部端点划入右箱。
+        edges[1] = 0.15;
+        edges[63] = 6.25;
+        assert!(near_uniform(&edges, 10.));
+        let samples: Vec<_> = edges
+            .iter()
+            .flat_map(|&x| [x.next_down(), x, x.next_up()])
+            .collect();
+        let mut expected = vec![0; 64];
+        for &x in &samples[1..samples.len() - 1] {
+            expected[edges[1..64].partition_point(|&edge| edge <= x)] += 1;
+        }
+        let actual = histogram(&samples, &edges)?;
+        assert_eq!(actual.counts, expected);
+        assert_eq!((actual.underflow, actual.overflow), (1, 1));
+        assert_eq!(parallel_histogram(&samples, &edges, 3)?, actual);
+        edges[2..10].iter_mut().for_each(|x| *x += 0.025);
+        assert!(!near_uniform(&edges, 10.));
         Ok(())
     }
 

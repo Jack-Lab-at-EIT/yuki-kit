@@ -44,6 +44,31 @@ fn summary_handles_one_or_two_constant_columns() -> Result<(), MeshError> {
     Ok(())
 }
 
+#[test]
+fn unit_scale_matches_normalized_edges_bitwise() -> Result<(), MeshError> {
+    let points = [[0.; 3], [1., 0., 0.], [0.25, 1., 0.], [0.5, 0.125, 0.75]];
+    let bits = |edges: [Point; 3]| edges.map(|p| p.map(f64::to_bits));
+    let expected = bits([points[1], points[2], points[3]]);
+    let reference = metrics(points)?;
+    // 直接设置指数，避免 powi 的末位舍入改变测试输入。
+    for exponent in [1023_u64 - 300, 1023, 1023 + 300] {
+        let scale = f64::from_bits(exponent << 52);
+        let vertices = points.map(|p| p.map(|x| x * scale));
+        assert_eq!(bits(positive_edges(vertices, 0)?), expected);
+        let scaled = metrics(vertices)?;
+        // 归一化边必须逐位相同。独立调用 atan2 时允许末位舍入差异。
+        assert!(
+            (reference.min_dihedral_degrees - scaled.min_dihedral_degrees).abs()
+                <= 16. * f64::EPSILON * reference.min_dihedral_degrees
+        );
+        assert_eq!(
+            reference.radius_ratio.to_bits(),
+            scaled.radius_ratio.to_bits()
+        );
+    }
+    Ok(())
+}
+
 fn regular_points() -> [[f64; 3]; 4] {
     let root_three = 3.0_f64.sqrt();
     [

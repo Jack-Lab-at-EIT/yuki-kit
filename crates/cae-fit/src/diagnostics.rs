@@ -177,11 +177,16 @@ pub fn scores(
 
 // 先按标识升序分组，组内保留原行序。
 fn group_order(groups: &[usize]) -> Result<Vec<usize>, Error> {
-    let mut order = reserve(groups.len())?;
     if groups.is_sorted() {
+        let mut order = reserve(groups.len())?;
         order.extend(0..groups.len());
         return Ok(order);
     }
+    unsorted_order(groups)
+}
+
+fn unsorted_order(groups: &[usize]) -> Result<Vec<usize>, Error> {
+    let mut order = reserve(groups.len())?;
     // 稠密标识用前缀和确定每组起点，按原行序填充。临时空间受样本数限制。
     let (min, max) = groups
         .iter()
@@ -449,19 +454,42 @@ pub fn lack_of_fit(
     if groups.len() != observed.len() {
         return Err(FitError::InvalidShape.into());
     }
-    let order = group_order(groups)?;
+    // 已分组的连续行直接访问，省去行号分配和间接索引。
+    if groups.is_sorted() {
+        grouped_fit(observed, fitted, groups, parameters, |i| i)
+    } else {
+        let order = unsorted_order(groups)?;
+        grouped_fit(observed, fitted, groups, parameters, |i| order[i])
+    }
+}
+
+fn grouped_fit(
+    observed: &[f64],
+    fitted: &[f64],
+    groups: &[usize],
+    parameters: usize,
+    row: impl Fn(usize) -> usize,
+) -> Result<LackOfFit, Error> {
     let mut count = 0;
     let mut pure = CompensatedSum::default();
     let mut lack = CompensatedSum::default();
-    for group in order.chunk_by(|&i, &j| groups[i] == groups[j]) {
+    let mut start = 0;
+    while start < groups.len() {
         count += 1;
-        let first = group[0];
+        let first = row(start);
+        // 首行相对自身的离差为零，寻找组尾时一并累计后续各行的离差。
         let origin = observed[first];
-        let n = group.len() as f64;
-        let mean = compensated_sum(group.iter().map(|&i| observed[i] - origin)) / n;
+        let mut total = CompensatedSum::default();
+        let mut end = start + 1;
+        while end < groups.len() && groups[row(end)] == groups[first] {
+            total.add(observed[row(end)] - origin);
+            end += 1;
+        }
+        let n = (end - start) as f64;
+        let mean = total.total() / n;
         // 直接计算组均值残差，避免用两个接近的平方和相减。
         let mut residual = CompensatedSum::default();
-        for &i in group {
+        for i in (start..end).map(&row) {
             if fitted[i] != fitted[first] {
                 return Err(Error::InconsistentFit { index: i });
             }
@@ -470,6 +498,7 @@ pub fn lack_of_fit(
             pure.add(square(observed[i] - origin - mean)?);
         }
         lack.add(square(residual.total() / n.sqrt())?);
+        start = end;
     }
     let pure_error_ss = pure.total();
     let lack_of_fit_ss = lack.total();
@@ -714,6 +743,33 @@ mod tests {
             cross_validate(&[1.; 2], 1, &[1.; 2], &[2, 1], 0.),
             Err(Error::Fit(FitError::InvalidTolerance))
         );
+    }
+
+    #[test]
+    fn sorted_replicates_match_interleaved_rows() -> Result<(), Error> {
+        let sorted = lack_of_fit(
+            &[1., 3., 6., 8., 10.],
+            &[2., 2., 5., 9., 9.],
+            &[0, 0, 1, 2, 2],
+            1,
+        )?;
+        let mixed = lack_of_fit(
+            &[1., 8., 6., 3., 10.],
+            &[2., 9., 5., 2., 9.],
+            &[0, 2, 1, 0, 2],
+            1,
+        )?;
+        assert_eq!(sorted, mixed);
+        assert_eq!(
+            lack_of_fit(
+                &[1., 3., 6., 8., 10.],
+                &[2., 2., 5., 9., 8.],
+                &[0, 0, 1, 2, 2],
+                1
+            ),
+            Err(Error::InconsistentFit { index: 4 })
+        );
+        Ok(())
     }
 
     #[test]

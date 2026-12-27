@@ -21,6 +21,27 @@ fn assert_distance(actual: Option<f64>, expected: f64) {
 }
 
 #[test]
+fn queue_orders_positive_distances_then_cell_ids() {
+    // 正无穷候选必须让位于所有有限路径，等距时先访问编号较小的单元。
+    let lengths = [
+        f64::INFINITY,
+        f64::MAX,
+        1.,
+        f64::from_bits(1),
+        1.,
+        f64::MIN_POSITIVE,
+    ];
+    let mut queue: BinaryHeap<_> = lengths
+        .into_iter()
+        .enumerate()
+        .map(|(cell, length)| Step { cell, length })
+        .collect();
+    for cell in [3, 5, 2, 4, 1, 0] {
+        assert_eq!(queue.pop().map(|step| step.cell), Some(cell));
+    }
+}
+
+#[test]
 fn borrowed_records_keep_boundary_order_and_route_through_face_centers() -> Result<(), MeshError> {
     let cells = [(7, CELLS[1]), (2, CELLS[0])];
     // 打乱面键、绕序和标签。源索引只对应输入行号。

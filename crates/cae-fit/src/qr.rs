@@ -30,35 +30,81 @@ fn dot_pair(v: &[f64], a: &[f64], b: &[f64]) -> (f64, f64) {
 
 // 反射向量首分量隐含为 1。首槽直接保存 1−τ，避免 τ 接近 1 时丢掉小分量。
 #[inline]
-fn reflect(v: &[f64], column: &mut [f64], tail: f64) {
+fn reflect_head(v: &[f64], column: &mut [f64], tail: f64) -> f64 {
     let tau = 1. - v[0];
     let amount = tau * (column[0] + tail);
     column[0] = v[0] * column[0] - tau * tail;
-    for (&a, b) in v[1..].iter().zip(&mut column[1..]) {
-        *b -= amount * a;
-    }
+    amount
 }
 
-fn reflect_columns(v: &[f64], right: &mut [f64], rows: usize) {
+// 正向消元在写回时重算尾部平方和，不从旧范数中相减。每列按原行序累加，
+// 严格大于才更新，保留并列时的首列。反向生成薄 Q 时省去选主元的计算。
+fn reflect_columns<const PIVOT: bool>(v: &[f64], right: &mut [f64], rows: usize) -> (usize, f64) {
     let k = rows - v.len();
-    let mut cols = right.chunks_exact_mut(rows);
-    while let Some(col) = cols.next() {
+    let mut best = (k + 1, 0.);
+    let mut consider = |j, norm2| {
+        if PIVOT && norm2 > best.1 {
+            best = (j, norm2);
+        }
+    };
+    let mut cols = (k + 1..).zip(right.chunks_exact_mut(rows));
+    while let Some((i, col)) = cols.next() {
         let a = &mut col[k..];
-        if let Some(second) = cols.next() {
+        if let Some((j, second)) = cols.next() {
             let b = &mut second[k..];
             let (u, w) = dot_pair(&v[1..], &a[1..], &b[1..]);
-            reflect(v, a, u);
-            reflect(v, b, w);
+            let x = reflect_head(v, a, u);
+            let y = reflect_head(v, b, w);
+            let (mut norm_a, mut norm_b) = (0., 0.);
+            for ((&h, p), q) in v[1..].iter().zip(&mut a[1..]).zip(&mut b[1..]) {
+                *p -= x * h;
+                *q -= y * h;
+                if PIVOT {
+                    norm_a += *p * *p;
+                    norm_b += *q * *q;
+                }
+            }
+            consider(i, norm_a);
+            consider(j, norm_b);
         } else {
             let tail = compensated_sum(v[1..].iter().zip(&a[1..]).map(|(x, y)| x * y));
-            reflect(v, a, tail);
+            let x = reflect_head(v, a, tail);
+            let mut norm2 = 0.;
+            for (&h, p) in v[1..].iter().zip(&mut a[1..]) {
+                *p -= x * h;
+                if PIVOT {
+                    norm2 += *p * *p;
+                }
+            }
+            consider(i, norm2);
         }
     }
+    best
 }
 
-// 两个满足此条件的有限值相乘不会下溢。溢出仍由回代的有限性检查捕获。
-fn safe_factor(x: f64) -> bool {
-    x == 0. || x.abs() >= f64::MIN_POSITIVE.sqrt()
+// 清除符号后，位序等于非负数值序。仅当峰值为无穷或 NaN 时回查首个非法位置。
+fn peak_magnitude(values: &[f64]) -> Result<f64, usize> {
+    // 限制非法输入的额外扫描范围，避免首项出错时仍读取整个矩阵。
+    const BLOCK: usize = 1024;
+    let mut peak = 0;
+    for (block, chunk) in values.chunks(BLOCK).enumerate() {
+        let bits = chunk.iter().map(|x| x.abs().to_bits()).max().unwrap_or(0);
+        if bits >= f64::INFINITY.to_bits()
+            && let Some(index) = chunk.iter().position(|x| !x.is_finite())
+        {
+            return Err(block * BLOCK + index);
+        }
+        peak = peak.max(bits);
+    }
+    Ok(f64::from_bits(peak))
+}
+
+// 有限因子为零或绝对值至少为最小正规数的平方根时，两者相乘不会下溢。
+// 用按位与合并判定，避免为常见的全通过输入逐项跳转。
+fn regular_factors(values: &[f64]) -> bool {
+    values.iter().fold(true, |ok, &x| {
+        ok & ((x == 0.) | (x.abs() >= f64::MIN_POSITIVE.sqrt()))
+    })
 }
 
 fn checked_dot(pairs: impl Iterator<Item = (f64, f64)>, divisor: f64) -> Result<f64, Error> {
@@ -90,27 +136,28 @@ impl LeastSquares {
             return Err(Error::InvalidTolerance);
         }
         let rows = design.len() / columns;
-        let mut scale = 0_f64;
-        for (index, &v) in design.iter().enumerate() {
-            if !v.is_finite() {
-                return Err(Error::NonFiniteDesign {
-                    row: index / columns,
-                    column: index % columns,
-                });
-            }
-            scale = scale.max(v.abs());
-        }
+        let scale = peak_magnitude(design).map_err(|index| Error::NonFiniteDesign {
+            row: index / columns,
+            column: index % columns,
+        })?;
         if scale == 0. {
             return Err(Error::RankDeficient { rank: 0 });
         }
         let mut q = reserve(design.len())?;
+        // 首主元在按列归一化时选出，后续主元由上一次反射给出。
+        let (mut pivot, mut largest) = (0, 0.);
         for j in 0..columns {
+            let mut norm2 = 0.;
             for &value in design[j..].iter().step_by(columns) {
                 let normalized = value / scale;
                 if value != 0. && !normalized.is_normal() {
                     return Err(Error::NumericRange);
                 }
                 q.push(normalized);
+                norm2 += normalized * normalized;
+            }
+            if norm2 > largest {
+                (pivot, largest) = (j, norm2);
             }
         }
         let mut r = reserve(column_start(columns))?;
@@ -118,16 +165,6 @@ impl LeastSquares {
         order.extend(0..columns);
         let mut threshold = 0.;
         for k in 0..columns {
-            // 重新计算剩余列范数，避免接近线性相关时反复相减丢失精度。
-            let mut pivot = k;
-            let mut largest = 0.;
-            for (j, col) in q.chunks_exact(rows).enumerate().skip(k) {
-                let norm2 = col[k..].iter().map(|v| v * v).sum::<f64>();
-                if norm2 > largest {
-                    largest = norm2;
-                    pivot = j;
-                }
-            }
             let norm = largest.sqrt();
             if k == 0 {
                 threshold = norm * relative_tolerance.max(f64::EPSILON * rows as f64);
@@ -152,20 +189,20 @@ impl LeastSquares {
             for x in &mut v[1..] {
                 *x /= first;
             }
-            reflect_columns(v, right, rows);
+            (pivot, largest) = reflect_columns::<true>(v, right, rows);
         }
         // 逆序将反射作用在单位阵的前几列上，原地得到薄 Q。
         for k in (0..columns).rev() {
             let (left, right) = q.split_at_mut((k + 1) * rows);
             let (upper, v) = left[k * rows..].split_at_mut(k);
-            reflect_columns(v, right, rows);
+            reflect_columns::<false>(v, right, rows);
             upper.fill(0.);
             let tau = 1. - v[0];
             for x in &mut v[1..] {
                 *x *= -tau;
             }
         }
-        let regular_q = q.iter().copied().all(safe_factor);
+        let regular_q = regular_factors(&q);
         Ok(Self {
             rows,
             regular_q,
@@ -195,15 +232,8 @@ impl LeastSquares {
         if response.len() != self.rows {
             return Err(Error::InvalidShape);
         }
-        let mut peak = 0_f64;
-        let mut regular = self.regular_q;
-        for (index, &y) in response.iter().enumerate() {
-            if !y.is_finite() {
-                return Err(Error::NonFiniteResponse { index });
-            }
-            peak = peak.max(y.abs());
-            regular &= safe_factor(y);
-        }
+        let peak = peak_magnitude(response).map_err(|index| Error::NonFiniteResponse { index })?;
+        let regular = self.regular_q && regular_factors(response);
         let n = self.order.len();
         out.try_reserve_exact(n).map_err(|_| Error::Capacity)?;
         out.resize(n, 0.);
@@ -305,6 +335,44 @@ mod tests {
         for (a, b) in actual.iter().zip(expected) {
             assert!((a - b).abs() < 1e-12, "{a} vs {b}");
         }
+    }
+
+    #[test]
+    fn magnitude_preserves_extremes_and_reports_first_invalid_entry() -> Result<(), Error> {
+        let tiny = f64::from_bits(1);
+        assert_eq!(peak_magnitude(&[-0., 0.]).map(f64::to_bits), Ok(0));
+        assert_eq!(peak_magnitude(&[-tiny, 0.]), Ok(tiny));
+        assert_eq!(peak_magnitude(&[1., -f64::MAX, tiny]), Ok(f64::MAX));
+        let mut data = vec![0.; 2051];
+        data[1023] = -f64::MAX;
+        data[2048] = 1.;
+        assert_eq!(peak_magnitude(&data), Ok(f64::MAX));
+        data[2049] = f64::NEG_INFINITY;
+        data[2050] = f64::NAN;
+        assert_eq!(peak_magnitude(&data), Err(2049));
+        let bad = [1., 0., 0., f64::NEG_INFINITY, -f64::NAN, f64::INFINITY];
+        assert_eq!(
+            LeastSquares::new(&bad, 2, 1e-12).err(),
+            Some(Error::NonFiniteDesign { row: 1, column: 1 })
+        );
+        let fit = LeastSquares::new(&[1.; 6], 1, 1e-12)?;
+        assert_eq!(fit.solve(&bad), Err(Error::NonFiniteResponse { index: 3 }));
+        Ok(())
+    }
+
+    #[test]
+    fn pivot_uses_updated_tails_and_first_tied_column() -> Result<(), Error> {
+        // 第二列的首项不计入下一次比较，末列胜出。交换后第三列在并列时靠前。
+        let matrix = [
+            [8., 4., 0., 0.],
+            [0., 2., 0., 0.],
+            [0., 0., 2., 0.],
+            [0., 0., 0., 4.],
+        ];
+        let model = LeastSquares::new(matrix.as_flattened(), 4, 1e-12)?;
+        assert_eq!(model.order, [0, 3, 2, 1]);
+        close(&model.solve(&[16., 4., 6., 16.])?, &[1., 2., 3., 4.]);
+        Ok(())
     }
 
     #[test]

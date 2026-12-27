@@ -105,6 +105,23 @@ fn reserve<T>(len: usize) -> Result<Vec<T>, Error> {
 /// # Errors
 /// 与 [ranks] 相同。数据为行优先，列数由 directions 决定。
 pub fn front(values: &[f64], directions: &[Direction]) -> Result<Vec<usize>, Error> {
+    // 单目标的前沿就是所有并列最优行，无需排序。
+    if let &[direction] = directions {
+        validate(values, 1, 0)?;
+        let mut result = reserve(values.len())?;
+        let mut best = f64::INFINITY;
+        for (i, &value) in values.iter().enumerate() {
+            let key = direction.key(value);
+            if key < best {
+                result.clear();
+                best = key;
+            }
+            if key == best {
+                result.push(i);
+            }
+        }
+        return Ok(result);
+    }
     let mut result = classify(values, directions, true)?;
     let mut n = 0;
     for i in 0..result.len() {
@@ -137,62 +154,43 @@ fn classify(
     }
     validate(values, width, 0)?;
     let len = values.len() / width;
-    let row = |i: usize| &values[i * width..][..width];
     let mut order = reserve(len)?;
     order.extend(0..len);
-    // 按优化方向字典序排序，支配者一定在前。正负零按数值相等处理。
-    order.sort_unstable_by(|&i, &j| {
-        for ((&x, &y), &dir) in row(i).iter().zip(row(j)).zip(directions) {
-            if x != y {
-                return if dir.key(x) < dir.key(y) {
-                    Ordering::Less
-                } else {
-                    Ordering::Greater
-                };
-            }
-        }
-        Ordering::Equal
-    });
     let mut result = reserve(len)?;
     result.resize(len, 0);
-    let limit = if front_only { 1 } else { len };
-    if width <= 2 {
-        // 二目标时，各层第二目标的最优值单调不减。单目标视作第二目标恒为零。
-        let mut tails = reserve(limit)?;
-        for (position, &i) in order.iter().enumerate() {
-            let current = row(i);
-            if position != 0 && current == row(order[position - 1]) {
-                result[i] = result[order[position - 1]];
-                continue;
-            }
-            let key = if width == 2 {
-                directions[1].key(current[1])
-            } else {
-                0.
-            };
-            let rank = tails.partition_point(|&v| v <= key);
-            if rank < tails.len() {
-                tails[rank] = key;
-            } else if rank < limit {
-                tails.push(key);
-            }
-            result[i] = rank;
+    if let &[direction] = directions {
+        order.sort_unstable_by(|&i, &j| {
+            direction
+                .key(values[i])
+                .partial_cmp(&direction.key(values[j]))
+                .unwrap_or(Ordering::Equal)
+        });
+        // 单目标每遇到一个不同值才进入下一层。
+        let mut rank = 0;
+        for pair in order.windows(2) {
+            rank += usize::from(values[pair[0]] != values[pair[1]]);
+            result[pair[1]] = rank;
         }
+        return Ok(result);
+    }
+    let limit = if front_only { 1 } else { len };
+    if let &[dx, dy] = directions {
+        let rows = values.as_chunks::<2>().0;
+        order.sort_unstable_by(|&i, &j| compare(&rows[i], &rows[j], &[dx, dy]));
+        rank_two(rows, &order, dy, limit, &mut result)?;
         return Ok(result);
     }
     // 小表直接扫描更便宜，首层查询通常比完整分层更晚受益。
-    if let [_, dy, dz] = directions
+    if let &[dx, dy, dz] = directions
         && len >= if front_only { 512 } else { 128 }
     {
-        rank_three(
-            values.as_chunks::<3>().0,
-            &order,
-            [*dy, *dz],
-            limit,
-            &mut result,
-        )?;
+        let rows = values.as_chunks::<3>().0;
+        order.sort_unstable_by(|&i, &j| compare(&rows[i], &rows[j], &[dx, dy, dz]));
+        rank_three(rows, &order, [dy, dz], limit, &mut result)?;
         return Ok(result);
     }
+    let row = |i: usize| &values[i * width..][..width];
+    order.sort_unstable_by(|&i, &j| compare(row(i), row(j), directions));
     // 每层用行号串成单链。重复点只保留一个代表，首层查询不存被支配点。
     let mut heads = reserve(limit)?;
     let mut previous = reserve(len)?;
@@ -235,6 +233,52 @@ fn classify(
         result[i] = lo;
     }
     Ok(result)
+}
+
+// 按优化方向作字典序比较，支配者一定在前，正负零按数值相等处理。
+#[inline]
+fn compare(a: &[f64], b: &[f64], directions: &[Direction]) -> Ordering {
+    for ((&x, &y), &dir) in a.iter().zip(b).zip(directions) {
+        if x != y {
+            return if dir.key(x) < dir.key(y) {
+                Ordering::Less
+            } else {
+                Ordering::Greater
+            };
+        }
+    }
+    Ordering::Equal
+}
+
+fn rank_two(
+    rows: &[[f64; 2]],
+    order: &[usize],
+    dy: Direction,
+    limit: usize,
+    result: &mut [usize],
+) -> Result<(), Error> {
+    // 各层第二目标的最优值单调不减，首层查询只保存当前最优值。
+    let mut tails = reserve(limit)?;
+    for (position, &i) in order.iter().enumerate() {
+        let current = rows[i];
+        if position != 0 && current == rows[order[position - 1]] {
+            result[i] = result[order[position - 1]];
+            continue;
+        }
+        let key = dy.key(current[1]);
+        // 末层也能支配当前行时无需二分，长支配链逐行追加。
+        let rank = match tails.split_last() {
+            Some((&last, prefix)) if key < last => prefix.partition_point(|&v| v <= key),
+            _ => tails.len(),
+        };
+        if rank < tails.len() {
+            tails[rank] = key;
+        } else if rank < limit {
+            tails.push(key);
+        }
+        result[i] = rank;
+    }
+    Ok(())
 }
 
 fn rank_three(
@@ -337,6 +381,21 @@ mod tests {
     }
 
     #[test]
+    fn one_objective_keeps_ties_in_input_order() -> Result<(), Error> {
+        let v = [-1., -1., -0., -f64::MAX, 0., -f64::MAX];
+        assert_eq!(front(&v, &[Maximize])?, [2, 4]);
+        assert_eq!(front(&v, &[Minimize])?, [3, 5]);
+        assert_eq!(ranks(&v, &[Maximize])?, [1, 1, 0, 2, 0, 2]);
+        assert!(front(&[], &[Minimize])?.is_empty());
+        assert!(ranks(&[], &[Maximize])?.is_empty());
+        assert_eq!(
+            front(&[f64::MAX, f64::INFINITY, f64::NAN], &[Maximize]),
+            Err(Error::NonFinite { row: 1, column: 0 })
+        );
+        Ok(())
+    }
+
+    #[test]
     fn layers_preserve_duplicates_and_mixed_directions() -> Result<(), Error> {
         let d = [Minimize, Maximize, Minimize, Maximize];
         let rows = [
@@ -405,7 +464,7 @@ mod tests {
         let data: Vec<_> = (0..17)
             .flat_map(|i| [(i % 4) as f64, (i * 7 % 5) as f64, (i * 11 % 3) as f64])
             .collect();
-        for width in 2..=3 {
+        for width in 1..=3 {
             let d = &[Maximize, Minimize, Minimize][..width];
             let v: Vec<_> = data
                 .as_chunks::<3>()

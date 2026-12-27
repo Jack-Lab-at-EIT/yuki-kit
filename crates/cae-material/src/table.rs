@@ -7,7 +7,7 @@ use crate::MaterialError;
 pub struct PropertyTable<'a> {
     knots: &'a [f64],
     values: &'a [f64],
-    // 等距表缓存步长倒数，零表示直接二分。
+    // 近似等距表缓存平均步长倒数，零表示直接二分。
     inverse_step: f64,
 }
 
@@ -23,32 +23,44 @@ impl<'a> PropertyTable<'a> {
                 values: values.len(),
             });
         }
-        let inverse_step = if knots.len() >= 2 {
-            let width = knots[1] - knots[0];
-            let inv = width.recip();
-            if width > 0.
-                && inv.is_normal()
-                && width.is_finite()
-                && knots.windows(2).all(|w| w[1] - w[0] == width)
-            {
-                inv
-            } else {
-                0.
-            }
-        } else {
-            0.
-        };
-        // 每个相邻差均为相同的正有限数时，已证明所有节点有限且严格递增。
-        // 其他情况仍按原顺序校验并报告首个非法节点。
-        if inverse_step == 0. {
-            for (index, &x) in knots.iter().enumerate() {
-                if !x.is_finite() || (index > 0 && x <= knots[index - 1]) {
-                    return Err(MaterialError::InvalidKnot { index });
+        const BLOCK: usize = 1024;
+        let mut inverse_step = 0.;
+        if knots.first().is_some_and(|x| !x.is_finite()) {
+            return Err(MaterialError::InvalidKnot { index: 0 });
+        }
+        if knots.len() >= 2 {
+            let last = knots.len() - 1;
+            let inv = last as f64 / (knots[last] - knots[0]);
+            // 允许节点偏离理想位置至多半个平均步长。该判断只影响定位开销。
+            let mut regular = inv.is_normal();
+            for (block, chunk) in knots[1..].chunks(BLOCK).enumerate() {
+                let start = block * BLOCK;
+                let mut pairs = knots[start..=start + chunk.len()].windows(2);
+                // 上一块末端已验证。只需确认这一块严格递增且末端有限。
+                let mut valid = knots[start + chunk.len()].is_finite();
+                for (i, w) in pairs.clone().enumerate() {
+                    valid &= w[1] > w[0];
+                    regular &= ((w[0] - knots[0]) * inv - (start + i) as f64).abs() <= 0.5;
+                }
+                if !valid && let Some(i) = pairs.position(|w| !w[1].is_finite() || w[1] <= w[0]) {
+                    return Err(MaterialError::InvalidKnot {
+                        index: start + i + 1,
+                    });
                 }
             }
+            if regular {
+                inverse_step = inv;
+            }
         }
-        if let Some(index) = values.iter().position(|v| !v.is_finite()) {
-            return Err(MaterialError::InvalidValue { index });
+        // 按块归约有限性，限制物性列起始位置出错时的额外扫描。
+        for (block, chunk) in values.chunks(BLOCK).enumerate() {
+            if !chunk.iter().fold(true, |ok, x| ok & x.is_finite())
+                && let Some(i) = chunk.iter().position(|v| !v.is_finite())
+            {
+                return Err(MaterialError::InvalidValue {
+                    index: block * BLOCK + i,
+                });
+            }
         }
         Ok(Self {
             knots,
@@ -63,11 +75,15 @@ impl<'a> PropertyTable<'a> {
     fn locate(&self, x: f64) -> usize {
         if self.inverse_step != 0. {
             let i = (((x - self.knots[0]) * self.inverse_step) as usize).min(self.knots.len() - 2);
-            if self.knots[i] < x && x <= self.knots[i + 1] {
+            // 节点偏移可能使估算跨过一条边界，先核对估算区间和邻区间。
+            if x <= self.knots[i] {
+                if i == 0 || self.knots[i - 1] < x {
+                    return i;
+                }
+            } else if x <= self.knots[i + 1] {
                 return i + 1;
-            }
-            if self.knots[i] == x {
-                return i;
+            } else if i + 2 < self.knots.len() && x <= self.knots[i + 2] {
+                return i + 2;
             }
         }
         self.knots.partition_point(|&k| k < x)
@@ -280,6 +296,47 @@ mod tests {
             assert_eq!(table.value(xs[39])?, xs[39]);
         }
         Ok(())
+    }
+
+    #[test]
+    fn estimated_position_still_obeys_original_knots() -> Result<(), MaterialError> {
+        let mut xs = std::array::from_fn::<_, 33, _>(|i| i as f64 * 0.1);
+        xs[2] -= 0.045;
+        xs[30] += 0.045;
+        let table = PropertyTable::new(&xs, &xs)?;
+        assert!(table.inverse_step > 0.);
+        for x in [
+            xs[2],
+            xs[2].next_up(),
+            0.197,
+            3.002,
+            xs[30].next_down(),
+            xs[30],
+        ] {
+            assert_eq!(table.locate(x), xs.partition_point(|&k| k < x));
+            assert_eq!(table.value(x)?, x);
+        }
+        xs[2] -= 0.02;
+        assert_eq!(PropertyTable::new(&xs, &xs)?.inverse_step, 0.);
+        Ok(())
+    }
+
+    #[test]
+    fn validation_reports_the_first_error_in_the_first_invalid_column() {
+        let mut xs: Vec<_> = (0..1030).map(f64::from).collect();
+        let mut ys = xs.clone();
+        ys[1026] = f64::NAN;
+        ys[1027] = f64::INFINITY;
+        assert_eq!(
+            PropertyTable::new(&xs, &ys).err(),
+            Some(MaterialError::InvalidValue { index: 1026 })
+        );
+        xs[1028] = f64::NAN;
+        xs[1029] = f64::INFINITY;
+        assert_eq!(
+            PropertyTable::new(&xs, &ys).err(),
+            Some(MaterialError::InvalidKnot { index: 1028 })
+        );
     }
 
     #[test]
