@@ -21,4 +21,4 @@ cargo quality
 
 通用库消费者直接从公开上游获取固定版本，见[迁移说明](ai-docs/architecture/consumer-integration.md)。
 
-[协作指南](AGENTS.md) · [架构](ai-docs/architecture/README.md) · [性能基准](ai-docs/benchmark/README.md) · [任务进度](ai-docs/task-index.md)
+[协作指南](AGENTS.md) · [架构](ai-docs/architecture/README.md) · [性能优化指南](ai-docs/standards/performance.md) · [性能基准](ai-docs/benchmark/README.md) · [任务进度](ai-docs/task-index.md)

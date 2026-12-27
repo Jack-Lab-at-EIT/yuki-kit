@@ -7,6 +7,8 @@ use crate::MaterialError;
 pub struct PropertyTable<'a> {
     knots: &'a [f64],
     values: &'a [f64],
+    // 等距表缓存步长倒数，零表示直接二分。
+    inverse_step: f64,
 }
 
 impl<'a> PropertyTable<'a> {
@@ -21,18 +23,57 @@ impl<'a> PropertyTable<'a> {
                 values: values.len(),
             });
         }
-        for (index, &x) in knots.iter().enumerate() {
-            if !x.is_finite() || (index > 0 && x <= knots[index - 1]) {
-                return Err(MaterialError::InvalidKnot { index });
+        let inverse_step = if knots.len() >= 2 {
+            let width = knots[1] - knots[0];
+            let inv = width.recip();
+            if width > 0.
+                && inv.is_normal()
+                && width.is_finite()
+                && knots.windows(2).all(|w| w[1] - w[0] == width)
+            {
+                inv
+            } else {
+                0.
+            }
+        } else {
+            0.
+        };
+        // 每个相邻差均为相同的正有限数时，已证明所有节点有限且严格递增。
+        // 其他情况仍按原顺序校验并报告首个非法节点。
+        if inverse_step == 0. {
+            for (index, &x) in knots.iter().enumerate() {
+                if !x.is_finite() || (index > 0 && x <= knots[index - 1]) {
+                    return Err(MaterialError::InvalidKnot { index });
+                }
             }
         }
         if let Some(index) = values.iter().position(|v| !v.is_finite()) {
             return Err(MaterialError::InvalidValue { index });
         }
-        Ok(Self { knots, values })
+        Ok(Self {
+            knots,
+            values,
+            inverse_step,
+        })
     }
 
-    /// 二分定位区间，命中表中坐标时直接返回原值。
+    // 只在表内调用。倒数乘法可能舍入到邻区间，跨度也可能溢出。
+    // 以原始节点确认首个不小于 x 的位置，未命中回退二分。
+    #[inline]
+    fn locate(&self, x: f64) -> usize {
+        if self.inverse_step != 0. {
+            let i = (((x - self.knots[0]) * self.inverse_step) as usize).min(self.knots.len() - 2);
+            if self.knots[i] < x && x <= self.knots[i + 1] {
+                return i + 1;
+            }
+            if self.knots[i] == x {
+                return i;
+            }
+        }
+        self.knots.partition_point(|&k| k < x)
+    }
+
+    /// 定位插值区间，命中表中坐标时直接返回原值。
     ///
     /// # Errors
     /// 查询坐标非有限时返回错误。
@@ -51,7 +92,7 @@ impl<'a> PropertyTable<'a> {
         if x >= self.knots[last] {
             return Ok(self.values[last]);
         }
-        let right = self.knots.partition_point(|&k| k < x);
+        let right = self.locate(x);
         Ok(self.sample(x, right))
     }
 
@@ -97,7 +138,7 @@ impl<'a> PropertyTable<'a> {
         } else if low > self.knots[last] {
             last + 1
         } else {
-            self.knots.partition_point(|&k| k < low)
+            self.locate(low)
         };
         // 两端落在同一区间时，直接复用左端的定位结果。
         let end = if high > self.knots[last] {
@@ -105,7 +146,7 @@ impl<'a> PropertyTable<'a> {
         } else if high <= self.knots[start] {
             start
         } else {
-            self.knots.partition_point(|&k| k < high)
+            self.locate(high)
         };
         let mut left = (low, self.sample(low, start));
         let first = start + usize::from(self.knots.get(start) == Some(&low));
@@ -144,7 +185,7 @@ impl<'a> PropertyTable<'a> {
         Ok(if from < to { result } else { -result })
     }
 
-    // right 是首个不小于 x 的坐标下标，查询和积分共用二分结果。
+    // right 是首个不小于 x 的坐标下标，查询和积分共用定位结果。
     fn sample(&self, x: f64, right: usize) -> f64 {
         if right == 0 {
             return self.values[0];
@@ -227,6 +268,21 @@ mod tests {
     }
 
     #[test]
+    fn uniform_table_checks_candidates_and_falls_back() -> Result<(), MaterialError> {
+        for step in [49., f64::from_bits(2042_u64 << 52), f64::from_bits(1)] {
+            let xs = std::array::from_fn::<_, 41, _>(|i| (i as f64 - 20.) * step);
+            let table = PropertyTable::new(&xs, &xs)?;
+            for &k in &xs[1..40] {
+                for x in [k.next_down(), k, k.next_up()] {
+                    assert_eq!(table.locate(x), xs.partition_point(|&v| v < x));
+                }
+            }
+            assert_eq!(table.value(xs[39])?, xs[39]);
+        }
+        Ok(())
+    }
+
+    #[test]
     fn constant_with_or_without_knot() -> Result<(), MaterialError> {
         for knots in [&[][..], &[300.][..]] {
             let table = PropertyTable::new(knots, &[5.])?;
@@ -281,6 +337,12 @@ mod tests {
                     knots: x.len(),
                     values: y.len()
                 })
+            );
+        }
+        for x in [2., f64::NAN, f64::INFINITY] {
+            assert_eq!(
+                PropertyTable::new(&[0., 1., 2., x], &[f64::NAN; 4]).err(),
+                Some(MaterialError::InvalidKnot { index: 3 })
             );
         }
         for x in [0., -1., f64::INFINITY, f64::NAN] {

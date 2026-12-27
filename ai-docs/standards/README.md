@@ -10,6 +10,7 @@
 | 清理与兼容例外 | [代码生命周期](code-lifecycle.md) |
 | 文档和示例维护 | [文档规范](documentation.md) |
 | 测试布局和验证入口 | [测试规范](testing.md) |
+| 时间线、热点定位与性能复测 | [性能优化指南](performance.md) |
 | 验证证据和独立评审 | [验证与评审](validation-and-review.md) |
 | crate 准入和平台边界 | [分层与依赖](layering.md) |
 

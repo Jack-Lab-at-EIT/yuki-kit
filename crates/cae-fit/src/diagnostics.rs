@@ -67,19 +67,34 @@ pub struct Scores {
     pub predicted: Option<f64>,
 }
 
-fn validate(y: &[f64], fitted: &[f64], p: usize) -> Result<(), Error> {
+// 绝对值高 32 位包含完整指数，高位取最大值既能检出无穷与 NaN，也能
+// 确定缩放所需的二次幂。用 u32 归约，避免逐项分支。
+fn peak_exponent(values: &[f64]) -> f64 {
+    let high = values
+        .iter()
+        .map(|x| (x.abs().to_bits() >> 32) as u32)
+        .max()
+        .unwrap_or(0);
+    f64::from_bits((u64::from(high) << 32) & f64::INFINITY.to_bits())
+}
+
+fn validate(y: &[f64], fitted: &[f64], p: usize) -> Result<f64, Error> {
     if y.len() != fitted.len() || p == 0 || p > y.len() {
         return Err(FitError::InvalidShape.into());
     }
-    for (index, (&a, &b)) in y.iter().zip(fitted).enumerate() {
-        if !a.is_finite() {
-            return Err(FitError::NonFiniteResponse { index }.into());
-        }
-        if !b.is_finite() {
-            return Err(Error::NonFinitePrediction { index });
+    let peak = peak_exponent(y);
+    // 非有限输入按原行序重查，同行先报告观测值错误。
+    if !peak.is_finite() || !peak_exponent(fitted).is_finite() {
+        for (index, (&a, &b)) in y.iter().zip(fitted).enumerate() {
+            if !a.is_finite() {
+                return Err(FitError::NonFiniteResponse { index }.into());
+            }
+            if !b.is_finite() {
+                return Err(Error::NonFinitePrediction { index });
+            }
         }
     }
-    Ok(())
+    Ok(peak)
 }
 
 /// 计算决定系数。拟合值、可选留出预测须与观测行序一致。调整项假定模型含截距且满秩。
@@ -93,21 +108,28 @@ pub fn scores(
     parameters: usize,
     held_out: Option<&[f64]>,
 ) -> Result<Scores, Error> {
-    validate(observed, fitted, parameters)?;
+    let peak = validate(observed, fitted, parameters)?;
     if let Some(held) = held_out {
         if held.len() != observed.len() {
             return Err(FitError::InvalidShape.into());
         }
-        if let Some(index) = held.iter().position(|x| !x.is_finite()) {
+        if !peak_exponent(held).is_finite()
+            && let Some(index) = held.iter().position(|x| !x.is_finite())
+        {
             return Err(Error::NonFinitePrediction { index });
         }
     }
+    let missing = Scores {
+        r_squared: None,
+        adjusted: None,
+        predicted: None,
+    };
+    if observed.iter().all(|&v| v == observed[0]) {
+        return Ok(missing);
+    }
     let n = observed.len();
     // 以二的幂共同缩放，先减去首行再求中心，保留大偏移下的微小离差。
-    let peak = observed.iter().fold(0_f64, |m, x| m.max(x.abs()));
-    let scale = f64::from_bits(peak.to_bits() & f64::INFINITY.to_bits())
-        .max(f64::MIN_POSITIVE)
-        .recip();
+    let scale = peak.max(f64::MIN_POSITIVE).recip();
     let origin = observed[0] * scale;
     let mean = compensated_sum(observed.iter().map(|x| x * scale - origin)) / n as f64;
     let total = compensated_sum(observed.iter().map(|x| {
@@ -115,11 +137,7 @@ pub fn scores(
         d * d
     }));
     if total == 0. {
-        return Ok(Scores {
-            r_squared: None,
-            adjusted: None,
-            predicted: None,
-        });
+        return Ok(missing);
     }
     let ratio = |pred: &[f64]| -> Result<f64, Error> {
         let errors = observed
@@ -406,6 +424,28 @@ mod tests {
             Err(Error::Fit(FitError::NumericRange))
         );
         Ok(())
+    }
+
+    #[test]
+    fn validation_keeps_first_error_and_detects_low_nan_payload() {
+        let nan = f64::from_bits(f64::NEG_INFINITY.to_bits() | 1);
+        let mut y = [-0.; 17];
+        let mut fitted = [f64::MAX; 17];
+        fitted[3] = nan;
+        y[15] = f64::INFINITY;
+        assert_eq!(
+            scores(&y, &fitted, 1, None),
+            Err(Error::NonFinitePrediction { index: 3 })
+        );
+        y[3] = nan;
+        assert_eq!(
+            scores(&y, &fitted, 1, None),
+            Err(Error::Fit(FitError::NonFiniteResponse { index: 3 }))
+        );
+        assert_eq!(
+            scores(&[0., -0.], &[1., 1.], 1, Some(&[0., nan])),
+            Err(Error::NonFinitePrediction { index: 1 })
+        );
     }
 
     #[test]
