@@ -1,4 +1,4 @@
-//! 小型稠密最小二乘、杠杆值与二次响应面。所有输入使用一致的单位。
+//! 稠密最小二乘、杠杆值、二次响应面与回归诊断。输入须使用一致单位。
 //!
 //! ```
 //! use cae_fit::LeastSquares;
@@ -10,6 +10,8 @@
 //! assert!((beta[1] - 2.).abs() < 1e-12);
 //! # Ok::<(), cae_fit::Error>(())
 //! ```
+pub mod diagnostics;
+
 mod qr;
 pub mod quadratic;
 

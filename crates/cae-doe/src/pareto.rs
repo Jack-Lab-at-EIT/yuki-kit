@@ -1,0 +1,274 @@
+//! Pareto 支配、非支配前沿和分层。逐列指定优化方向，直接比较有限值。
+//!
+//! ```
+//! use cae_doe::pareto::{Direction::*, front, ranks};
+//! let goals = [Minimize, Maximize];
+//! let points = [2., 3., 1., 3., 4., 5.];
+//! assert_eq!(front(&points, &goals)?, [1, 2]);
+//! assert_eq!(ranks(&points, &goals)?, [1, 0, 0]);
+//! # Ok::<(), cae_doe::pareto::Error>(())
+//! ```
+
+use std::cmp::Ordering;
+use std::fmt;
+
+/// 单个目标的优化方向。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Direction {
+    /// 值越小越好。
+    Minimize,
+    /// 值越大越好。
+    Maximize,
+}
+
+impl Direction {
+    fn key(self, x: f64) -> f64 {
+        match self {
+            Self::Minimize => x,
+            Self::Maximize => -x,
+        }
+    }
+}
+
+/// 输入与容量错误，下标从零开始。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Error {
+    /// 没有目标，或数据列数与目标数不符。
+    InvalidShape,
+    /// 按行优先顺序遇到的首个非有限值。
+    NonFinite { row: usize, column: usize },
+    /// 无法分配工作区或输出。
+    Capacity,
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidShape => f.write_str("invalid objective dimensions"),
+            Self::NonFinite { row, column } => {
+                write!(f, "non-finite objective at row {row}, column {column}")
+            }
+            Self::Capacity => f.write_str("cannot allocate Pareto workspace"),
+        }
+    }
+}
+
+impl std::error::Error for Error {}
+
+fn validate(values: &[f64], width: usize, start: usize) -> Result<(), Error> {
+    if let Some(i) = values.iter().position(|x| !x.is_finite()) {
+        return Err(Error::NonFinite {
+            row: start + i / width,
+            column: i % width,
+        });
+    }
+    Ok(())
+}
+
+/// 当 a 在所有目标上都不差于 b 且至少一项更优时返回真。相等行互不支配。
+///
+/// # Errors
+/// 三个切片须等长、非空。拒绝非有限目标值，a 和 b 的行号分别为 0 和 1。
+pub fn dominates(a: &[f64], b: &[f64], directions: &[Direction]) -> Result<bool, Error> {
+    let width = directions.len();
+    if width == 0 || a.len() != width || b.len() != width {
+        return Err(Error::InvalidShape);
+    }
+    validate(a, width, 0)?;
+    validate(b, width, 1)?;
+    Ok(dominates_valid(a, b, directions))
+}
+
+fn dominates_valid(a: &[f64], b: &[f64], directions: &[Direction]) -> bool {
+    let mut strict = false;
+    for ((&x, &y), &direction) in a.iter().zip(b).zip(directions) {
+        let x = direction.key(x);
+        let y = direction.key(y);
+        if x > y {
+            return false;
+        }
+        strict |= x < y;
+    }
+    strict
+}
+
+fn reserve<T>(len: usize) -> Result<Vec<T>, Error> {
+    let mut out = Vec::new();
+    out.try_reserve_exact(len).map_err(|_| Error::Capacity)?;
+    Ok(out)
+}
+
+/// 返回首层非支配行的零基下标，保留输入顺序与重复点。允许零行。
+///
+/// # Errors
+/// 与 [ranks] 相同。数据为行优先，列数由 directions 决定。
+pub fn front(values: &[f64], directions: &[Direction]) -> Result<Vec<usize>, Error> {
+    let mut result = classify(values, directions, true)?;
+    let mut n = 0;
+    for i in 0..result.len() {
+        if result[i] == 0 {
+            result[n] = i;
+            n += 1;
+        }
+    }
+    result.truncate(n);
+    Ok(result)
+}
+
+/// 按原行序返回非支配层号。第 0 层为前沿，逐次剔除前沿得到后续各层。
+/// 行优先输入，列数由 directions 决定。重复行同层，空表返回空向量。
+///
+/// # Errors
+/// 拒绝空方向列表、不完整行和非有限目标。分配失败返回 [Error::Capacity]。
+pub fn ranks(values: &[f64], directions: &[Direction]) -> Result<Vec<usize>, Error> {
+    classify(values, directions, false)
+}
+
+fn classify(
+    values: &[f64],
+    directions: &[Direction],
+    front_only: bool,
+) -> Result<Vec<usize>, Error> {
+    let width = directions.len();
+    if width == 0 || !values.len().is_multiple_of(width) {
+        return Err(Error::InvalidShape);
+    }
+    validate(values, width, 0)?;
+    let len = values.len() / width;
+    let row = |i: usize| &values[i * width..][..width];
+    let mut order = reserve(len)?;
+    order.extend(0..len);
+    // 按优化方向字典序排序，支配者一定在前。正负零按数值相等处理。
+    order.sort_unstable_by(|&i, &j| {
+        for ((&x, &y), &dir) in row(i).iter().zip(row(j)).zip(directions) {
+            if x != y {
+                return if dir.key(x) < dir.key(y) {
+                    Ordering::Less
+                } else {
+                    Ordering::Greater
+                };
+            }
+        }
+        Ordering::Equal
+    });
+    let mut result = reserve(len)?;
+    result.resize(len, 0);
+    // 二目标时，各层第二目标的最优值单调不减。单目标视作第二目标恒为零。
+    let mut tails: Vec<f64> = Vec::new();
+    if width <= 2 {
+        tails = reserve(if front_only { 1 } else { len })?;
+    }
+    for (position, &i) in order.iter().enumerate() {
+        let current = row(i);
+        if position != 0 && current == row(order[position - 1]) {
+            result[i] = result[order[position - 1]];
+            continue;
+        }
+        let mut rank = 0;
+        if width <= 2 {
+            let key = if width == 2 {
+                directions[1].key(current[1])
+            } else {
+                0.
+            };
+            rank = tails.partition_point(|&v| v <= key);
+            if rank < tails.len() {
+                tails[rank] = key;
+            } else if !front_only || rank == 0 {
+                tails.push(key);
+            }
+        } else {
+            for &j in order[..position].iter().rev() {
+                if result[j] >= rank
+                    && (!front_only || result[j] == 0)
+                    && dominates_valid(row(j), current, directions)
+                {
+                    rank = result[j] + 1;
+                    if front_only {
+                        break;
+                    }
+                }
+            }
+        }
+        result[i] = rank;
+    }
+    Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Direction::*, *};
+
+    #[test]
+    fn duplicates_ties_and_extremes() -> Result<(), Error> {
+        let d = [Minimize, Maximize];
+        let v = [1., 2., -0., 2., 0., 2., 0., 1., 1., 1., f64::MAX, f64::MAX];
+        assert_eq!(front(&v, &d)?, [1, 2, 5]);
+        assert_eq!(ranks(&v, &d)?, [1, 0, 0, 1, 2, 0]);
+        assert!(!dominates(&v[2..4], &v[4..6], &d)?);
+        assert!(dominates(&[-f64::MAX, 1.], &[f64::MAX, 1.], &d)?);
+        assert_eq!(ranks(&[3., 2., 2., 7.], &[Maximize])?, [1, 2, 2, 0]);
+        assert!(front(&[], &d)?.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn matches_successive_removal() -> Result<(), Error> {
+        let data: Vec<_> = (0..17)
+            .flat_map(|i| [(i % 4) as f64, (i * 7 % 5) as f64, (i * 11 % 3) as f64])
+            .collect();
+        for width in 2..=3 {
+            let d = &[Maximize, Minimize, Minimize][..width];
+            let v: Vec<_> = data
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .flat_map(|r| r[..width].iter().copied())
+                .collect();
+            let points: Vec<_> = v.chunks_exact(width).collect();
+            let mut remaining: Vec<_> = (0..points.len()).collect();
+            let mut got = vec![0; points.len()];
+            let mut layer = 0;
+            while !remaining.is_empty() {
+                let mut selected = Vec::new();
+                for &i in &remaining {
+                    let mut beaten = false;
+                    for &j in &remaining {
+                        beaten |= dominates(points[j], points[i], d)?;
+                    }
+                    if !beaten {
+                        selected.push(i);
+                        got[i] = layer;
+                    }
+                }
+                assert!(!selected.is_empty());
+                if layer == 0 {
+                    assert_eq!(front(&v, d)?, selected);
+                }
+                remaining.retain(|i| !selected.contains(i));
+                layer += 1;
+            }
+            assert_eq!(ranks(&v, d)?, got);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn rejects_bad_dimensions_and_nonfinite_rows() {
+        assert_eq!(ranks(&[], &[]), Err(Error::InvalidShape));
+        assert_eq!(
+            front(&[1.], &[Minimize, Maximize]),
+            Err(Error::InvalidShape)
+        );
+        assert_eq!(dominates(&[], &[], &[]), Err(Error::InvalidShape));
+        assert_eq!(
+            dominates(&[0.], &[f64::INFINITY], &[Minimize]),
+            Err(Error::NonFinite { row: 1, column: 0 })
+        );
+        assert_eq!(
+            front(&[0., 0., 1., f64::NAN], &[Minimize; 2]),
+            Err(Error::NonFinite { row: 1, column: 1 })
+        );
+    }
+}

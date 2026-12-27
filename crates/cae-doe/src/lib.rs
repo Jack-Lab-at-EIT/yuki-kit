@@ -1,4 +1,4 @@
-//! 按行生成无量纲试验设计。每个输出值都是该因子的零基水平下标。
+//! 试验设计、非支配分层、方差分析与统计推断。设计矩阵的水平下标从零开始。
 //!
 //! ```
 //! use cae_doe::Design;
@@ -14,6 +14,11 @@
 //! assert_eq!(point.map(|i| [-1., 0., 1.][i]), [-1., 0.]);
 //! # Ok::<(), cae_doe::Error>(())
 //! ```
+
+pub mod anova;
+pub mod inference;
+pub mod orthogonal;
+pub mod pareto;
 
 /// 设计参数或取行错误。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

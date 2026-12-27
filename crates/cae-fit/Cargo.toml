@@ -1,6 +1,6 @@
 [package]
 name = "cae-fit"
-description = "Dense least squares, leverage scores and quadratic response surfaces"
+description = "Dense least squares, quadratic response surfaces and regression diagnostics"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -8,7 +8,12 @@ license.workspace = true
 repository.workspace = true
 publish = false
 build = false
-include = ["src/lib.rs", "src/qr.rs", "src/quadratic.rs"]
+include = [
+    "src/lib.rs",
+    "src/diagnostics.rs",
+    "src/qr.rs",
+    "src/quadratic.rs",
+]
 
 [lints]
 workspace = true

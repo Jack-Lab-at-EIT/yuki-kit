@@ -44,17 +44,7 @@ impl Hit {
                     return Err(Error::InvalidBracket);
                 }
                 let (a, b) = (read(before)?, read(after)?);
-                // 两端异号时差值可能溢出。其余情形从较近一端起算，保留端点值。
-                let delta = b - a;
-                Ok(if fraction == 0.5 {
-                    a.midpoint(b)
-                } else if !delta.is_finite() {
-                    a * (1. - fraction) + b * fraction
-                } else if fraction < 0.5 {
-                    delta.mul_add(fraction, a)
-                } else {
-                    (-delta).mul_add(1. - fraction, b)
-                })
+                Ok(crate::blend(a, b, fraction))
             }
         }
     }

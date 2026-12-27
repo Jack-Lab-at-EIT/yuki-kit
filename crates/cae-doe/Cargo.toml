@@ -1,6 +1,6 @@
 [package]
 name = "cae-doe"
-description = "Full factorial, face-centered composite and Box-Behnken experimental designs"
+description = "Factorial and orthogonal designs, Pareto ranking, ANOVA and F inference"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -8,7 +8,14 @@ license.workspace = true
 repository.workspace = true
 publish = false
 build = false
-include = ["src/lib.rs", "src/tests.rs"]
+include = [
+    "src/lib.rs",
+    "src/anova.rs",
+    "src/inference.rs",
+    "src/orthogonal.rs",
+    "src/pareto.rs",
+    "src/tests.rs",
+]
 
 [lints]
 workspace = true
