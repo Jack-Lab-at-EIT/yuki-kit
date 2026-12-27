@@ -258,15 +258,17 @@ fn measure(points: [Point; 4], cell: usize) -> Result<Metrics, MeshError> {
         .ok_or(MeshError::NumericRange)
 }
 
+// 质量指标通过有限性与严格正值检查，位模式的无符号序与数值序一致。
 fn distribution(values: &mut [f64]) -> QualityDistribution {
     let last = values.len() - 1;
+    let compare = |a: &f64, b: &f64| a.to_bits().cmp(&b.to_bits());
     let rank = |p| last / 100 * p + last % 100 * p / 100;
     // 中位秩把另外两个分位数限制在各自的分区。小样本的秩可以重合。
     let median_rank = rank(50);
-    let (lower, median, upper) = values.select_nth_unstable_by(median_rank, f64::total_cmp);
+    let (lower, median, upper) = values.select_nth_unstable_by(median_rank, compare);
     let median = *median;
     let (min, p05) = if rank(5) < median_rank {
-        let (first, percentile, _) = lower.select_nth_unstable_by(rank(5), f64::total_cmp);
+        let (first, percentile, _) = lower.select_nth_unstable_by(rank(5), compare);
         let percentile = *percentile;
         (first.iter().copied().fold(percentile, f64::min), percentile)
     } else {
@@ -274,7 +276,7 @@ fn distribution(values: &mut [f64]) -> QualityDistribution {
     };
     let (p95, max) = if rank(95) > median_rank {
         let (_, percentile, last) =
-            upper.select_nth_unstable_by(rank(95) - median_rank - 1, f64::total_cmp);
+            upper.select_nth_unstable_by(rank(95) - median_rank - 1, compare);
         let percentile = *percentile;
         (percentile, last.iter().copied().fold(percentile, f64::max))
     } else {

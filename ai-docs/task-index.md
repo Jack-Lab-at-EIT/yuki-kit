@@ -70,6 +70,12 @@
 | 064 | [网格路径建图与并行质量汇总](task/064-mesh-paths.md) | done | 063 |
 | 065 | [工作区并行计算检查](task/065-thread-budgets.md) | done | 064 |
 | 066 | [按工作量和内存分配线程](task/066-adaptive-threads.md) | done | 065 |
+| 067 | [交叉验证与直方图性能复测](task/067-fold-histogram.md) | done | 066 |
+| 068 | [分模块计算热点优化](task/068-module-hotspots.md) | done | 067 |
+| 069 | [曲线建表与同轴采样优化](task/069-curve-validation.md) | done | 068 |
+| 070 | [错位曲线与公共前缀](task/070-curve-prefix.md) | done | 069 |
+| 071 | [多模块热点复测](task/071-hotspot-sweep.md) | done | 070 |
+| 072 | [全工作区逐库性能复核](task/072-workspace-sweep.md) | done | 071 |
 
 ## 状态
 

@@ -2,6 +2,15 @@
 
 [性能优化指南](../standards/performance.md) · [五库性能测试](test-perf/suite.md) · [计时工具与开销](test-perf/README.md)
 
+## 热点对照
+
+- 试验设计与拟合 · [全因子方差分析](cae-doe/README.md#全因子方差分析的行编码)、[失拟检验](cae-fit/README.md#失拟检验的组内扫描)、[非支配前沿与分层](cae-doe/README.md#单目标前沿与低维分层)、[二水平正交表](cae-doe/README.md#二水平正交表平衡检查)、[QR 主元选择](cae-fit/README.md#qr-反射写回与主元选择)、[二次设计矩阵](cae-fit/README.md#二次设计矩阵分段写入)
+- 网格与物性 · [质量统计](cae-mesh/README.md#质量计算的归一化和选秩)、[正有限值检查](cae-material/README.md#正有限值检查)、[路径查询](cae-mesh/README.md#路径查询的堆排序键)、[三角面邻接](cae-mesh/README.md#三角面邻接的紧凑边索引)、[物性查表](cae-material/README.md#近似等距表的定位与分块校验)、[相邻区间核对](cae-material/README.md#偏移节点的相邻区间核对)
+- 后处理 · [时序阈值](cae-post/README.md#批量阈值的分块校验)、[分位数整数键](cae-post/README.md#有序样本与分位数整数键)、[稀疏重采样](cae-post/README.md#稀疏查询的曲线重采样)、[曲线建表与同轴对齐](cae-post/README.md#曲线建表与同轴对齐)、[错位曲线](cae-post/README.md#错位曲线的前缀复用)
+- 计时工具 · [统计合并](test-perf/README.md#统计合并的跨库内联)
+
+## 测量范围
+
 | 模块 | 测量范围 | 输入 |
 | --- | --- | --- |
 | [试验设计](cae-doe/README.md) | 试验点生成、正交表、非支配分层、方差分析与 F 上尾 | 15 至 32,768 行设计或响应数据 |
@@ -36,3 +45,7 @@
 - [交叉验证](cae-fit/README.md#交叉验证的工作量与缓冲区)按折数、训练量和额外数组大小分组。2,048 行、8 列、8 折，预算 8 时中位耗时降低约 40%。
 - [单元体积](cae-mesh/README.md#体积计算取消固定线程上限)在 998,250 个单元、预算 24 时耗时下降，196,608 个单元下反而增加。
 - [正交表](cae-doe/README.md#正交表线程预算复测)及[直方图](cae-post/README.md#直方图工作量与计数空间)都出现过增加线程后变慢的输入。调用方应按可用 CPU 和外层并发量设置预算，比较相同规模的中位数和尾部耗时。
+
+### 数值扫描与分箱
+
+以 `c10caa6` 为基线。[QR 输入扫描与交叉验证](cae-fit/README.md#qr-输入扫描与交叉验证)分开记录分解、求解、完整留出预测和非法输入的开销。[近似等距边界的直方图](cae-post/README.md#近似等距边界的直方图)比较十进制步长、局部错位与不等距分箱。两项均保留原线程预算。

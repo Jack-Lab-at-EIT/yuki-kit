@@ -129,8 +129,22 @@ struct Cell {
     response: Sum,
 }
 
-fn code(row: &[usize], levels: &[usize]) -> usize {
-    row.iter().zip(levels).fold(0, |id, (&x, &q)| id * q + x)
+// 首次扫描在编码时按列校验。纯误差复用已验证的输入，不保留逐行编码表。
+fn code<const CHECK: bool>(row: usize, xs: &[usize], levels: &[usize]) -> Result<usize, Error> {
+    if let [x] = xs {
+        if CHECK && *x >= levels[0] {
+            return Err(Error::InvalidEntry { row, column: 0 });
+        }
+        return Ok(*x);
+    }
+    let mut id = 0;
+    for (column, (&x, &q)) in xs.iter().zip(levels).enumerate() {
+        if CHECK && x >= q {
+            return Err(Error::InvalidEntry { row, column });
+        }
+        id = id * q + x;
+    }
+    Ok(id)
 }
 
 // 以最大偏差所在的二进制量级缩放，平方后再恢复量级。
@@ -208,15 +222,11 @@ pub fn analyze(levels: &[usize], matrix: &[usize], responses: &[f64]) -> Result<
     };
     let rows = matrix.chunks_exact(k).zip(responses);
     for (row, (xs, &y)) in rows.clone().enumerate() {
-        for (column, (&x, &q)) in xs.iter().zip(levels).enumerate() {
-            if x >= q {
-                return Err(Error::InvalidEntry { row, column });
-            }
-        }
+        let id = code::<true>(row, xs, levels)?;
         if !y.is_finite() {
             return Err(Error::NonFinite { row });
         }
-        let cell = &mut cells[code(xs, levels)];
+        let cell = &mut cells[id];
         if cell.count == repeats {
             return Err(Error::Unbalanced);
         }
@@ -238,8 +248,8 @@ pub fn analyze(levels: &[usize], matrix: &[usize], responses: &[f64]) -> Result<
     }
     let mut pure = Sum::default();
     if repeats > 1 {
-        for (xs, &y) in rows {
-            let cell = &cells[code(xs, levels)];
+        for (row, (xs, &y)) in rows.enumerate() {
+            let cell = &cells[code::<false>(row, xs, levels)?];
             let d = ((y - origin) - cell.response.high) - cell.response.low;
             let square = d * d;
             if d != 0. && !square.is_normal() {
@@ -401,6 +411,25 @@ mod tests {
         assert_eq!(r.main[0].effects, [-1., 1.]);
         assert_eq!(r.pure_error.ss, 4.);
         Ok(())
+    }
+
+    #[test]
+    fn mixed_radix_validation_precedes_response_and_balance() {
+        let mut matrix = [0, 0, 0].repeat(12);
+        let mut responses = [0.; 12];
+        responses[1] = f64::NAN;
+        matrix[4] = usize::MAX;
+        matrix[5] = 2;
+        assert_eq!(
+            analyze(&[2, 3, 2], &matrix, &responses).err(),
+            Some(Error::InvalidEntry { row: 1, column: 1 })
+        );
+        matrix[4] = 0;
+        matrix[5] = 0;
+        assert_eq!(
+            analyze(&[2, 3, 2], &matrix, &responses).err(),
+            Some(Error::NonFinite { row: 1 })
+        );
     }
 
     #[test]

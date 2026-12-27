@@ -96,6 +96,9 @@ pub fn first_reach_by<T>(
     target: f64,
     sample: impl FnMut(&T) -> Option<f64>,
 ) -> Result<Option<Hit>, Error> {
+    if !target.is_finite() {
+        return Err(Error::NonFiniteTarget { index: 0 });
+    }
     let mut output = None;
     scan(rows, &[target], sample, |hit| output = Some(hit))?;
     Ok(output)
@@ -115,20 +118,34 @@ pub fn first_reaches_by<T>(
     output
         .try_reserve_exact(targets.len())
         .map_err(|_| Error::Capacity)?;
+    validate_targets(targets)?;
     scan(rows, targets, sample, |hit| output.push(Some(hit)))?;
     // 命中项总是连续前缀，只需填充未达到的尾部。
     output.resize(targets.len(), None);
     Ok(output)
 }
 
-fn scan<T>(
-    rows: &[T],
-    targets: &[f64],
-    mut sample: impl FnMut(&T) -> Option<f64>,
-    mut emit: impl FnMut(Hit),
-) -> Result<(), Error> {
+fn validate_targets(targets: &[f64]) -> Result<(), Error> {
     let mut last = f64::NEG_INFINITY;
-    for (index, &target) in targets.iter().enumerate() {
+    // 非递减块只需检查首末值有限。失败时从块首按原顺序报告错误，短尾直接逐项检查。
+    let mut start = 0;
+    while targets.len() - start >= 32 {
+        let end = (start + 1024).min(targets.len());
+        let chunk = &targets[start..end];
+        if !chunk[0].is_finite()
+            || chunk[0] < last
+            || !targets[end - 1].is_finite()
+            || !chunk
+                .windows(2)
+                .fold(true, |ok, pair| ok & (pair[0] <= pair[1]))
+        {
+            break;
+        }
+        last = targets[end - 1];
+        start = end;
+    }
+    for (offset, &target) in targets[start..].iter().enumerate() {
+        let index = start + offset;
         if !target.is_finite() {
             return Err(Error::NonFiniteTarget { index });
         }
@@ -137,6 +154,16 @@ fn scan<T>(
         }
         last = target;
     }
+    Ok(())
+}
+
+// 调用方已校验目标，访问器只读取达到最后一个目标所需的信号前缀。
+fn scan<T>(
+    rows: &[T],
+    targets: &[f64],
+    mut sample: impl FnMut(&T) -> Option<f64>,
+    mut emit: impl FnMut(Hit),
+) -> Result<(), Error> {
     let mut pending = targets.iter().copied();
     let Some(mut target) = pending.next() else {
         return Ok(());
@@ -180,6 +207,30 @@ fn scan<T>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn target_blocks_validate_before_reading_rows() {
+        let mut targets = vec![0.; 2080];
+        let mut reads = 0;
+        let mut query = |ts: &[f64]| {
+            first_reaches_by(&[1.], ts, |&v| {
+                reads += 1;
+                Some(v)
+            })
+        };
+        targets[2048] = f64::INFINITY;
+        targets[2047] = f64::NEG_INFINITY;
+        targets[1024] = -1.;
+        assert_eq!(query(&targets), Err(Error::UnsortedTarget { index: 1024 }));
+        targets[1024] = 0.;
+        assert_eq!(query(&targets), Err(Error::NonFiniteTarget { index: 2047 }));
+        targets[2047] = 0.;
+        assert_eq!(query(&targets), Err(Error::NonFiniteTarget { index: 2048 }));
+        targets[2048] = 0.;
+        targets[2064] = f64::NAN;
+        assert_eq!(query(&targets), Err(Error::NonFiniteTarget { index: 2064 }));
+        assert_eq!(reads, 0);
+    }
 
     #[test]
     fn ordered_targets_share_a_scan_and_keep_source_rows() -> Result<(), Error> {

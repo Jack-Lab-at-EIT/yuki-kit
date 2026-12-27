@@ -63,8 +63,13 @@ impl std::error::Error for MaterialError {}
 // 该范围内 exp 的结果始终为正规有限数，范围外先在对数域合并系数。
 const DIRECT_EXP_LIMIT: f64 = 700.;
 
+// 正有限数的位模式连续，从最小正次正规数到最大有限数。
+fn positive(value: f64) -> bool {
+    value.to_bits().wrapping_sub(1) < f64::INFINITY.to_bits() - 1
+}
+
 fn check_state(temperature_k: f64, pressure_pa: f64) -> Result<(), MaterialError> {
-    if !temperature_k.is_finite() || temperature_k <= 0. {
+    if !positive(temperature_k) {
         return Err(MaterialError::InvalidInput("temperature_k"));
     }
     if !pressure_pa.is_finite() || pressure_pa < 0. {
@@ -74,7 +79,7 @@ fn check_state(temperature_k: f64, pressure_pa: f64) -> Result<(), MaterialError
 }
 
 fn positive_result(value: f64) -> Result<f64, MaterialError> {
-    if value.is_finite() && value > 0. {
+    if positive(value) {
         Ok(value)
     } else {
         Err(MaterialError::NumericRange)
@@ -90,10 +95,39 @@ fn parameter(name: &'static str, value: f64) -> Result<(), MaterialError> {
 }
 
 fn positive_parameter(name: &'static str, value: f64) -> Result<(), MaterialError> {
-    parameter(name, value)?;
-    if value > 0. {
+    if positive(value) {
         Ok(())
     } else {
         Err(MaterialError::InvalidParameter(name))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn positive_matches_finite_strict_order() {
+        let tiny = f64::from_bits(1);
+        for magnitude in [
+            0.,
+            tiny,
+            f64::MIN_POSITIVE.next_down(),
+            f64::MIN_POSITIVE,
+            1.,
+            f64::MAX,
+            f64::INFINITY,
+            f64::NAN,
+            f64::from_bits(0x7ff0_0000_0000_0001),
+        ] {
+            for x in [magnitude, -magnitude] {
+                assert_eq!(positive(x), x.is_finite() && x > 0.);
+            }
+        }
+        assert_eq!(
+            check_state(-0., -1.),
+            Err(MaterialError::InvalidInput("temperature_k"))
+        );
+        assert_eq!(check_state(tiny, -0.), Ok(()));
     }
 }

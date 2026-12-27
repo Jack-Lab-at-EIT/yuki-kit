@@ -25,6 +25,7 @@ pub struct Stats {
 
 impl Stats {
     /// 合并互不重复的样本。合并同一快照两次会重复计数。
+    #[inline]
     pub fn merge(&mut self, other: Self) {
         self.calls = self.calls.saturating_add(other.calls);
         self.total = self.total.saturating_add(other.total);
@@ -260,6 +261,28 @@ mod tests {
         };
         sample.merge(max);
         assert_eq!(sample, max);
+    }
+
+    #[test]
+    fn merging_saturates_calls_and_elapsed_time_independently() {
+        let mut count_limited = Stats {
+            calls: u64::MAX,
+            total: Duration::from_millis(750),
+        };
+        let mut time_limited = Stats {
+            calls: 1,
+            total: Duration::MAX,
+        };
+        let extra = Stats {
+            calls: 2,
+            total: Duration::from_millis(500),
+        };
+        count_limited.merge(extra);
+        time_limited.merge(extra);
+        assert_eq!(count_limited.calls, u64::MAX);
+        assert_eq!(count_limited.total, Duration::from_millis(1250));
+        assert_eq!(time_limited.calls, 3);
+        assert_eq!(time_limited.total, Duration::MAX);
     }
 
     #[test]

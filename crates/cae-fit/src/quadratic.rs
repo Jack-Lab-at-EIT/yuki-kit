@@ -23,14 +23,19 @@ pub fn term_count(factors: usize) -> Result<usize, Error> {
 
 #[inline]
 fn validate(factors: &[f64]) -> Result<(), Error> {
+    // 非零交叉项的绝对值介于对应的两个平方之间，统一检查平方即可。
+    // 非有限因素的平方也不是正规数，只有失败时才回查优先报告的非法下标。
+    if factors.chunks(1024).all(|block| {
+        block
+            .iter()
+            .fold(true, |ok, &x| ok & ((x == 0.) | (x * x).is_normal()))
+    }) {
+        return Ok(());
+    }
     if let Some(index) = factors.iter().position(|x| !x.is_finite()) {
         return Err(Error::NonFiniteFactor { index });
     }
-    // 非零交叉项的绝对值介于对应的两个平方之间，统一检查平方即可。
-    if factors.iter().any(|&x| x != 0. && !(x * x).is_normal()) {
-        return Err(Error::NumericRange);
-    }
-    Ok(())
+    Err(Error::NumericRange)
 }
 
 fn basis(factors: &[f64]) -> impl Iterator<Item = f64> + '_ {
@@ -81,8 +86,21 @@ pub fn design(factors: &[f64], width: usize) -> Result<Vec<f64>, Error> {
         .ok_or(Error::Capacity)?;
     validate(factors)?;
     let mut matrix = reserve(len)?;
-    for row in factors.chunks_exact(width) {
-        basis(row).for_each(|v| matrix.push(v));
+    let rows = factors.chunks_exact(width);
+    // 短行的分段开销超过复制收益，宽行按连续的线性项、平方项和交叉项批量写入。
+    if width < 4 {
+        for row in rows {
+            basis(row).for_each(|v| matrix.push(v));
+        }
+        return Ok(matrix);
+    }
+    for row in rows {
+        matrix.push(1.);
+        matrix.extend_from_slice(row);
+        matrix.extend(row.iter().map(|x| x * x));
+        for (i, &x) in row.iter().enumerate() {
+            matrix.extend(row[i + 1..].iter().map(|y| x * y));
+        }
     }
     Ok(matrix)
 }
@@ -116,6 +134,28 @@ mod tests {
     use super::*;
 
     #[test]
+    fn wide_rows_match_single_terms_and_keep_error_priority() -> Result<(), Error> {
+        for width in [3, 4, 5, 8, 17] {
+            let factors: Vec<_> = (0..3 * width)
+                .map(|i| if i % 5 == 0 { -0. } else { i as f64 - 9. })
+                .collect();
+            let matrix = design(&factors, width)?;
+            let cols = term_count(width)?;
+            assert_eq!(matrix.len(), 3 * cols);
+            for (row, input) in matrix.chunks_exact(cols).zip(factors.chunks_exact(width)) {
+                for (value, expected) in row.iter().zip(terms(input)?) {
+                    assert_eq!(value.to_bits(), expected.to_bits());
+                }
+            }
+        }
+        assert_eq!(
+            design(&[f64::MAX, 0., 1., 2., 3., f64::NAN, 4., 5.], 4),
+            Err(Error::NonFiniteFactor { index: 5 })
+        );
+        Ok(())
+    }
+
+    #[test]
     fn complete_basis_keeps_lexicographic_pairs() -> Result<(), Error> {
         // 无量纲整数因素，各项和点积均可精确表示。
         let factors = [2., -3., 5.];
@@ -147,6 +187,18 @@ mod tests {
             Err(Error::NonFiniteFactor { index: 3 })
         );
         Ok(())
+    }
+
+    #[test]
+    fn non_finite_factors_take_priority_across_blocks() {
+        let mut factors = vec![0.; 2049];
+        factors[0] = f64::MAX;
+        factors[1024] = f64::NAN;
+        factors[2048] = f64::INFINITY;
+        assert_eq!(
+            design(&factors, 1),
+            Err(Error::NonFiniteFactor { index: 1024 })
+        );
     }
 
     #[test]

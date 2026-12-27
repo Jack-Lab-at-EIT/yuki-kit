@@ -19,9 +19,11 @@ struct Step {
 
 impl Ord for Step {
     fn cmp(&self, other: &Self) -> Ordering {
+        // 距离由正长度累加，溢出时为正无穷。符号位恒为零，位序就是距离序。
         other
             .length
-            .total_cmp(&self.length)
+            .to_bits()
+            .cmp(&self.length.to_bits())
             .then_with(|| other.cell.cmp(&self.cell))
     }
 }

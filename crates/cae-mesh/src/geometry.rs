@@ -57,19 +57,24 @@ pub(super) fn checked_vertices<const N: usize>(
 }
 
 // 用同一尺度归一化三条边，避免有向体积随长度的三次方溢出。
+#[inline]
 pub(super) fn positive_edges(
     [o, a, b, c]: [Point; 4],
     cell: usize,
 ) -> Result<[Point; 3], MeshError> {
     let edges = [sub(a, o), sub(b, o), sub(c, o)];
-    let scale = edges.iter().flatten().map(|x| x.abs()).fold(0.0, f64::max);
+    let scale = edges.map(largest).into_iter().fold(0.0, f64::max);
     if !scale.is_finite() {
         return Err(MeshError::NumericRange);
     }
     if scale == 0.0 {
         return Err(MeshError::InvalidTet { cell });
     }
-    let [a, b, c] = edges.map(|edge| edge.map(|x| x / scale));
+    let [a, b, c] = if scale == 1. {
+        edges
+    } else {
+        edges.map(|edge| edge.map(|x| x / scale))
+    };
     let det = dot(a, cross(b, c));
     // 公共尺度除法可能让原本共面或反向的边产生正余量。接近消去时
     // 用原始边判向，区分几何无效与正向体积在质量计算中无法表示。
