@@ -61,6 +61,8 @@
 | 055 | [最小二乘与二次响应面](task/055-least-squares.md) | done | 无 |
 | 056 | [试验设计矩阵与 CI 按包检查](task/056-experimental-design.md) | done | 无 |
 | 057 | [CAE 热点性能优化](task/057-cae-performance.md) | done | 056 |
+| 058 | [配对标量误差统计](task/058-paired-errors.md) | done | 057 |
+| 059 | [后处理误差统计性能与结构复核](task/059-post-metrics-review.md) | done | 058 |
 
 ## 状态
 

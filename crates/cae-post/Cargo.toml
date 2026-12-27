@@ -1,6 +1,6 @@
 [package]
 name = "cae-post"
-description = "Displacement alignment, first threshold crossings and equivalent stress"
+description = "Displacement alignment, first threshold crossings, equivalent stress and paired error metrics"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -8,7 +8,7 @@ license.workspace = true
 repository.workspace = true
 publish = false
 build = false
-include = ["src/lib.rs", "src/alignment.rs", "src/alignment/rotation.rs", "src/history.rs", "src/stress.rs"]
+include = ["src/lib.rs", "src/alignment.rs", "src/alignment/rotation.rs", "src/history.rs", "src/metrics.rs", "src/stress.rs", "src/sum.rs"]
 
 [lints]
 workspace = true
