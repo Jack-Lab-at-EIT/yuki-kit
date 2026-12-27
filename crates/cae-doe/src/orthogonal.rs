@@ -133,7 +133,20 @@ fn fill_blocks(levels: usize, factors: usize, out: &mut [usize], workers: usize)
 }
 
 fn fill_rows(levels: usize, factors: usize, first: usize, out: &mut [usize]) {
-    for (offset, row) in out.chunks_exact_mut(factors).enumerate() {
+    // 前 k 个基坐标最多产生 (q^k−1)/(q−1) 列，只依赖行号的低 k 位。
+    // 任意分块从自己的起始行算满一个周期即可，块尾可能只剩部分周期。
+    let mut period = levels;
+    while period <= factors * (levels - 1) {
+        period *= levels;
+    }
+    // 大周期的复制可能比直接生成更慢，限制首个周期为 128 KiB。
+    const LOCAL: usize = 128 * 1024 / size_of::<usize>();
+    let mut filled = if period * factors <= LOCAL {
+        (period * factors).min(out.len())
+    } else {
+        out.len()
+    };
+    for (offset, row) in out[..filled].chunks_exact_mut(factors).enumerate() {
         let index = first + offset;
         if levels == 2 {
             // 列号加一即非零系数掩码。点积只需计算相交位数的奇偶性。
@@ -142,6 +155,18 @@ fn fill_rows(levels: usize, factors: usize, first: usize, out: &mut [usize]) {
             }
         } else {
             ternary_row(index, row);
+        }
+    }
+    // 先倍增短周期，随后固定复制源，避免大块复制读取冷数据。
+    while filled < out.len() && filled < LOCAL / 2 {
+        let count = filled.min(out.len() - filled);
+        out.copy_within(..count, filled);
+        filled += count;
+    }
+    if filled < out.len() {
+        let (periods, tail) = out.split_at_mut(filled);
+        for chunk in tail.chunks_mut(filled) {
+            chunk.copy_from_slice(&periods[..chunk.len()]);
         }
     }
 }
@@ -352,6 +377,24 @@ mod tests {
             fill_blocks(q, cols, &mut parallel, 10);
             assert_eq!(parallel, serial);
         }
+        Ok(())
+    }
+
+    #[test]
+    fn narrow_blocks_repeat_from_their_own_start() -> Result<(), Error> {
+        // 周期分别为 4 和 9，块起点和尾部都可能不对齐。
+        for (q, runs, cols) in [(2, 64, 3), (3, 243, 4)] {
+            let mut full = vec![0; runs * cols];
+            generate_into(q, cols, &mut full)?;
+            let mut blocks = vec![99; runs * cols];
+            fill_blocks(q, cols, &mut blocks, 3 + q);
+            assert_eq!(blocks, full);
+            check_balance(&blocks, &vec![q; cols])?;
+        }
+        // 三水平单列超过固定复制源长度，并以不完整周期结束。
+        let mut column = vec![99; 128 * 1024 / size_of::<usize>() - 2];
+        fill_rows(3, 1, 1, &mut column);
+        assert!(column.iter().enumerate().all(|(i, &x)| x == (i + 1) % 3));
         Ok(())
     }
 

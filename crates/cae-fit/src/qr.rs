@@ -82,13 +82,32 @@ fn reflect_columns<const PIVOT: bool>(v: &[f64], right: &mut [f64], rows: usize)
     best
 }
 
-// 清除符号后，位序等于非负数值序。仅当峰值为无穷或 NaN 时回查首个非法位置。
+// 对有限因子的绝对值位序检查开区间 (0, √MIN_POSITIVE)。
+// 两端同时减一，零回绕到最大整数，正负零都可通过。
+fn regular_magnitude(bits: u64) -> bool {
+    bits.wrapping_sub(1) >= f64::MIN_POSITIVE.sqrt().to_bits() - 1
+}
+
 fn peak_magnitude(values: &[f64]) -> Result<f64, usize> {
+    magnitude_range::<false>(values).map(|v| v.0)
+}
+
+// 清除符号后，位序等于非负数值序。响应同时检查投影因子的量级，
+// 设计矩阵只取峰值。仅当峰值为无穷或 NaN 时回查首个非法位置。
+fn magnitude_range<const CHECK: bool>(values: &[f64]) -> Result<(f64, bool), usize> {
+    let mut regular = true;
     // 限制非法输入的额外扫描范围，避免首项出错时仍读取整个矩阵。
     const BLOCK: usize = 1024;
     let mut peak = 0;
     for (block, chunk) in values.chunks(BLOCK).enumerate() {
-        let bits = chunk.iter().map(|x| x.abs().to_bits()).max().unwrap_or(0);
+        let mut bits = 0;
+        for x in chunk {
+            let u = x.abs().to_bits();
+            bits = bits.max(u);
+            if CHECK {
+                regular &= regular_magnitude(u);
+            }
+        }
         if bits >= f64::INFINITY.to_bits()
             && let Some(index) = chunk.iter().position(|x| !x.is_finite())
         {
@@ -96,15 +115,15 @@ fn peak_magnitude(values: &[f64]) -> Result<f64, usize> {
         }
         peak = peak.max(bits);
     }
-    Ok(f64::from_bits(peak))
+    Ok((f64::from_bits(peak), regular))
 }
 
 // 有限因子为零或绝对值至少为最小正规数的平方根时，两者相乘不会下溢。
 // 用按位与合并判定，避免为常见的全通过输入逐项跳转。
 fn regular_factors(values: &[f64]) -> bool {
-    values.iter().fold(true, |ok, &x| {
-        ok & ((x == 0.) | (x.abs() >= f64::MIN_POSITIVE.sqrt()))
-    })
+    values
+        .iter()
+        .fold(true, |ok, &x| ok & regular_magnitude(x.abs().to_bits()))
 }
 
 fn checked_dot(pairs: impl Iterator<Item = (f64, f64)>, divisor: f64) -> Result<f64, Error> {
@@ -255,8 +274,9 @@ impl LeastSquares {
         if response.len() != self.rows {
             return Err(Error::InvalidShape);
         }
-        let peak = peak_magnitude(response).map_err(|index| Error::NonFiniteResponse { index })?;
-        let regular = self.regular_q && regular_factors(response);
+        let (peak, regular_response) = magnitude_range::<true>(response)
+            .map_err(|index| Error::NonFiniteResponse { index })?;
+        let regular = self.regular_q && regular_response;
         let n = self.order.len();
         out.try_reserve_exact(n).map_err(|_| Error::Capacity)?;
         out.resize(n, 0.);
@@ -381,6 +401,30 @@ mod tests {
         let fit = LeastSquares::new(&[1.; 6], 1, 1e-12)?;
         assert_eq!(fit.solve(&bad), Err(Error::NonFiniteResponse { index: 3 }));
         Ok(())
+    }
+
+    #[test]
+    fn projection_range_keeps_zero_and_the_normal_product_threshold() {
+        let limit = f64::MIN_POSITIVE.sqrt();
+        for x in [
+            0.,
+            -0.,
+            f64::from_bits(1),
+            f64::MIN_POSITIVE,
+            limit.next_down(),
+            limit,
+            limit.next_up(),
+            f64::MAX,
+        ] {
+            let regular = x == 0. || x.abs() >= limit;
+            let mut response = [1.; 1025];
+            response[1024] = -x;
+            assert_eq!(
+                magnitude_range::<true>(&response),
+                Ok((x.abs().max(1.), regular))
+            );
+            assert_eq!(regular_factors(&response), regular);
+        }
     }
 
     #[test]

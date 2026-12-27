@@ -33,6 +33,10 @@ pub enum MaterialError {
     WlfDenominator,
     /// 表为空或两列长度不符合模型约定。
     TableLength { knots: usize, values: usize },
+    /// 批量查询的坐标与输出长度不同。
+    QueryLength { queries: usize, output: usize },
+    /// 批量查询的坐标非有限，携带首个无效坐标的零基下标。
+    InvalidQuery { index: usize },
     /// 该行的坐标非有限或没有严格递增。
     InvalidKnot { index: usize },
     /// 该行的物性值非有限。
@@ -51,6 +55,11 @@ impl fmt::Display for MaterialError {
                 f,
                 "invalid property table lengths ({knots} knots, {values} values)"
             ),
+            Self::QueryLength { queries, output } => write!(
+                f,
+                "invalid property query lengths ({queries} queries, {output} outputs)"
+            ),
+            Self::InvalidQuery { index } => write!(f, "invalid property query at row {index}"),
             Self::InvalidKnot { index } => write!(f, "invalid property knot at row {index}"),
             Self::InvalidValue { index } => write!(f, "invalid property value at row {index}"),
             Self::NumericRange => f.write_str("material calculation outside valid numeric range"),

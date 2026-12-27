@@ -123,6 +123,70 @@ impl<'a> SurfaceWeights<'a> {
         Ok(result)
     }
 
+    /// 将多个面字段投影到节点。输出按输入字段顺序排列，每个字段独立跳过非有限值。
+    /// 每列的结果与单独调用 [Self::average_to_points] 相同。空输入返回空列表。
+    /// 每两个字段可共用一次面积累加，除输出外最多使用每节点 32 字节的补偿和。
+    ///
+    /// # Errors
+    /// 按字段顺序报告首个 [Self::average_to_points] 错误，不返回部分结果。
+    pub fn average_fields_to_points(&self, fields: &[&[f64]]) -> Result<Vec<Vec<f64>>, MeshError> {
+        // 若节点多于所有面角，避免为大量孤立点同时分配两列补偿和。
+        let pairable =
+            !self.faces.is_empty() && self.point_count <= self.faces.len().saturating_mul(3);
+        let complete = |values: &&[f64]| {
+            // 分块检查，遇缺测时尽早退回逐列计算，保持各列的有效面积独立。
+            values.len() == self.faces.len()
+                && values
+                    .chunks(128)
+                    .all(|block| block.iter().fold(true, |ok, x| ok & x.is_finite()))
+        };
+        let mut result = Vec::with_capacity(fields.len());
+        for pair in fields.chunks(2) {
+            if let &[a, b] = pair
+                && pairable
+                && pair.iter().all(complete)
+            {
+                result.extend(self.project_pair(a, b)?);
+            } else {
+                for values in pair {
+                    result.push(self.average_to_points(values)?);
+                }
+            }
+        }
+        Ok(result)
+    }
+
+    fn project_pair(&self, a: &[f64], b: &[f64]) -> Result<[Vec<f64>; 2], MeshError> {
+        let mut totals = vec![0.; self.point_count];
+        for (face, &area) in self.faces.iter().zip(&self.areas) {
+            for &node in face {
+                totals[node as usize] += area;
+            }
+        }
+        let mut sums = vec![[FieldSum::default(); 2]; self.point_count];
+        for (((face, &area), &x), &y) in self.faces.iter().zip(&self.areas).zip(a).zip(b) {
+            for &node in face {
+                let i = node as usize;
+                let total = totals[i];
+                let factor = FieldSum::factor(area, total)?;
+                let [sx, sy] = &mut sums[i];
+                sx.add_scaled(x, area, total, factor);
+                sy.add_scaled(y, area, total, factor);
+            }
+        }
+        let mut other = vec![0.; self.point_count];
+        for ((weight, out), [sx, sy]) in totals.iter_mut().zip(&mut other).zip(sums.iter()) {
+            if *weight == 0. {
+                *weight = f64::NAN;
+                *out = f64::NAN;
+            } else {
+                *out = sy.value(*weight, 1.);
+                *weight = sx.value(*weight, 1.);
+            }
+        }
+        Ok([totals, other])
+    }
+
     /// 对逐节点线性标量场求面积平均。含非有限节点值的面整面跳过，无贡献时返回 None。
     ///
     /// # Errors
@@ -179,11 +243,19 @@ impl FieldSum {
         area * inverse * 0.125
     }
 
-    fn add(&mut self, value: f64, area: f64, total: f64) -> Result<(), MeshError> {
+    fn factor(area: f64, total: f64) -> Result<f64, MeshError> {
         if !total.is_finite() {
             return Err(MeshError::NumericRange);
         }
-        let factor = Self::normalized(area, total);
+        Ok(Self::normalized(area, total))
+    }
+
+    fn add(&mut self, value: f64, area: f64, total: f64) -> Result<(), MeshError> {
+        self.add_scaled(value, area, total, Self::factor(area, total)?);
+        Ok(())
+    }
+
+    fn add_scaled(&mut self, value: f64, area: f64, total: f64, factor: f64) {
         // 面积跨越数百个数量级时，先作比值可能下溢，但乘上场值后仍可表示。
         let (term, residual) = if factor < f64::MIN_POSITIVE {
             let product = area * value;
@@ -205,7 +277,6 @@ impl FieldSum {
         };
         self.correction += error + residual;
         self.sum = next;
-        Ok(())
     }
 
     fn value(self, total: f64, samples: f64) -> f64 {
@@ -322,6 +393,39 @@ mod tests {
     }
 
     #[test]
+    fn batched_fields_preserve_masks_order_and_rounding() -> Result<(), MeshError> {
+        let weights = SurfaceWeights::new(&POINTS, &FACES)?;
+        let fields: [&[f64]; 5] = [
+            &[f64::MAX, -f64::MAX],
+            &[2., 10.],
+            &[f64::NAN, 3.],
+            &[-1., f64::INFINITY],
+            &[0., -0.],
+        ];
+        assert!(weights.average_fields_to_points(&[])?.is_empty());
+        let batch = weights.average_fields_to_points(&fields)?;
+        assert_eq!(batch.len(), fields.len());
+        for (column, field) in batch.iter().zip(fields) {
+            let expected = weights.average_to_points(field)?;
+            assert_eq!(column.len(), expected.len());
+            assert!(
+                column
+                    .iter()
+                    .zip(expected)
+                    .all(|(a, b)| a.to_bits() == b.to_bits())
+            );
+        }
+        assert_eq!(
+            weights.average_fields_to_points(&[fields[0], &[]]),
+            Err(MeshError::FieldLength {
+                expected: 2,
+                actual: 0
+            })
+        );
+        Ok(())
+    }
+
+    #[test]
     fn invalid_geometry_and_field_lengths_are_located() -> Result<(), MeshError> {
         for face in [[0, 0, 1], [0, 1, 2]] {
             let mut points = POINTS;
@@ -393,6 +497,17 @@ mod tests {
         let faces = [[0, 1, 2], [0, 2, 1]];
         let weights = SurfaceWeights::new(&points, &faces)?;
         assert_eq!(weights.areas(), [f64::MAX; 2]);
+        // 前一列溢出优先于后一列长度错误，含缺测列则仅累计参与的面积。
+        for second in [&[1., 1.][..], &[]] {
+            assert_eq!(
+                weights.average_fields_to_points(&[&[0., 1.], second]),
+                Err(MeshError::NumericRange)
+            );
+        }
+        assert_eq!(
+            weights.average_fields_to_points(&[&[1., f64::NAN], &[f64::NAN, 2.]])?,
+            [vec![1.; 3], vec![2.; 3]]
+        );
         assert_eq!(weights.mean(&[1.; 3]), Err(MeshError::NumericRange));
         assert_eq!(
             weights.average_to_points(&[0., 1.]),

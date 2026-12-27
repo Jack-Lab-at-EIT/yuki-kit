@@ -4,6 +4,7 @@
 
 ## 热点对照
 
+- [共享面配对、多字段投影、批量查表、重复求解和正交表生成](batch-reuse.md)
 - [插值建表、边界与体积、面场投影和点云拟合](geometry-kernels.md)
 
 - 试验设计与拟合 · [跨折复用](cae-fit/README.md#跨折复用分解空间)、[稀疏分组](cae-fit/README.md#稀疏标识的高位分桶)、[三水平正交表](cae-doe/README.md#三水平正交表平衡检查)、[全因子方差分析](cae-doe/README.md#全因子方差分析的行编码)、[失拟检验](cae-fit/README.md#失拟检验的组内扫描)、[非支配前沿与分层](cae-doe/README.md#单目标前沿与低维分层)、[二水平正交表](cae-doe/README.md#二水平正交表平衡检查)、[QR 主元选择](cae-fit/README.md#qr-反射写回与主元选择)、[二次设计矩阵](cae-fit/README.md#二次设计矩阵分段写入)

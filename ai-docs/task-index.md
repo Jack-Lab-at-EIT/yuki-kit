@@ -80,6 +80,7 @@
 | 074 | [稀疏输入与区间查找复测](task/074-sparse-lookups.md) | done | 073 |
 | 075 | [多库热点并行复测](task/075-parallel-audit.md) | done | 074 |
 | 076 | [插值与几何计算性能复核](task/076-geometry-kernels.md) | done | 075 |
+| 077 | [批量计算与工作空间复用](task/077-batch-reuse.md) | done | 076 |
 
 ## 状态
 

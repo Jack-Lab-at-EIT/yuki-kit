@@ -57,16 +57,8 @@ impl<'a> PropertyTable<'a> {
                 inverse_step = inv;
             }
         }
-        // 按块归约有限性，限制物性列起始位置出错时的额外扫描。
-        const VALUE_BLOCK: usize = 1024;
-        for (block, chunk) in values.chunks(VALUE_BLOCK).enumerate() {
-            if !chunk.iter().fold(true, |ok, x| ok & x.is_finite())
-                && let Some(i) = chunk.iter().position(|v| !v.is_finite())
-            {
-                return Err(MaterialError::InvalidValue {
-                    index: block * VALUE_BLOCK + i,
-                });
-            }
+        if let Some(index) = first_non_finite(values) {
+            return Err(MaterialError::InvalidValue { index });
         }
         Ok(Self {
             knots,
@@ -104,18 +96,121 @@ impl<'a> PropertyTable<'a> {
         if !x.is_finite() {
             return Err(MaterialError::InvalidInput("x"));
         }
-        if self.values.len() == 1 {
-            return Ok(self.values[0]);
-        }
-        if x <= self.knots[0] {
-            return Ok(self.values[0]);
+        Ok(self.finite_value(x))
+    }
+
+    #[inline]
+    fn finite_value(&self, x: f64) -> f64 {
+        if self.values.len() == 1 || x <= self.knots[0] {
+            return self.values[0];
         }
         let last = self.knots.len() - 1;
         if x >= self.knots[last] {
-            return Ok(self.values[last]);
+            return self.values[last];
         }
         let right = self.locate(x);
-        Ok(self.sample(x, right))
+        self.sample(x, right)
+    }
+
+    /// 按输入顺序批量查询并写入等长输出，不分配堆内存。坐标可无序或重复。
+    /// 每个结果等同于单独调用 [Self::value]。允许空批次。
+    ///
+    /// # Errors
+    /// 先检查输出长度，再报告首个非有限查询坐标。失败时不修改输出。
+    #[inline]
+    pub fn values_into(&self, queries: &[f64], output: &mut [f64]) -> Result<(), MaterialError> {
+        if queries.len() != output.len() {
+            return Err(MaterialError::QueryLength {
+                queries: queries.len(),
+                output: output.len(),
+            });
+        }
+        if let Some(index) = first_non_finite(queries) {
+            return Err(MaterialError::InvalidQuery { index });
+        }
+        if self.values.len() == 1 {
+            output.fill(self.values[0]);
+        } else if self.inverse_step != 0. {
+            for (&x, y) in queries.iter().zip(output) {
+                *y = self.finite_value(x);
+            }
+        } else {
+            // 每块先尝试沿用附近的区间，第二次远跳时改用交错二分。
+            const BLOCK: usize = 128;
+            for (xs, ys) in queries.chunks(BLOCK).zip(output.chunks_mut(BLOCK)) {
+                self.irregular_batch(xs, ys);
+            }
+        }
+        Ok(())
+    }
+
+    fn irregular_batch(&self, queries: &[f64], output: &mut [f64]) {
+        let last = self.knots.len() - 1;
+        let mut right = 1;
+        let mut missed = false;
+        for (i, &x) in queries.iter().enumerate() {
+            if x <= self.knots[0] {
+                output[i] = self.values[0];
+                continue;
+            }
+            if x >= self.knots[last] {
+                output[i] = self.values[last];
+                continue;
+            }
+            // 表内坐标严格大于首节点且小于末节点，只有存在相邻区间时才访问它。
+            let nearby = if x > self.knots[right] {
+                (x <= self.knots[right + 1]).then_some(right + 1)
+            } else if x <= self.knots[right - 1] {
+                (x > self.knots[right - 2]).then_some(right - 1)
+            } else {
+                Some(right)
+            };
+            if let Some(next) = nearby {
+                right = next;
+            } else {
+                if missed {
+                    self.binary_batch(&queries[i..], &mut output[i..]);
+                    return;
+                }
+                missed = true;
+                right = self.knots.partition_point(|&k| k < x);
+            }
+            output[i] = self.sample(x, right);
+        }
+    }
+
+    fn binary_batch(&self, queries: &[f64], output: &mut [f64]) {
+        let (xs, tail) = queries.as_chunks::<4>();
+        let (ys, rest) = output.as_chunks_mut::<4>();
+        for (x, y) in xs.iter().zip(ys) {
+            // 远跳后若进入表外常量段，直接沿用单点的端点判断。
+            if x[0] <= self.knots[0] || x[0] >= self.knots[self.knots.len() - 1] {
+                for (&query, value) in x.iter().zip(y) {
+                    *value = self.finite_value(query);
+                }
+                continue;
+            }
+            let mut base = [0; 4];
+            // 首个不小于查询值的下标在 [base, base + size) 内，包含表外的 n。
+            // 四次二分共用步长，奇数长度时左侧保留一个额外候选。
+            let mut size = self.knots.len() + 1;
+            while size > 1 {
+                let half = size / 2;
+                for j in 0..4 {
+                    let mid = base[j] + half;
+                    if self.knots[mid - 1] < x[j] {
+                        base[j] = mid;
+                    }
+                }
+                size -= half;
+            }
+            for j in 0..4 {
+                y[j] = self.sample(x[j], base[j]);
+            }
+        }
+        for (&x, y) in tail.iter().zip(rest) {
+            *y = self.finite_value(x);
+        }
     }
 
     /// 按表内分段求梯形面积，表外按常量积分。交换上下限会改变符号。
@@ -259,6 +354,20 @@ impl<'a> PropertyTable<'a> {
     }
 }
 
+// 按块归约有限性，限制列起始位置出错时的额外扫描。
+#[inline]
+fn first_non_finite(values: &[f64]) -> Option<usize> {
+    const BLOCK: usize = 1024;
+    for (block, chunk) in values.chunks(BLOCK).enumerate() {
+        if !chunk.iter().fold(true, |ok, x| ok & x.is_finite())
+            && let Some(i) = chunk.iter().position(|x| !x.is_finite())
+        {
+            return Some(block * BLOCK + i);
+        }
+    }
+    None
+}
+
 // 已知 sum = a + b，先减去绝对值较大的项以恢复低位。
 fn roundoff(a: f64, b: f64, sum: f64) -> f64 {
     if a.abs() >= b.abs() {
@@ -271,6 +380,51 @@ fn roundoff(a: f64, b: f64, sum: f64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn batch_queries_preserve_scalar_bits_and_order() -> Result<(), MaterialError> {
+        let xs = [0., 1., 2., 3., 4., 5., 6., 100.];
+        let ys = [-0., -f64::MAX, f64::MAX, 3., 4., 5., 6., 7.];
+        // 先沿相邻区间往返，再远跳两次，覆盖四路查找、表外、重复及尾部。
+        let queries = [
+            0.5, 1.5, 1., 5., 1., 1., -1., 0., 101., 1.5, 3.5, 100., 5.5, 2.,
+        ];
+        for table in [
+            PropertyTable::new(&[], &ys[..1])?,
+            PropertyTable::new(&xs[..7], &ys[..7])?,
+            PropertyTable::new(&xs, &ys)?,
+        ] {
+            let mut out = [0.; 14];
+            table.values_into(&queries, &mut out)?;
+            for (x, y) in queries.into_iter().zip(out) {
+                assert_eq!(y.to_bits(), table.value(x)?.to_bits());
+            }
+            table.values_into(&[], &mut [])?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn invalid_queries_leave_output_untouched() -> Result<(), MaterialError> {
+        let table = PropertyTable::new(&[], &[7.])?;
+        let mut queries = [0.; 1027];
+        queries[1024] = f64::INFINITY;
+        queries[1026] = f64::NAN;
+        let mut out = [1.; 1027];
+        assert_eq!(
+            table.values_into(&queries, &mut out[..2]),
+            Err(MaterialError::QueryLength {
+                queries: 1027,
+                output: 2
+            })
+        );
+        assert_eq!(
+            table.values_into(&queries, &mut out),
+            Err(MaterialError::InvalidQuery { index: 1024 })
+        );
+        assert_eq!(out, [1.; 1027]);
+        Ok(())
+    }
 
     #[test]
     fn interval_lookup_includes_clamped_and_exact_endpoints() -> Result<(), MaterialError> {

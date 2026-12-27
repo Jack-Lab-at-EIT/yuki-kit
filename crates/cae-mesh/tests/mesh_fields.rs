@@ -92,3 +92,34 @@ fn equal_volumes_keep_the_first_cell_and_invalid_pairing_is_rejected() -> Result
     ));
     Ok(())
 }
+
+#[test]
+fn shared_faces_across_cell_blocks_keep_the_first_owner() -> Result<(), MeshError> {
+    // 分离的单位四面体之后追加一个与首单元共底的单元，跨段回查首个面。
+    let mut points = Vec::new();
+    let mut cells = Vec::new();
+    for i in 0..6144_u32 {
+        let x = f64::from(i) * 2.;
+        let a = i * 4;
+        points.extend([[x, 0., 0.], [x + 1., 0., 0.], [x, 1., 0.], [x, 0., 1.]]);
+        cells.push([a, a + 1, a + 2, a + 3]);
+    }
+    cells.push([0, 2, 1, points.len() as u32]);
+    points.push([0., 0., -1.]);
+    let faces = boundary_faces_by(&points, &cells, |c| *c)?;
+    assert_eq!(faces.len(), cells.len() * 4 - 2);
+    assert!(
+        faces
+            .iter()
+            .all(|f| !matches!(f.cell, 0 | 6144) || f.side != 3)
+    );
+    let labels = face_components_by(&points, &cells, |c| *c)?;
+    assert_eq!(labels[6144], labels[0]);
+    assert_ne!(labels[6143], labels[0]);
+    cells.push(cells[0]);
+    assert_eq!(
+        boundary_faces_by(&points, &cells, |c| *c),
+        Err(MeshError::InvalidIncidence { face: [1, 2, 3] })
+    );
+    Ok(())
+}

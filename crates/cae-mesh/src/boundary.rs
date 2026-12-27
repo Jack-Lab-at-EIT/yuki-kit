@@ -137,19 +137,35 @@ pub(crate) fn pair_faces<T>(
             owners.resize(owners.len() + chunk.len(), u32::MAX);
         }
     }
-    let mut faces = Vec::with_capacity(groups);
-    for group in 0..groups {
-        if group > 0 {
-            check_cancelled(&mut cancelled)?;
-        }
-        let mut table = HashMap::<FaceKey, Incidence>::new();
-        table
-            .try_reserve(distinct.div_ceil(groups))
-            .map_err(|_| MeshError::NumericRange)?;
-        faces.push(table);
-    }
+    let mut faces: Vec<HashMap<FaceKey, Incidence>> = Vec::with_capacity(groups);
+    let estimate = distinct.div_ceil(groups);
+    // 首段没有历史数据。仅当节点数为单元数的两到四倍时
+    // 以较多外表面估算首段，最大额外预留限制在一个单元段。
+    let first = if (capacity / 2..=capacity).contains(&points.len()) {
+        capacity
+    } else {
+        0
+    };
+    let mut next_group = 0;
     for (index, item) in cells.iter().enumerate() {
         checkpoint(index, &mut cancelled)?;
+        if index == next_group {
+            // 后续段参考上一段的不同面数，尾段至多按剩余面数上调。
+            let prior = faces
+                .last()
+                .map_or(first, HashMap::len)
+                .min((cells.len() - index).min(GROUP_CELLS) * 4);
+            let mut table = HashMap::new();
+            table
+                .try_reserve(estimate.max(prior))
+                .map_err(|_| MeshError::NumericRange)?;
+            faces.push(table);
+            next_group = if groups == 1 {
+                cells.len()
+            } else {
+                index + GROUP_CELLS
+            };
+        }
         let cell = nodes(item);
         validate(points, cell, index)?;
         for (side, face) in oriented_faces(cell).into_iter().enumerate() {
@@ -157,7 +173,7 @@ pub(crate) fn pair_faces<T>(
                 std::num::NonZeroUsize::new(index * 4 + side + 1).ok_or(MeshError::NumericRange)?,
             );
             let face_key = FaceKey::new(face);
-            let group = if let Some(owner) = owners.get_mut(face_key.0 as usize) {
+            let owner_group = if let Some(owner) = owners.get_mut(face_key.0 as usize) {
                 if *owner == u32::MAX {
                     *owner = (index / GROUP_CELLS) as u32;
                 }
@@ -165,7 +181,7 @@ pub(crate) fn pair_faces<T>(
             } else {
                 0
             };
-            match faces[group].entry(face_key) {
+            match faces[owner_group].entry(face_key) {
                 Entry::Vacant(entry) => {
                     entry.insert(Incidence(Some(current)));
                 }
@@ -201,12 +217,7 @@ fn collect_exterior<T, F>(
     if cells.is_empty() {
         return Err(MeshError::EmptyMesh);
     }
-    // 每个单元用四位记录尚未配对的面。先释放入射表，再顺序写出结果。
-    let mut masks = Vec::new();
-    masks
-        .try_reserve_exact(cells.len())
-        .map_err(|_| MeshError::NumericRange)?;
-    masks.resize(cells.len(), 0b1111_u8);
+    let capacity = cells.len().checked_mul(4).ok_or(MeshError::NumericRange)?;
     // 正向单元的四个节点互异。若至少两个编号超过此前最大值，
     // 任意面都含新节点。首次无法证明时，完整配对仍须包含此前所有面。
     let mut highest = None;
@@ -220,31 +231,45 @@ fn collect_exterior<T, F>(
         highest = cell.into_iter().max();
         checked += 1;
     }
-    let count = if checked == cells.len() {
-        cells.len().checked_mul(4).ok_or(MeshError::NumericRange)?
-    } else {
-        pair_faces(
-            points,
-            cells,
-            &nodes,
-            0,
-            || false,
-            |points, cell, index| {
-                if index < checked {
-                    Ok(())
-                } else {
-                    validate_cell(points, cell, index)
-                }
-            },
-            |_, a, b| {
-                for slot in [a, b] {
-                    masks[slot.cell()] &= !(1 << slot.side());
-                }
+    if checked == cells.len() {
+        let mut faces = Vec::new();
+        faces
+            .try_reserve_exact(capacity)
+            .map_err(|_| MeshError::NumericRange)?;
+        for (index, item) in cells.iter().enumerate() {
+            for (side, face) in oriented_faces(nodes(item)).into_iter().enumerate() {
+                faces.push(record(index, side, face));
+            }
+        }
+        return Ok(faces);
+    }
+    let mut masks = Vec::new();
+    // 每个单元用四位记录尚未配对的面。先释放入射表，再顺序写出结果。
+    masks
+        .try_reserve_exact(cells.len())
+        .map_err(|_| MeshError::NumericRange)?;
+    masks.resize(cells.len(), 0b1111_u8);
+    let count = pair_faces(
+        points,
+        cells,
+        &nodes,
+        0,
+        || false,
+        |points, cell, index| {
+            if index < checked {
                 Ok(())
-            },
-        )?
-        .count()
-    };
+            } else {
+                validate_cell(points, cell, index)
+            }
+        },
+        |_, a, b| {
+            for slot in [a, b] {
+                masks[slot.cell()] &= !(1 << slot.side());
+            }
+            Ok(())
+        },
+    )?
+    .count();
     let mut faces = Vec::with_capacity(count);
     for (cell, mask) in masks.into_iter().enumerate() {
         if mask == 0 {
