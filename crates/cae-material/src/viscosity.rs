@@ -31,6 +31,7 @@ impl CrossWlf {
     /// # Errors
     /// 温度不为正、压力或剪切速率为负、输入非有限、参数无效或数值越界时返回错误。
     /// A₂ + Δ 非正时返回 [MaterialError::WlfDenominator]。
+    #[inline]
     pub fn viscosity(
         &self,
         temperature_k: f64,
@@ -88,6 +89,7 @@ impl ModifiedCross {
     ///
     /// # Errors
     /// 温度不为正、压力或剪切速率为负、输入非有限、参数无效或数值越界时返回错误。
+    #[inline]
     pub fn viscosity(
         &self,
         temperature_k: f64,
@@ -111,6 +113,7 @@ impl ModifiedCross {
     }
 }
 
+#[inline]
 fn cross(scale: f64, exponent: f64, n: f64, tau: f64, rate: f64) -> Result<f64, MaterialError> {
     if !(n > 0. && n <= 1.) {
         return Err(MaterialError::InvalidParameter("n"));

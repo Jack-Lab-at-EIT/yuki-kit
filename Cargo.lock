@@ -12,6 +12,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "cae-doe"
+version = "0.1.0"
+
+[[package]]
 name = "cae-fit"
 version = "0.1.0"
 

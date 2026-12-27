@@ -40,6 +40,7 @@ jobs:
       packages_l1: ${{ steps.plan.outputs.packages_l1 }}
       packages_l2: ${{ steps.plan.outputs.packages_l2 }}
       miri: ${{ steps.plan.outputs.miri }}
+      miri_packages: ${{ steps.plan.outputs.miri_packages }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -183,4 +184,14 @@ jobs:
     steps:
       - *checkout
       - uses: Yuki-Nagori/yuki-kit/.github/actions/project-toolchain@87d4c45ce5175eebbee6415381dc9d94158e781b
-      - run: cargo ub-check
+      - name: Run Miri for affected libraries
+        shell: bash
+        env:
+          MIRI_PACKAGES: ${{ needs.scope.outputs.miri_packages }}
+        run: |
+          read -r -a packages <<< "$MIRI_PACKAGES"
+          if (( ${#packages[@]} == 0 )); then
+            echo "Missing Miri package selection" >&2
+            exit 1
+          fi
+          cargo ub-check "${packages[@]}"

@@ -44,6 +44,13 @@ impl<'a> PropertyTable<'a> {
         if self.values.len() == 1 {
             return Ok(self.values[0]);
         }
+        if x <= self.knots[0] {
+            return Ok(self.values[0]);
+        }
+        let last = self.knots.len() - 1;
+        if x >= self.knots[last] {
+            return Ok(self.values[last]);
+        }
         let right = self.knots.partition_point(|&k| k < x);
         Ok(self.sample(x, right))
     }
@@ -53,6 +60,7 @@ impl<'a> PropertyTable<'a> {
     ///
     /// # Errors
     /// 上下限非有限或分段面积、累积结果超出有限范围时返回错误。
+    #[inline]
     pub fn integral(&self, from: f64, to: f64) -> Result<f64, MaterialError> {
         if !from.is_finite() {
             return Err(MaterialError::InvalidInput("from"));
@@ -78,6 +86,10 @@ impl<'a> PropertyTable<'a> {
                 Err(MaterialError::NumericRange)
             };
         }
+        self.integrate_segments(from, to)
+    }
+
+    fn integrate_segments(&self, from: f64, to: f64) -> Result<f64, MaterialError> {
         let (low, high) = (from.min(to), from.max(to));
         let start = self.knots.partition_point(|&k| k < low);
         let end = self.knots.partition_point(|&k| k < high);
@@ -211,6 +223,17 @@ mod tests {
         assert_eq!(table.integral(500., 350.)?, -172_500.);
         assert_eq!(table.integral(250., 700.)?, 480_000.);
         assert_eq!(table.integral(400., 400.)?, 0.);
+        Ok(())
+    }
+
+    #[test]
+    fn endpoint_queries_preserve_original_signed_zeros() -> Result<(), MaterialError> {
+        let table = PropertyTable::new(&[-1., 0., 1.], &[-0., 1., 0.])?;
+        for x in [-f64::MAX, -1.] {
+            assert_eq!(table.value(x)?.to_bits(), (-0_f64).to_bits());
+            assert_eq!(table.value(-x)?.to_bits(), 0_f64.to_bits());
+        }
+        assert_eq!(table.value(0.)?, 1.);
         Ok(())
     }
 

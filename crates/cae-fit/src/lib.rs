@@ -68,17 +68,33 @@ fn reserve<T>(n: usize) -> Result<Vec<T>, Error> {
 }
 
 // 量级悬殊的项相消后，补回累加时被舍去的低位。
-fn compensated_sum(terms: impl Iterator<Item = f64>) -> f64 {
-    let mut sum = 0_f64;
-    let mut correction = 0.;
-    for term in terms {
+#[derive(Default)]
+struct CompensatedSum {
+    sum: f64,
+    correction: f64,
+}
+
+impl CompensatedSum {
+    fn add(&mut self, term: f64) {
+        let sum = self.sum;
         let next = sum + term;
-        correction += if sum.abs() >= term.abs() {
+        self.correction += if sum.abs() >= term.abs() {
             (sum - next) + term
         } else {
             (term - next) + sum
         };
-        sum = next;
+        self.sum = next;
     }
-    sum + correction
+
+    fn total(self) -> f64 {
+        self.sum + self.correction
+    }
+}
+
+fn compensated_sum(terms: impl Iterator<Item = f64>) -> f64 {
+    let mut sum = CompensatedSum::default();
+    for term in terms {
+        sum.add(term);
+    }
+    sum.total()
 }

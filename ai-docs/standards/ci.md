@@ -2,7 +2,7 @@
 
 [CI](../../.github/workflows/ci.yml) 在 PR 和 main 推送时使用 Ubuntu 24.04，纯 Markdown 或根目录 LICENSE 变更跳过。scope 只恢复 check 发布的 ci-check 依赖缓存。PR 在合并提交上运行 `cargo test-plan --ci --base <base-sha>`，基线无效时失败。main 和[每周诊断](../../.github/workflows/weekly.yml) 使用 `--ci --force-full`。
 
-- check 执行格式、分层、hooks 和 Linux 依赖审计。Clippy 对计划并集逐包运行。测试先并行验证 L1，再并行验证 L2。同层失败不取消兄弟作业。仅当 L1 成功或确实为空时才运行非空 L2。全量或存在受影响包时执行 Linux Miri。
+- check 执行格式、分层、hooks 和 Linux 依赖审计。Clippy 对计划并集逐包运行。测试先并行验证 L1，再并行验证 L2。同层失败不取消兄弟作业。仅当 L1 成功或确实为空时才运行非空 L2。Linux Miri 使用上游 `CiPolicy`，按受影响包与已登记库的交集决定是否运行。`miri_packages` 按登记顺序输出空格分隔的库名，单个作业共享一次 sysroot 准备。仅改 `xtask` 时跳过 Miri。公共输入、空差异和强制全量覆盖所有登记库。
 - 每周一 UTC 02:33（北京时间 10:33）和默认手动运行时，三平台分别执行上述格式、分层、hooks 和全量包矩阵，覆盖 Ubuntu 24.04、Windows 2025 和 macOS 26。手动选择 `native-assets` 时仅验证 LLVM 和 Qt 制品。
 - 本地先运行 `cargo test-plan` 与 `cargo verify-changed`。完整验证运行 `cargo quality`、`cargo ub-check` 和 `cargo dependency-audit`。交叉编译只作为编译证据。
 
