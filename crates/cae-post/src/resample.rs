@@ -14,7 +14,7 @@
 //! ```
 
 use crate::blend;
-use std::fmt;
+use std::{fmt, ops::Range};
 
 /// 输入或分配错误。下标从零开始。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -120,25 +120,48 @@ impl<'a> Curve<'a> {
             while self.x[right] < target {
                 right += 1;
             }
-            let value = if target == self.x[right] {
+            out.push(if target == self.x[right] {
                 self.y[right]
             } else {
-                interpolate(
-                    self.x[right - 1],
-                    self.x[right],
-                    self.y[right - 1],
-                    self.y[right],
-                    target,
-                )
-            };
-            out.push(value);
+                self.between_nodes(right, target)
+            });
             last = target;
         }
         Ok(out)
     }
 
-    fn between(&self, low: f64, high: f64) -> &[f64] {
-        &self.x[self.x.partition_point(|&x| x < low)..self.x.partition_point(|&x| x <= high)]
+    fn between_nodes(&self, right: usize, target: f64) -> f64 {
+        interpolate(
+            self.x[right - 1],
+            self.x[right],
+            self.y[right - 1],
+            self.y[right],
+            target,
+        )
+    }
+
+    // 并集已包含公共区间内的每个节点。命中时只需前进一步，其他查询必在相邻节点之间。
+    fn aligned_values(&self, range: Range<usize>, targets: &[f64]) -> Result<Vec<f64>, Error> {
+        let mut out = storage(targets.len())?;
+        // 节点严格递增，区间内的节点数与并集相同，说明这一列无需插值。
+        if range.len() == targets.len() {
+            out.extend_from_slice(&self.y[range]);
+            return Ok(out);
+        }
+        let mut right = range.start;
+        for &target in targets {
+            if target == self.x[right] {
+                out.push(self.y[right]);
+                right += 1;
+            } else {
+                out.push(self.between_nodes(right, target));
+            }
+        }
+        Ok(out)
+    }
+
+    fn between(&self, low: f64, high: f64) -> Range<usize> {
+        self.x.partition_point(|&x| x < low)..self.x.partition_point(|&x| x <= high)
     }
 }
 
@@ -220,8 +243,10 @@ pub fn align(left: Curve<'_>, right: Curve<'_>) -> Result<Aligned, Error> {
     if low > high {
         return Err(Error::NoOverlap);
     }
-    let mut a = left.between(low, high);
-    let mut b = right.between(low, high);
+    let left_range = left.between(low, high);
+    let right_range = right.between(low, high);
+    let mut a = &left.x[left_range.clone()];
+    let mut b = &right.x[right_range.clone()];
     let mut coordinates = storage(a.len() + b.len())?;
     while let (Some(&u), Some(&v)) = (a.first(), b.first()) {
         coordinates.push(u.min(v));
@@ -235,8 +260,8 @@ pub fn align(left: Curve<'_>, right: Curve<'_>) -> Result<Aligned, Error> {
     coordinates.extend_from_slice(a);
     coordinates.extend_from_slice(b);
     Ok(Aligned {
-        left: left.sample(&coordinates)?,
-        right: right.sample(&coordinates)?,
+        left: left.aligned_values(left_range, &coordinates)?,
+        right: right.aligned_values(right_range, &coordinates)?,
         coordinates,
     })
 }
@@ -271,6 +296,24 @@ mod tests {
         let next = Curve::new(&[4., 6.], &[0., 2.])?;
         assert_eq!(align(a, next)?.coordinates, [4.]);
         assert_eq!(align(one, next), Err(Error::NoOverlap));
+        Ok(())
+    }
+
+    #[test]
+    fn alignment_matches_sampling_with_clipped_dense_and_empty_ranges() -> Result<(), Error> {
+        let dense = Curve::new(&[-2., -1., 0., 1., 2.], &[4., 1., -0., 1., 4.])?;
+        let sparse = Curve::new(&[-10., 10.], &[-1., 1.])?;
+        let subset = Curve::new(&[-1., 1.], &[-0., 3.])?;
+        for (a, b) in [(dense, sparse), (subset, dense), (dense, dense)] {
+            let report = align(a, b)?;
+            for (curve, actual) in [(a, report.left), (b, report.right)] {
+                let expected = curve.sample(&report.coordinates)?;
+                assert_eq!(actual.len(), expected.len());
+                for (x, y) in actual.iter().zip(expected) {
+                    assert_eq!(x.to_bits(), y.to_bits());
+                }
+            }
+        }
         Ok(())
     }
 

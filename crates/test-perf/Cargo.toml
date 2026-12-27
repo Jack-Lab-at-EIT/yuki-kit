@@ -8,7 +8,7 @@ license.workspace = true
 repository.workspace = true
 publish = false
 build = false
-include = ["src/lib.rs", "examples/cae.rs", "examples/overhead.rs", "examples/contention.rs"]
+include = ["src/lib.rs", "examples/cae.rs", "examples/overhead.rs", "examples/contention.rs", "examples/timeline.rs"]
 
 [dev-dependencies]
 cae-doe = { path = "../cae-doe" }

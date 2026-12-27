@@ -10,6 +10,7 @@
 //! ```
 
 use std::cmp::Ordering;
+use std::collections::VecDeque;
 use std::fmt;
 
 /// 单个目标的优化方向。
@@ -179,6 +180,19 @@ fn classify(
         }
         return Ok(result);
     }
+    // 小表直接扫描更便宜，首层查询通常比完整分层更晚受益。
+    if let [_, dy, dz] = directions
+        && len >= if front_only { 512 } else { 128 }
+    {
+        rank_three(
+            values.as_chunks::<3>().0,
+            &order,
+            [*dy, *dz],
+            limit,
+            &mut result,
+        )?;
+        return Ok(result);
+    }
     // 每层用行号串成单链。重复点只保留一个代表，首层查询不存被支配点。
     let mut heads = reserve(limit)?;
     let mut previous = reserve(len)?;
@@ -223,6 +237,88 @@ fn classify(
     Ok(result)
 }
 
+fn rank_three(
+    rows: &[[f64; 3]],
+    order: &[usize],
+    [dy, dz]: [Direction; 2],
+    limit: usize,
+    result: &mut [usize],
+) -> Result<(), Error> {
+    let mut layers: Vec<Projection> = Vec::new();
+    for (position, &i) in order.iter().enumerate() {
+        let current = rows[i];
+        if position != 0 && current == rows[order[position - 1]] {
+            result[i] = result[order[position - 1]];
+            continue;
+        }
+        let point = [dy.key(current[1]), dz.key(current[2])];
+        let rank = match layers.split_last() {
+            None => 0,
+            Some((last, _)) if last.covers(point) => layers.len(),
+            Some((_, prefix)) => prefix.partition_point(|layer| layer.covers(point)),
+        };
+        result[i] = rank;
+        if rank < layers.len() {
+            layers[rank].insert(point)?;
+        } else if rank < limit {
+            layers.try_reserve(1).map_err(|_| Error::Capacity)?;
+            layers.push(Projection::One(point));
+        }
+    }
+    Ok(())
+}
+
+// 字典序保证前序行的首列不差。每层仅保存后两列的非支配投影，
+// 按 y 递增、z 递减排列。单点层直接存值，避免长支配链逐层分配。
+enum Projection {
+    One([f64; 2]),
+    Many(VecDeque<[f64; 2]>),
+}
+
+impl Projection {
+    fn covers(&self, [y, z]: [f64; 2]) -> bool {
+        match self {
+            Self::One(p) => p[0] <= y && p[1] <= z,
+            Self::Many(points) => {
+                let end = points.partition_point(|p| p[0] <= y);
+                end != 0 && points[end - 1][1] <= z
+            }
+        }
+    }
+    // 新点未被本层覆盖。它在投影上覆盖的旧点必定连续，移除不改变已输出的层号。
+    fn insert(&mut self, point: [f64; 2]) -> Result<(), Error> {
+        let [y, z] = point;
+        let points = match self {
+            Self::One(old) if y <= old[0] && z <= old[1] => {
+                *old = point;
+                return Ok(());
+            }
+            Self::One(old) => {
+                let mut pair = VecDeque::new();
+                pair.try_reserve(2).map_err(|_| Error::Capacity)?;
+                pair.extend(if y < old[0] {
+                    [point, *old]
+                } else {
+                    [*old, point]
+                });
+                *self = Self::Many(pair);
+                return Ok(());
+            }
+            Self::Many(v) => v,
+        };
+        let start = points.partition_point(|p| p[0] < y);
+        let remove = points.partition_point(|p| p[1] >= z) - start;
+        if remove == 0 {
+            points.try_reserve(1).map_err(|_| Error::Capacity)?;
+            points.insert(start, point);
+        } else {
+            points[start] = point;
+            points.drain(start + 1..start + remove);
+        }
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{Direction::*, *};
@@ -255,6 +351,52 @@ mod tests {
         ];
         assert_eq!(front(rows.as_flattened(), &d)?, [1, 4, 5]);
         assert_eq!(ranks(rows.as_flattened(), &d)?, [3, 0, 1, 2, 0, 0, 1, 4]);
+        Ok(())
+    }
+
+    #[test]
+    fn projected_layers_match_small_scan_with_ties() -> Result<(), Error> {
+        // 后两列包含相同坐标、反向坐标和一次覆盖多个旧投影的点。
+        let rows = [
+            [0., 1., 5.],
+            [1., 3., 3.],
+            [2., 2., 4.],
+            [3., 4., 2.],
+            [4., 2., 2.],
+            [5., 2., 2.],
+            [6., 1., 1.],
+            [6., 1., -0.],
+            [6., 1., 0.],
+            [7., 5., 6.],
+        ];
+        for mask in 0..8 {
+            let d = std::array::from_fn::<_, 3, _>(|i| {
+                if mask & (1 << i) == 0 {
+                    Minimize
+                } else {
+                    Maximize
+                }
+            });
+            let expected = ranks(rows.as_flattened(), &d)?;
+            let key = |i: usize| std::array::from_fn::<_, 3, _>(|k| d[k].key(rows[i][k]));
+            let mut order: Vec<_> = (0..rows.len()).collect();
+            order.sort_unstable_by(|&i, &j| key(i).partial_cmp(&key(j)).unwrap_or(Ordering::Equal));
+            let mut result = [0; 10];
+            rank_three(&rows, &order, [d[1], d[2]], rows.len(), &mut result)?;
+            assert_eq!(result.as_slice(), expected);
+            rank_three(&rows, &order, [d[1], d[2]], 1, &mut result)?;
+            assert_eq!(
+                result.as_slice(),
+                expected.iter().map(|&r| r.min(1)).collect::<Vec<_>>()
+            );
+        }
+        // 跨过两个公开入口的阈值。相同首列下按另两列排序，重复点须全部保留。
+        let mut many = [[1., 1., 1.]; 512];
+        many[511] = [1., 0., 0.];
+        assert_eq!(front(many.as_flattened(), &[Minimize; 3])?, [511]);
+        let result = ranks(many.as_flattened(), &[Minimize; 3])?;
+        assert!(result[..511].iter().all(|&r| r == 1));
+        assert_eq!(result[511], 0);
         Ok(())
     }
 

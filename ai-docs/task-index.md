@@ -66,6 +66,7 @@
 | 060 | [多目标、试验分析与统计计算](task/060-doe-statistics.md) | done | 059 |
 | 061 | [五库性能复核](task/061-cae-hotpaths.md) | done | 060 |
 | 062 | [作用域计时与五库性能测试](task/062-test-perf.md) | done | 061 |
+| 063 | [三目标分层检索优化](task/063-pareto-three-objectives.md) | done | 062 |
 
 ## 状态
 

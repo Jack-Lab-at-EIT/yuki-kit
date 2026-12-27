@@ -1,5 +1,7 @@
 # test-perf · 通用性能测试
 
+[性能优化指南](../standards/performance.md) · [时间线示例](../../crates/test-perf/examples/timeline.rs)
+
 [实现](../../crates/test-perf/src/lib.rs) 仅使用标准库。按阶段各建一个 `Timer`，在需要计时的代码前绑定守卫。把同一个计时器借给多个调用点可以归并统计。输出名称、展示和持久化由调用方决定。
 
 ```rust

@@ -182,11 +182,22 @@ fn timed<T>(n: NonZeroUsize, op: &mut impl FnMut() -> T) -> Duration {
 }
 
 fn summarize(iterations: NonZeroUsize, mut samples: [Duration; ROUNDS]) -> Report {
-    samples.sort_unstable();
-    let ns = |d: Duration| d.as_nanos() as f64 / iterations.get() as f64;
+    let idx = (95 * ROUNDS).div_ceil(100) - 1;
+    // 短批次的秒数均为零，只排序定长纳秒字段，避免反复比较和搬移整个 Duration。
+    let (median, p95) = if samples.iter().all(|s| s.as_secs() == 0) {
+        let mut nanos = samples.map(|s| s.subsec_nanos());
+        nanos.sort_unstable();
+        (nanos[ROUNDS / 2] as f64, nanos[idx] as f64)
+    } else {
+        samples.sort_unstable();
+        (
+            samples[ROUNDS / 2].as_nanos() as f64,
+            samples[idx].as_nanos() as f64,
+        )
+    };
     Report {
-        median_ns: ns(samples[ROUNDS / 2]),
-        p95_ns: ns(samples[(95 * ROUNDS).div_ceil(100) - 1]),
+        median_ns: median / iterations.get() as f64,
+        p95_ns: p95 / iterations.get() as f64,
     }
 }
 
@@ -274,6 +285,15 @@ mod tests {
             assert_eq!(timer.stats().calls, if enabled { 7 } else { 0 });
         }
         Ok(())
+    }
+
+    #[test]
+    fn long_batches_retain_whole_seconds() {
+        let mut samples = std::array::from_fn(|i| Duration::from_nanos(i as u64));
+        samples[0] = Duration::from_secs(1);
+        samples[1] = Duration::MAX;
+        let r = summarize(NonZeroUsize::MIN, samples);
+        assert_eq!((r.median_ns, r.p95_ns), (12., 1e9));
     }
 
     #[test]
