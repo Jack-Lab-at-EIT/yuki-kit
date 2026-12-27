@@ -23,7 +23,6 @@ impl<'a> PropertyTable<'a> {
                 values: values.len(),
             });
         }
-        const BLOCK: usize = 1024;
         let mut inverse_step = 0.;
         if knots.first().is_some_and(|x| !x.is_finite()) {
             return Err(MaterialError::InvalidKnot { index: 0 });
@@ -33,14 +32,20 @@ impl<'a> PropertyTable<'a> {
             let inv = last as f64 / (knots[last] - knots[0]);
             // 定位会核对相邻区间，允许节点偏离理想位置至多一个平均步长。
             let mut regular = inv.is_normal();
-            for (block, chunk) in knots[1..].chunks(BLOCK).enumerate() {
-                let start = block * BLOCK;
+            // 一旦某块偏移超限，后续块只检查坐标合法性。短块限制额外的位置估算。
+            const KNOT_BLOCK: usize = 128;
+            for (block, chunk) in knots[1..].chunks(KNOT_BLOCK).enumerate() {
+                let start = block * KNOT_BLOCK;
                 let mut pairs = knots[start..=start + chunk.len()].windows(2);
                 // 上一块末端已验证。只需确认这一块严格递增且末端有限。
                 let mut valid = knots[start + chunk.len()].is_finite();
-                for (i, w) in pairs.clone().enumerate() {
-                    valid &= w[1] > w[0];
-                    regular &= ((w[0] - knots[0]) * inv - (start + i) as f64).abs() <= 1.;
+                if regular {
+                    for (i, w) in pairs.clone().enumerate() {
+                        valid &= w[1] > w[0];
+                        regular &= ((w[0] - knots[0]) * inv - (start + i) as f64).abs() <= 1.;
+                    }
+                } else {
+                    valid &= pairs.clone().fold(true, |ok, w| ok & (w[1] > w[0]));
                 }
                 if !valid && let Some(i) = pairs.position(|w| !w[1].is_finite() || w[1] <= w[0]) {
                     return Err(MaterialError::InvalidKnot {
@@ -53,12 +58,13 @@ impl<'a> PropertyTable<'a> {
             }
         }
         // 按块归约有限性，限制物性列起始位置出错时的额外扫描。
-        for (block, chunk) in values.chunks(BLOCK).enumerate() {
+        const VALUE_BLOCK: usize = 1024;
+        for (block, chunk) in values.chunks(VALUE_BLOCK).enumerate() {
             if !chunk.iter().fold(true, |ok, x| ok & x.is_finite())
                 && let Some(i) = chunk.iter().position(|v| !v.is_finite())
             {
                 return Err(MaterialError::InvalidValue {
-                    index: block * BLOCK + i,
+                    index: block * VALUE_BLOCK + i,
                 });
             }
         }
@@ -354,6 +360,23 @@ mod tests {
             PropertyTable::new(&xs, &ys).err(),
             Some(MaterialError::InvalidKnot { index: 1028 })
         );
+    }
+
+    #[test]
+    fn irregular_knots_still_check_later_blocks_before_values() -> Result<(), MaterialError> {
+        let mut xs = std::array::from_fn::<_, 259, _>(|i| (i * i) as f64);
+        let mut ys = xs;
+        let table = PropertyTable::new(&xs, &ys)?;
+        assert_eq!(table.value(40_001.)?, 40_001.);
+        ys[0] = f64::NAN;
+        for index in [258, 256, 129, 128] {
+            xs[index] = xs[index - 1];
+            assert_eq!(
+                PropertyTable::new(&xs, &ys).err(),
+                Some(MaterialError::InvalidKnot { index })
+            );
+        }
+        Ok(())
     }
 
     #[test]

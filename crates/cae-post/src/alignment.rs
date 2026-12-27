@@ -222,7 +222,8 @@ fn solve(
     for (p, u, w) in samples.map(offsets) {
         let x = sub(p, center);
         let change = sub(u, shift);
-        let y = finite(std::array::from_fn(|i| (x[i] + change[i]) / sy))?;
+        // 每个分量都进入平方和，非有限值由循环后的 bound 检查统一报告。
+        let y = std::array::from_fn(|i| (x[i] + change[i]) / sy);
         let x = x.map(|v| v / sx);
         spread.add_normalized(w * dot(x, x));
         deformed_spread.add_normalized(w * dot(y, y));
@@ -402,6 +403,24 @@ mod tests {
             Some(Error::Degenerate)
         );
         Ok(())
+    }
+
+    #[test]
+    fn centered_difference_overflow_is_reported() {
+        // 参考侧保持有限，只有负向位移减去正均值时溢出。
+        let points = [[0.; 3], [1., 0., 0.], [0., 1., 0.], [0., 0., 1.]];
+        let shifts = [
+            [0.; 3],
+            [f64::MAX, 0., 0.],
+            [-f64::MAX, 0., 0.],
+            [f64::MAX, 0., 0.],
+        ];
+        for weights in [None, Some(&[1.; 4][..])] {
+            assert_eq!(
+                fit(&points, &shifts, weights, Mode::Similarity).err(),
+                Some(Error::NumericRange)
+            );
+        }
     }
 
     #[test]

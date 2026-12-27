@@ -198,27 +198,53 @@ fn collect_exterior<T, F>(
     nodes: impl Fn(&T) -> Tet,
     record: impl Fn(usize, usize, Face) -> F,
 ) -> Result<Vec<F>, MeshError> {
+    if cells.is_empty() {
+        return Err(MeshError::EmptyMesh);
+    }
     // 每个单元用四位记录尚未配对的面。先释放入射表，再顺序写出结果。
     let mut masks = Vec::new();
     masks
         .try_reserve_exact(cells.len())
         .map_err(|_| MeshError::NumericRange)?;
     masks.resize(cells.len(), 0b1111_u8);
-    let count = pair_faces(
-        points,
-        cells,
-        &nodes,
-        0,
-        || false,
-        validate_cell,
-        |_, a, b| {
-            for slot in [a, b] {
-                masks[slot.cell()] &= !(1 << slot.side());
-            }
-            Ok(())
-        },
-    )?
-    .count();
+    // 正向单元的四个节点互异。若至少两个编号超过此前最大值，
+    // 任意面都含新节点。首次无法证明时，完整配对仍须包含此前所有面。
+    let mut highest = None;
+    let mut checked = 0;
+    for (index, item) in cells.iter().enumerate() {
+        let cell = nodes(item);
+        if highest.is_some_and(|limit| cell.iter().filter(|&&id| id > limit).count() < 2) {
+            break;
+        }
+        validate_cell(points, cell, index)?;
+        highest = cell.into_iter().max();
+        checked += 1;
+    }
+    let count = if checked == cells.len() {
+        cells.len().checked_mul(4).ok_or(MeshError::NumericRange)?
+    } else {
+        pair_faces(
+            points,
+            cells,
+            &nodes,
+            0,
+            || false,
+            |points, cell, index| {
+                if index < checked {
+                    Ok(())
+                } else {
+                    validate_cell(points, cell, index)
+                }
+            },
+            |_, a, b| {
+                for slot in [a, b] {
+                    masks[slot.cell()] &= !(1 << slot.side());
+                }
+                Ok(())
+            },
+        )?
+        .count()
+    };
     let mut faces = Vec::with_capacity(count);
     for (cell, mask) in masks.into_iter().enumerate() {
         if mask == 0 {
@@ -355,6 +381,32 @@ mod tests {
             orient_boundary_by(&POINTS, &CELLS[..1], &repeated, |cell| *cell, |_| [1, 2, 3]),
             Err(MeshError::InvalidBoundary { triangle: 1 })
         );
+    }
+
+    #[test]
+    fn new_node_pairs_allow_shared_edges_but_a_late_face_still_pairs() -> Result<(), MeshError> {
+        // 第二个单元只共享 x 轴上的边，第三个单元与首个单元共享底面。
+        let mut points = POINTS.to_vec();
+        points.extend([[0., -1., 0.], [0., 0., -1.]]);
+        let cells = [CELLS[0], [0, 1, 6, 7], CELLS[1]];
+        let separate = boundary_faces_by(&points, &cells[..2], |c| *c)?;
+        assert_eq!(separate.len(), 8);
+        for (index, face) in separate.iter().enumerate() {
+            assert_eq!((face.cell, face.side), (index / 4, index % 4));
+            assert_eq!(face.nodes, oriented_faces(cells[face.cell])[face.side]);
+        }
+        let paired = boundary_faces_by(&points, &cells, |c| *c)?;
+        assert_eq!(paired.len(), 10);
+        assert!(paired.iter().all(|f| f.cell == 1 || f.side != 3));
+        assert_eq!(
+            boundary_faces(&points, &[cells[0], cells[1], cells[0]]),
+            Err(MeshError::InvalidIncidence { face: [1, 2, 3] })
+        );
+        assert_eq!(
+            boundary_faces(&points, &[cells[0], [0, 1, 7, 6]]),
+            Err(MeshError::InvalidTet { cell: 1 })
+        );
+        Ok(())
     }
 
     #[test]

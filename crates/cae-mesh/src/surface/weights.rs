@@ -171,7 +171,12 @@ struct FieldSum {
 
 impl FieldSum {
     fn normalized(area: f64, total: f64) -> f64 {
-        area / binary_scale(binary_exponent(total)) * 0.125
+        // 正规二次幂的倒数仍能精确表示。最大指数对应次正规倒数。
+        let inverse = match binary_exponent(total) {
+            1023 => f64::MIN_POSITIVE * 0.5,
+            exponent => binary_scale(-exponent),
+        };
+        area * inverse * 0.125
     }
 
     fn add(&mut self, value: f64, area: f64, total: f64) -> Result<(), MeshError> {
@@ -365,6 +370,20 @@ mod tests {
         assert_eq!(&projected[..4], &[large; 4]);
         assert_eq!(weights.mean(&[large; 5])?, Some(large));
         assert_eq!(weights.mean(&[1e18, 3., -1e18, -1e18, 0.])?, Some(1.));
+        Ok(())
+    }
+
+    #[test]
+    fn extreme_area_scales_preserve_constant_fields() -> Result<(), MeshError> {
+        // XY 平面的直角三角形，底长 2，面积等于高。覆盖次正规面积及次正规倒数。
+        let faces = [[0, 1, 2]];
+        for height in [f64::from_bits(1), f64::MIN_POSITIVE, f64::MAX] {
+            let points = [[0.; 3], [2., 0., 0.], [0., height, 0.]];
+            let weights = SurfaceWeights::new(&points, &faces)?;
+            assert_eq!(weights.areas(), [height]);
+            assert_eq!(weights.average_to_points(&[-2.])?, [-2.; 3]);
+            assert_eq!(weights.mean(&[-2.; 3])?, Some(-2.));
+        }
         Ok(())
     }
 

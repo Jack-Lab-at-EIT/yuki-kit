@@ -32,6 +32,7 @@ pub(super) fn norm(a: Point) -> f64 {
     scale * dot(unit, unit).sqrt()
 }
 
+#[inline]
 pub(super) fn vertices(points: &[Point], cell: Tet, index: usize) -> Result<[Point; 4], MeshError> {
     checked_vertices(points, cell, |node| MeshError::MissingNode {
         cell: index,
@@ -95,6 +96,7 @@ pub(super) fn validate_cell(points: &[Point], cell: Tet, index: usize) -> Result
     cell_determinant(vertices(points, cell, index)?, index).map(|_| ())
 }
 
+#[inline]
 pub(super) fn cell_determinant(
     [origin, a, b, c]: [Point; 4],
     cell: usize,
@@ -139,6 +141,7 @@ pub(super) fn rescale(mut value: f64, mut exponent: i32) -> f64 {
 }
 
 // 返回行列式的有效值与二进制指数。仅判断方向时可以忽略指数。
+#[inline]
 fn scaled_determinant(original: [Point; 3]) -> Result<(f64, i32), MeshError> {
     // 常用尺度下直接计算。所有三次积都不会溢出，且判定界限为正规数。
     // 上界取最大边分量的三次方，覆盖按轴归一化时三个二次幂的乘积。
