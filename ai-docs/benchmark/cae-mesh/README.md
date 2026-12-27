@@ -1,5 +1,9 @@
 # cae-mesh 基准结果
 
+[三角面场投影与面积分摊](surface-projection.md)
+
+[四面体单元体积与分块](cell-volumes.md) · [四面体外边界分项计时](boundary-costs.md)
+
 [查看截面与质量计算优化](section-optimization.md)
 
 **位图将稀疏截面的峰值内存降低了 30.53 MiB**，中位耗时相差不到 1 ms。密集截面需要保存 300 万个交点和 100 万个三角形，峰值内存降低了 5.50 MiB。

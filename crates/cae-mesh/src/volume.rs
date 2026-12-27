@@ -76,6 +76,7 @@ fn volume_threads(cells: usize, budget: NonZeroUsize) -> usize {
     budget.get().min((cells / 4096).max(1))
 }
 
+#[inline]
 fn cell_volume(points: &[Point], nodes: Tet, cell: usize) -> Result<f64, MeshError> {
     let det = determinant(vertices(points, nodes, cell)?, cell)?;
     restore_volume(det, cell)
@@ -143,6 +144,10 @@ fn determinant(corners: [Point; 4], cell: usize) -> Result<(f64, i32), MeshError
 }
 
 fn restore_volume((mut det, mut exponent): (f64, i32), cell: usize) -> Result<f64, MeshError> {
+    // 无需还原尺度且有限行列式除以六仍为正规数时，省去按二次幂缩放。
+    if exponent == 0 && det >= 8. * f64::MIN_POSITIVE && det.is_finite() {
+        return Ok(det / 6.);
+    }
     // 将尺度拆成可表示的二次幂。先放大极小行列式，避免先除以六损失低位。
     if det < 8. * f64::MIN_POSITIVE {
         det *= binary_scale(54);
@@ -239,6 +244,47 @@ mod tests {
         let tiny = cell_volumes_by(&axes(f64::from_bits(6), 1., 1.), &[CELL], |t| *t)?;
         assert_eq!(tiny[0], f64::from_bits(1));
         Ok(())
+    }
+
+    #[test]
+    fn near_coplanar_volume_preserves_one_ulp_across_scales() -> Result<(), MeshError> {
+        // 行列式为 s³ × EPSILON。缩放和高度差均为二次幂，除以六前可精确表示。
+        for shift in [-300, 0, 300] {
+            let s = binary_scale(shift);
+            let points = [
+                [0.; 3],
+                [s, 0., 0.],
+                [0., s, s],
+                [s, s, s.next_up()],
+                [s, s, s],
+                [s, s, s.next_down()],
+            ];
+            assert_eq!(
+                cell_volumes_by(&points, &[CELL], |t| *t)?,
+                [binary_scale(3 * shift - 52) / 6.]
+            );
+            for node in [4, 5] {
+                assert_eq!(
+                    cell_volumes_by(&points, &[CELL, [0, 1, 2, node]], |t| *t),
+                    Err(MeshError::InvalidTet { cell: 1 })
+                );
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn unscaled_volume_checks_the_normal_cutoff_and_range() {
+        let cutoff = 8. * f64::MIN_POSITIVE;
+        for det in [cutoff.next_down(), cutoff, cutoff.next_up(), f64::MAX] {
+            assert_eq!(restore_volume((det, 0), 7), Ok(det / 6.));
+        }
+        for det in [f64::INFINITY, f64::NAN, f64::from_bits(1)] {
+            assert_eq!(
+                restore_volume((det, 0), 7),
+                Err(MeshError::VolumeNumericRange { cell: 7 })
+            );
+        }
     }
 
     #[test]

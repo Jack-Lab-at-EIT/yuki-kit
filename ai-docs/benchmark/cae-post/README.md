@@ -1,5 +1,7 @@
 # 结果后处理基准
 
+[加权相似拟合与残差输出](weighted-alignment.md)
+
 2026-12-27，macOS arm64，Rust 1.101.0。比较[任务 054](../../task/054-postprocessing.md) 中初版和优化后实现，单位为每个输入点、采样行或张量的平均纳秒数。
 
 | 操作 | 初版 ns | 优化后 ns |

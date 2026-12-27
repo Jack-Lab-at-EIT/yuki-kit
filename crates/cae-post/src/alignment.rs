@@ -89,6 +89,7 @@ impl Fit {
     ///
     /// # Errors
     /// 单点输入非有限时返回 [Error::InvalidSample]（编号 0），计算越界时返回 [Error::NumericRange]。
+    #[inline]
     pub fn residual(
         &self,
         point: Vector,
@@ -113,9 +114,11 @@ impl Fit {
     }
 }
 
+#[inline]
 fn dot(a: Vector, b: Vector) -> f64 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
+#[inline]
 fn sub(a: Vector, b: Vector) -> Vector {
     std::array::from_fn(|i| a[i] - b[i])
 }
@@ -157,19 +160,23 @@ pub fn fit(
         return solve(samples.map(|(p, u)| (p, u, 1.)), None, mode);
     };
     let weighted = samples.zip(weights).map(|((p, u), &w)| (p, u, w));
-    let mut anchor = ([0.; 3], [0.; 3], 0.);
+    // 扫描时只保留首个最大权重的下标，结束后一次取出两组三维坐标。
+    let mut peak = 0_f64;
+    let mut peak_index = 0;
     for (i, (p, u, w)) in weighted.clone().enumerate() {
         check_sample(p, u, i)?;
         if !w.is_finite() || w < 0. {
             return Err(Error::InvalidWeight { index: i });
         }
-        if w > anchor.2 {
-            anchor = (p, u, w);
+        if w > peak {
+            peak_index = i;
+            peak = w;
         }
     }
-    if anchor.2 == 0. {
+    if peak == 0. {
         return Err(Error::Degenerate);
     }
+    let anchor = (points[peak_index], displacements[peak_index], peak);
     solve(weighted.filter(|&(_, _, w)| w > 0.), Some(anchor), mode)
 }
 
@@ -302,6 +309,56 @@ mod tests {
             close(motion.residual(p, u, Frame::Reference)?, [bend, 0., 0.]);
         }
         Ok(())
+    }
+
+    #[test]
+    fn weighted_bending_is_orthogonal_on_each_layer() -> Result<(), Error> {
+        // 每层四点权重相同，xy 与常量和三个坐标分别正交。两层权重不同，
+        // 再加一个零权重观测点，其位移不影响解，但仍能计算该点的残差。
+        let points: [Vector; 9] = std::array::from_fn(|i| {
+            if i == 8 {
+                [0.; 3]
+            } else {
+                [1, 2, 4].map(|mask| if i & mask == 0 { -1. } else { 1. })
+            }
+        });
+        let weights = [1., 1., 1., 1., 3., 3., 3., 3., 0.];
+        let mut shifts =
+            points.map(|[x, y, z]| [3. - 2. * y - x, 2. * x - y - 2. + 0.125 * x * y, z + 4.]);
+        shifts[8] = [3., 6., 4.];
+        let motion = fit(&points, &shifts, Some(&weights), Mode::Similarity)?;
+        assert!((motion.scale() - 2.).abs() < 1e-12);
+        for (point, shift) in points.into_iter().zip(shifts) {
+            let bend = if point == [0.; 3] {
+                8.
+            } else {
+                0.125 * point[0] * point[1]
+            };
+            close(
+                motion.residual(point, shift, Frame::Reference)?,
+                [bend, 0., 0.],
+            );
+            close(
+                motion.residual(point, shift, Frame::Deformed)?,
+                [0., bend, 0.],
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn weighted_validation_preserves_first_error_before_solving() {
+        let mut points = [[0.; 3]; 3];
+        points[1][2] = f64::NAN;
+        let error =
+            |weights: [f64; 3]| fit(&points, &[[0.; 3]; 3], Some(&weights), Mode::Similarity).err();
+        assert_eq!(
+            error([-1., 0., 1.]),
+            Some(Error::InvalidWeight { index: 0 })
+        );
+        for weights in [[0.; 3], [1., -1., 2.], [1., 0., -1.]] {
+            assert_eq!(error(weights), Some(Error::InvalidSample { index: 1 }));
+        }
     }
 
     #[test]

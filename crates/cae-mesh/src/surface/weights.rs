@@ -71,12 +71,15 @@ impl<'a> SurfaceWeights<'a> {
             if share == 0. {
                 return Err(MeshError::NumericRange);
             }
+            // 三个角的错误相同，合并检查避免每次累加后都分支。
+            let mut valid = true;
             for &node in face {
                 let amount = &mut shares[node as usize];
                 *amount += share;
-                if !amount.is_finite() {
-                    return Err(MeshError::NumericRange);
-                }
+                valid &= amount.is_finite();
+            }
+            if !valid {
+                return Err(MeshError::NumericRange);
             }
         }
         Ok(shares)
@@ -107,9 +110,17 @@ impl<'a> SurfaceWeights<'a> {
         }
         let mut sums = vec![FieldSum::default(); self.point_count];
         for ((face, &area), &value) in valid {
-            for &node in face {
-                let i = node as usize;
-                sums[i].add(value, area, result[i])?;
+            let ids = face.map(|i| i as usize);
+            let [a, b, c] = ids.map(|i| result[i]);
+            if same_scale(a, b, c) {
+                let term = FieldSum::product(value, area, a, FieldSum::factor(area, a)?);
+                for i in ids {
+                    sums[i].accumulate(term);
+                }
+            } else {
+                for i in ids {
+                    sums[i].add(value, area, result[i])?;
+                }
             }
         }
         // 体网格常有大量内部点，仅在有贡献时读取对应的补偿和。
@@ -165,13 +176,24 @@ impl<'a> SurfaceWeights<'a> {
         }
         let mut sums = vec![[FieldSum::default(); 2]; self.point_count];
         for (((face, &area), &x), &y) in self.faces.iter().zip(&self.areas).zip(a).zip(b) {
-            for &node in face {
-                let i = node as usize;
-                let total = totals[i];
-                let factor = FieldSum::factor(area, total)?;
-                let [sx, sy] = &mut sums[i];
-                sx.add_scaled(x, area, total, factor);
-                sy.add_scaled(y, area, total, factor);
+            let ids = face.map(|i| i as usize);
+            let [ta, tb, tc] = ids.map(|i| totals[i]);
+            if same_scale(ta, tb, tc) {
+                let factor = FieldSum::factor(area, ta)?;
+                let left = FieldSum::product(x, area, ta, factor);
+                let right = FieldSum::product(y, area, ta, factor);
+                for i in ids {
+                    sums[i][0].accumulate(left);
+                    sums[i][1].accumulate(right);
+                }
+            } else {
+                for i in ids {
+                    let total = totals[i];
+                    let factor = FieldSum::factor(area, total)?;
+                    let [sx, sy] = &mut sums[i];
+                    sx.add_scaled(x, area, total, factor);
+                    sy.add_scaled(y, area, total, factor);
+                }
             }
         }
         let mut other = vec![0.; self.point_count];
@@ -217,6 +239,12 @@ impl<'a> SurfaceWeights<'a> {
     }
 }
 
+// 入射总面积为正，归一化只取其二进制指数。三者高 12 位相同即可共用
+// 乘积和余项，最后仍按各自总面积求值。全为无穷时由 factor 报错。
+fn same_scale(a: f64, b: f64, c: f64) -> bool {
+    ((a.to_bits() ^ b.to_bits()) | (a.to_bits() ^ c.to_bits())) >> 52 == 0
+}
+
 fn check_length(expected: usize, actual: usize) -> Result<(), MeshError> {
     if expected == actual {
         Ok(())
@@ -256,8 +284,12 @@ impl FieldSum {
     }
 
     fn add_scaled(&mut self, value: f64, area: f64, total: f64, factor: f64) {
+        self.accumulate(Self::product(value, area, total, factor));
+    }
+
+    fn product(value: f64, area: f64, total: f64, factor: f64) -> (f64, f64) {
         // 面积跨越数百个数量级时，先作比值可能下溢，但乘上场值后仍可表示。
-        let (term, residual) = if factor < f64::MIN_POSITIVE {
+        if factor < f64::MIN_POSITIVE {
             let product = area * value;
             let term = if product.is_finite() {
                 Self::normalized(product, total)
@@ -268,7 +300,10 @@ impl FieldSum {
         } else {
             let term = value * factor;
             (term, value.mul_add(factor, -term))
-        };
+        }
+    }
+
+    fn accumulate(&mut self, (term, residual): (f64, f64)) {
         let next = self.sum + term;
         let error = if self.sum.abs() >= term.abs() {
             (self.sum - next) + term
@@ -349,6 +384,56 @@ mod tests {
         assert_eq!(&values[..4], &[8., 8., 2., 10.]);
         assert!(values[4].is_nan());
         assert_eq!(weights.mean(&[0., 0., 6., 30., 42.])?, Some(8.));
+        Ok(())
+    }
+
+    #[test]
+    fn shared_exponent_preserves_each_nodes_denominator() -> Result<(), MeshError> {
+        // 首面面积为 1，三个角分别另接面积 1、1.5、2 的面。
+        // 三个总面积的二进制指数相同，但除数不同。
+        let points = [
+            [0.; 3],
+            [2., 0., 0.],
+            [0., 1., 0.],
+            [-2., 0., 0.],
+            [0., -1., 0.],
+            [2., 3., 0.],
+            [2., 0., 1.],
+            [0., 1., 2.],
+            [2., 1., 0.],
+        ];
+        let faces = [[0, 1, 2], [0, 3, 4], [1, 5, 6], [2, 7, 8]];
+        let weights = SurfaceWeights::new(&points, &faces)?;
+        let field = [30., 0., 0., 0.];
+        let other = [-15., 0., 0., 0.];
+        let single = weights.average_to_points(&field)?;
+        assert_eq!(&single[..3], &[15., 12., 10.]);
+        let batch = weights.average_fields_to_points(&[&field, &other])?;
+        assert_eq!(batch[0], single);
+        assert_eq!(&batch[1][..3], &[-7.5, -6., -5.]);
+
+        // 放大三个附面，使首面的因子为次正规数 2⁻¹⁰²⁴。
+        // 总面积舍入为 s、1.5s、1.75s，首面场值 s 的贡献仍可表示。
+        let s = binary_scale(1021);
+        let mut large = points;
+        large[4][1] = -s;
+        large[6][2] = s;
+        large[7][2] = 1.75 * s;
+        let weights = SurfaceWeights::new(&large, &faces)?;
+        let field = [s, 0., 0., 0.];
+        let expected = [1., 2. / 3., 4. / 7.];
+        assert_eq!(&weights.average_to_points(&field)?[..3], &expected);
+        let batch = weights.average_fields_to_points(&[&other, &field])?;
+        assert_eq!(&batch[1][..3], &expected);
+        Ok(())
+    }
+
+    #[test]
+    fn repeated_large_faces_overflow_point_shares() -> Result<(), MeshError> {
+        let points = [[0.; 3], [f64::MAX, 0., 0.], [0., 2., 0.]];
+        let faces = [[0, 1, 2]; 4];
+        let weights = SurfaceWeights::new(&points, &faces)?;
+        assert_eq!(weights.point_areas(), Err(MeshError::NumericRange));
         Ok(())
     }
 
