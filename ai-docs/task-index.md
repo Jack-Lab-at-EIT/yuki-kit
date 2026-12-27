@@ -81,6 +81,10 @@
 | 075 | [多库热点并行复测](task/075-parallel-audit.md) | done | 074 |
 | 076 | [插值与几何计算性能复核](task/076-geometry-kernels.md) | done | 075 |
 | 077 | [批量计算与工作空间复用](task/077-batch-reuse.md) | done | 076 |
+| 078 | [四面体外边界分项计时](task/078-boundary-costs.md) | done | 077 |
+| 079 | [四面体体积计算与分块复测](task/079-cell-volumes.md) | done | 078 |
+| 080 | [加权相似拟合与残差输出](task/080-weighted-alignment.md) | done | 079 |
+| 081 | [三角面场投影与面积计算](task/081-surface-projection.md) | done | 080 |
 
 ## 状态
 

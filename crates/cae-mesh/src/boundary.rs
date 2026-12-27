@@ -207,6 +207,91 @@ pub(crate) fn pair_faces<T>(
     })
 }
 
+// 仅独立提取需要掩码，不必保留可供后续任意查找的入射表。
+// 以最小节点为链头，环移后的另两个节点同时记录面键和绕序。
+fn pair_local<T>(
+    points: &[Point],
+    cells: &[T],
+    nodes: &impl Fn(&T) -> Tet,
+    checked: &mut usize,
+    masks: &mut [u8],
+) -> Result<Option<usize>, MeshError> {
+    struct Link {
+        edge: [u32; 2],
+        slot: u32,
+        next: u32,
+    }
+    // 槽从零开始。总入射数不超过 u32::MAX 时，最大值可标记链尾和已配对槽。
+    const NONE: u32 = u32::MAX;
+    let capacity = cells.len() * 4;
+    if capacity > NONE as usize || points.len() > capacity {
+        return Ok(None);
+    }
+    // 链头总数不超过入射面数。节点密集时按另外两点的对称异或再分桶，
+    // 避免节点重编号让同一节点下的大量面反复互查。
+    let bits = (capacity / points.len().max(1)).ilog2().min(4);
+    let size = points.len() << bits;
+    let mut heads = Vec::new();
+    let mut links: Vec<Link> = Vec::new();
+    if heads.try_reserve_exact(size).is_err() || links.try_reserve_exact(capacity).is_err() {
+        return Ok(None);
+    }
+    heads.resize(size, NONE);
+    // 每个入射面允许检查四条记录。最多结转 32768 次，吸收局部拥挤，
+    // 同时限制持续碰撞的总成本和长前缀后的额外查找。
+    let mut budget = 0_usize;
+    let mut count = capacity;
+    for (index, item) in cells.iter().enumerate() {
+        let cell = nodes(item);
+        if index >= *checked {
+            validate_cell(points, cell, index)?;
+            *checked = index + 1;
+        }
+        'face: for (side, face) in oriented_faces(cell).into_iter().enumerate() {
+            let [a, b, c] = face;
+            let (head, edge) = if a < b && a < c {
+                (a, [b, c])
+            } else if b < c {
+                (b, [c, a])
+            } else {
+                (c, [a, b])
+            };
+            let bucket = ((edge[0] ^ edge[1]) as usize) & ((1 << bits) - 1);
+            let first = &mut heads[((head as usize) << bits) | bucket];
+            let mut cursor = *first;
+            budget = (budget + 4).min(32768);
+            while cursor != NONE {
+                if budget == 0 {
+                    // 从头重新配对，已校验前缀仍有效。
+                    masks.fill(0b1111);
+                    return Ok(None);
+                }
+                budget -= 1;
+                let link = &mut links[cursor as usize];
+                if link.edge == edge || link.edge == [edge[1], edge[0]] {
+                    if link.slot == NONE || link.edge == edge {
+                        return Err(MeshError::InvalidIncidence { face: key(face) });
+                    }
+                    let previous = link.slot as usize;
+                    link.slot = NONE;
+                    masks[previous / 4] &= !(1 << (previous % 4));
+                    masks[index] &= !(1 << side);
+                    count -= 2;
+                    continue 'face;
+                }
+                cursor = link.next;
+            }
+            links.push(Link {
+                edge,
+                slot: (index * 4 + side) as u32,
+                next: *first,
+            });
+            *first = (links.len() - 1) as u32;
+        }
+    }
+    Ok(Some(count))
+}
+
 // 直接生成调用方需要的记录，按节点键排序的接口无需为来源信息分配空间。
 fn collect_exterior<T, F>(
     points: &[Point],
@@ -249,27 +334,31 @@ fn collect_exterior<T, F>(
         .try_reserve_exact(cells.len())
         .map_err(|_| MeshError::NumericRange)?;
     masks.resize(cells.len(), 0b1111_u8);
-    let count = pair_faces(
-        points,
-        cells,
-        &nodes,
-        0,
-        || false,
-        |points, cell, index| {
-            if index < checked {
+    let count = if let Some(count) = pair_local(points, cells, &nodes, &mut checked, &mut masks)? {
+        count
+    } else {
+        pair_faces(
+            points,
+            cells,
+            &nodes,
+            0,
+            || false,
+            |points, cell, index| {
+                if index < checked {
+                    Ok(())
+                } else {
+                    validate_cell(points, cell, index)
+                }
+            },
+            |_, a, b| {
+                for slot in [a, b] {
+                    masks[slot.cell()] &= !(1 << slot.side());
+                }
                 Ok(())
-            } else {
-                validate_cell(points, cell, index)
-            }
-        },
-        |_, a, b| {
-            for slot in [a, b] {
-                masks[slot.cell()] &= !(1 << slot.side());
-            }
-            Ok(())
-        },
-    )?
-    .count();
+            },
+        )?
+        .count()
+    };
     let mut faces = Vec::with_capacity(count);
     for (cell, mask) in masks.into_iter().enumerate() {
         if mask == 0 {

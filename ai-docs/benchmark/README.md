@@ -4,6 +4,10 @@
 
 ## 热点对照
 
+- [三角面场投影与面积分摊](cae-mesh/surface-projection.md)
+- [加权相似拟合与残差输出](cae-post/weighted-alignment.md)
+- [四面体单元体积与分块](cae-mesh/cell-volumes.md)
+- [四面体外边界分项计时](cae-mesh/boundary-costs.md)
 - [共享面配对、多字段投影、批量查表、重复求解和正交表生成](batch-reuse.md)
 - [插值建表、边界与体积、面场投影和点云拟合](geometry-kernels.md)
 
