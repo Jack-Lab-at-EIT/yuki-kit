@@ -673,6 +673,14 @@ mod tests {
         }
     }
 
+    // 两次独立正交化的 hypot 末位可能不同。块序另用整数区间精确检查。
+    fn close_motion(a: Fit, b: Fit) {
+        for (left, right) in a.rotation().into_iter().zip(b.rotation()) {
+            close(left, right);
+        }
+        assert!((a.scale() - b.scale()).abs() < 1e-12);
+    }
+
     #[test]
     fn block_cancellation_preserves_serial_overflow() -> Result<(), Error> {
         let n = Plan::BLOCK * 3;
@@ -686,10 +694,7 @@ mod tests {
             |p: &[Vector]| fit_with_threads(p, &u, None, Mode::Similarity, NonZeroUsize::MAX);
         p[1][0] = -a;
         p[Plan::BLOCK + 1][0] = a;
-        assert_eq!(
-            solve(&p)?.rotation(),
-            fit(&p, &u, None, Mode::Similarity)?.rotation()
-        );
+        close_motion(solve(&p)?, fit(&p, &u, None, Mode::Similarity)?);
         p[1][0] = a;
         p[Plan::BLOCK + 1][0] = -a;
         assert_eq!(
@@ -724,18 +729,20 @@ mod tests {
         let serial = fit(&p, &u, Some(&w), Mode::Similarity)?;
         let two = solve(&u, Some(&w), 2)?;
         let many = solve(&u, Some(&w), usize::MAX)?;
-        assert_eq!(two.rotation(), many.rotation());
-        assert_eq!(two.scale(), many.scale());
+        close_motion(two, many);
         let batch = two.residuals(&p, &u, Frame::Deformed)?;
         for ((&x, &v), r) in p.iter().zip(&u).zip(batch) {
             close(r, serial.residual(x, v, Frame::Deformed)?);
-            assert_eq!(r, many.residual(x, v, Frame::Deformed)?);
+            close(r, many.residual(x, v, Frame::Deformed)?);
+            assert_eq!(
+                r.map(f64::to_bits),
+                two.residual(x, v, Frame::Deformed)?.map(f64::to_bits)
+            );
         }
         w.fill(1.);
         let implicit = solve(&u, None, 3)?;
         let explicit = solve(&u, Some(&w), 2)?;
-        assert_eq!(implicit.rotation(), explicit.rotation());
-        assert_eq!(implicit.scale(), explicit.scale());
+        close_motion(implicit, explicit);
         let index = 2 * Plan::BLOCK + 1;
         u[index][1] = f64::NAN;
         assert_eq!(

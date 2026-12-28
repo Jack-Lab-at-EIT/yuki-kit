@@ -22,3 +22,4 @@ macOS arm64、Rust 1.101.0。以 d2d7433 为基线，两个版本用 rustc -O �
 
 - `cargo test-plan` 选中三个库及 cae-bench。按改动范围执行 `cargo test --locked --release --lib`，cae-post 对齐与补偿 20 项、cae-material 表 21 项、cae-mesh 面场 19 项通过。三个库 `cargo clippy --locked --lib --tests` 通过。
 - 复核中发现分块可能改变极值累加的溢出结果，已按坐标和位移的上界回退串行。覆盖双向抵消、分块首错、启动失败后的剩余区间及不等长尾块。评审模型未知，推理强度 medium。
+- Miri 首次运行在两次独立正交化的精确相等断言失败。改按既有 1e-12 容差核对两次求解，同一解的标量与批量残差逐位核对，块序用整数区间核对。两项 Release 与 nightly-2026-11-19 Miri 定向复跑通过。
