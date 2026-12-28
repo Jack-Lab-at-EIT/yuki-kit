@@ -75,6 +75,56 @@ pub struct Fit {
 }
 
 impl Fit {
+    #[inline]
+    fn residual_vector(&self, point: Vector, displacement: Vector, frame: Frame) -> Vector {
+        let x = sub(sub(point, self.anchor), self.center);
+        let u = sub(sub(displacement, self.anchor_shift), self.shift);
+        // 直接求 (sR − I)x，不把微小的位移加到远离原点的坐标上。
+        let rest: Vector = std::array::from_fn(|i| u[i] - dot(self.correction[i], x));
+        match frame {
+            Frame::Deformed => rest,
+            Frame::Reference => std::array::from_fn(|i| dot(self.rotation.map(|row| row[i]), rest)),
+        }
+    }
+
+    /// 按输入顺序扣除整体运动。允许空切片，观测点无需参与拟合。
+    ///
+    /// # Errors
+    /// 两个切片不等长时返回 [Error::LengthMismatch]。按首个失败点报告
+    /// [Error::InvalidSample]（切片内的编号）或 [Error::NumericRange]，不返回部分结果。
+    #[inline]
+    pub fn residuals(
+        &self,
+        points: &[Vector],
+        displacements: &[Vector],
+        frame: Frame,
+    ) -> Result<Vec<Vector>, Error> {
+        if points.len() != displacements.len() {
+            return Err(Error::LengthMismatch);
+        }
+        // 已知输出长度。正常路径连续写出，失败时才定位第一个非有限结果。
+        let mut invalid = false;
+        let output: Vec<_> = points
+            .iter()
+            .zip(displacements)
+            .map(|(&p, &u)| {
+                let v = self.residual_vector(p, u, frame);
+                invalid |= !v.into_iter().all(f64::is_finite);
+                v
+            })
+            .collect();
+        if invalid {
+            if let Some(i) = output
+                .iter()
+                .position(|v| !v.iter().copied().all(f64::is_finite))
+            {
+                check_sample(points[i], displacements[i], i)?;
+            }
+            return Err(Error::NumericRange);
+        }
+        Ok(output)
+    }
+
     /// 从参考方向到变形方向的正旋转，按行存放。
     pub fn rotation(&self) -> [Vector; 3] {
         self.rotation
@@ -96,14 +146,7 @@ impl Fit {
         displacement: Vector,
         frame: Frame,
     ) -> Result<Vector, Error> {
-        let x = sub(sub(point, self.anchor), self.center);
-        let u = sub(sub(displacement, self.anchor_shift), self.shift);
-        // 直接求 (sR − I)x，不把微小的位移加到远离原点的坐标上。
-        let rest: Vector = std::array::from_fn(|i| u[i] - dot(self.correction[i], x));
-        let result = match frame {
-            Frame::Deformed => rest,
-            Frame::Reference => std::array::from_fn(|i| dot(self.rotation.map(|row| row[i]), rest)),
-        };
+        let result = self.residual_vector(point, displacement, frame);
         // 所有输入分量都参与残差计算，非有限输入会传递到结果。
         if result.into_iter().all(f64::is_finite) {
             Ok(result)
@@ -373,6 +416,14 @@ mod tests {
         shifts[8] = [3., 6., 4.];
         let motion = fit(&points, &shifts, Some(&weights), Mode::Similarity)?;
         assert!((motion.scale() - 2.).abs() < 1e-12);
+        for frame in [Frame::Reference, Frame::Deformed] {
+            let batch = motion.residuals(&points, &shifts, frame)?;
+            assert_eq!(batch.len(), points.len());
+            for (i, v) in batch.into_iter().enumerate() {
+                let expected = motion.residual(points[i], shifts[i], frame)?;
+                assert_eq!(v.map(f64::to_bits), expected.map(f64::to_bits));
+            }
+        }
         for (point, shift) in points.into_iter().zip(shifts) {
             let bend = if point == [0.; 3] {
                 8.
@@ -492,6 +543,38 @@ mod tests {
                 Some(Error::Degenerate)
             );
         }
+    }
+
+    #[test]
+    fn batch_residuals_report_the_first_failed_observation() -> Result<(), Error> {
+        let p = [[0.; 3], [1., 0., 0.], [0., 1., 0.], [0., 0., 1.]];
+        let u = p.map(|[x, y, z]| [y, -x, z]);
+        let motion = fit(&p, &u, None, Mode::Similarity)?;
+        for frame in [Frame::Reference, Frame::Deformed] {
+            assert!(motion.residuals(&[], &[], frame)?.is_empty());
+            assert_eq!(
+                motion.residuals(&p, &u[..3], frame),
+                Err(Error::LengthMismatch)
+            );
+            let mut points = [p[0], p[1], [f64::MAX; 3]];
+            let mut shifts = [u[0], [f64::INFINITY; 3], [-f64::MAX; 3]];
+            assert_eq!(
+                motion.residuals(&points, &shifts, frame),
+                Err(Error::InvalidSample { index: 1 })
+            );
+            points.swap(1, 2);
+            shifts.swap(1, 2);
+            assert_eq!(
+                motion.residuals(&points, &shifts, frame),
+                Err(Error::NumericRange)
+            );
+            points[1] = [f64::NAN; 3];
+            assert_eq!(
+                motion.residuals(&points, &shifts, frame),
+                Err(Error::InvalidSample { index: 1 })
+            );
+        }
+        Ok(())
     }
 
     #[test]
