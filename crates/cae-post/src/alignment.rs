@@ -315,6 +315,15 @@ pub fn fit_with_threads(
     result.map_err(|e| diagnose(points.len(), e))
 }
 
+// 快速 Miri 缩短扫描块和测试输入，块尾仍位于开头 64 项检查之后。
+const WEIGHT_BLOCK: usize = if cfg!(all(test, miri))
+    && matches!(option_env!("YUKI_MIRI_SMALL"), Some(v) if matches!(v.as_bytes(), b"1"))
+{
+    128
+} else {
+    1024
+};
+
 // 小数组或开头已有零权重时，直接用逐项扫描，避免稀疏输入多读一遍。
 // 正有限数的位序和数值顺序一致。负数、负零和非有限值的位模式都不小于正无穷。
 // 块内只归约值。仅在最大值严格增大时记录块首下标，回查首个峰值至多读一块。
@@ -322,23 +331,22 @@ fn dense_range(weights: &[f64]) -> Option<(f64, f64, usize)> {
     if weights.len() < 64 || weights[..64].contains(&0.) {
         return None;
     }
-    const BLOCK: usize = 1024;
     let (mut min, mut max, mut start) = (u64::MAX, 0_u64, 0);
-    for (i, chunk) in weights.chunks(BLOCK).enumerate() {
+    for (i, chunk) in weights.chunks(WEIGHT_BLOCK).enumerate() {
         let (lo, hi) = chunk.iter().fold((u64::MAX, 0_u64), |(lo, hi), w| {
             (lo.min(w.to_bits()), hi.max(w.to_bits()))
         });
+        // 出现零或非法权重后，逐项扫描会按原顺序复核整组，无需继续读后续块。
+        if lo == 0 || hi >= f64::INFINITY.to_bits() {
+            return None;
+        }
         min = min.min(lo);
         if hi > max {
             max = hi;
-            start = i * BLOCK;
+            start = i * WEIGHT_BLOCK;
         }
     }
-    (min != 0 && max < f64::INFINITY.to_bits()).then_some((
-        f64::from_bits(min),
-        f64::from_bits(max),
-        start,
-    ))
+    Some((f64::from_bits(min), f64::from_bits(max), start))
 }
 
 type Sample = (Vector, Vector, f64);
@@ -1418,22 +1426,32 @@ mod tests {
 
     #[test]
     fn dense_peak_preserves_ties_across_blocks() -> Result<(), Error> {
-        let points: Vec<Vector> = (0..2051)
+        let boundary = 2 * WEIGHT_BLOCK;
+        let points: Vec<Vector> = (0..boundary + 3)
             .map(|i| [i as f64, (i % 5) as f64, (i % 7) as f64])
             .collect();
         let shifts = vec![[0.; 3]; points.len()];
         let mut weights = vec![1.; points.len()];
-        weights[2047] = 2.;
-        weights[2048] = 2.;
+        weights[boundary - 1] = 2.;
+        weights[boundary] = 2.;
         let solve = |w: &[f64]| fit(&points, &shifts, Some(w), Mode::Rigid);
-        assert_eq!(solve(&weights)?.anchor, points[2047]);
-        weights[2050] = 3.;
-        assert_eq!(solve(&weights)?.anchor, points[2050]);
-        weights[2049] = f64::NAN;
-        assert_eq!(
-            solve(&weights).err(),
-            Some(Error::InvalidWeight { index: 2049 })
-        );
+        assert_eq!(solve(&weights)?.anchor, points[boundary - 1]);
+        weights[boundary + 2] = 3.;
+        assert_eq!(solve(&weights)?.anchor, points[boundary + 2]);
+        // 首块末尾出现零时，回退仍需查到后续块的首个峰值和非法权重。
+        weights[boundary + 2] = 1.;
+        for boundary_weight in [1., 0., -0.] {
+            weights[WEIGHT_BLOCK - 1] = boundary_weight;
+            assert_eq!(solve(&weights)?.anchor, points[boundary - 1]);
+            weights[boundary + 1] = f64::NAN;
+            assert_eq!(
+                solve(&weights).err(),
+                Some(Error::InvalidWeight {
+                    index: boundary + 1
+                })
+            );
+            weights[boundary + 1] = 1.;
+        }
         Ok(())
     }
 

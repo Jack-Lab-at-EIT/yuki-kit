@@ -9,6 +9,8 @@ pub struct PropertyTable<'a> {
     values: &'a [f64],
     // 近似等距表缓存平均步长倒数，零表示未缓存步长。
     inverse_step: f64,
+    // 首个区间符合平均步长时优先检查直接命中。只影响选路，不假定后续等距。
+    direct: bool,
 }
 
 #[cold]
@@ -66,6 +68,7 @@ impl<'a> PropertyTable<'a> {
                     knots,
                     values,
                     inverse_step: 0.,
+                    direct: false,
                 }
                 .sample(x, right));
             }
@@ -92,20 +95,25 @@ impl<'a> PropertyTable<'a> {
         if !x.is_finite() {
             return Err(MaterialError::InvalidInput("x"));
         }
-        if values.len() == 1 || x <= knots[0] {
-            return Ok(values[0]);
-        }
-        let last = values.len() - 1;
-        if x >= knots[last] {
-            return Ok(values[last]);
-        }
         let table = Self {
             knots,
             values,
             inverse_step: 0.,
+            direct: false,
         };
-        let right = Self::sorted_right(knots, x);
-        Ok(table.sample_interior(x, right))
+        Ok(table.sorted_value(x))
+    }
+
+    #[inline(always)]
+    fn sorted_value(&self, x: f64) -> f64 {
+        if self.values.len() == 1 || x <= self.knots[0] {
+            return self.values[0];
+        }
+        let last = self.values.len() - 1;
+        if x >= self.knots[last] {
+            return self.values[last];
+        }
+        self.sample_interior(x, Self::sorted_right(self.knots, x))
     }
 
     // 表内查询统一返回首个不小于 x 的节点下标，估算与计数共用一次插值。
@@ -256,6 +264,8 @@ impl<'a> PropertyTable<'a> {
             knots,
             values,
             inverse_step,
+            direct: inverse_step != 0.
+                && ((knots[1] - knots[0]) * inverse_step - 1.).abs() <= f64::EPSILON,
         })
     }
 
@@ -288,6 +298,13 @@ impl<'a> PropertyTable<'a> {
     pub fn value(&self, x: f64) -> Result<f64, MaterialError> {
         if !x.is_finite() {
             return Err(MaterialError::InvalidInput("x"));
+        }
+        if self.direct {
+            return Ok(self.direct_value(x));
+        }
+        // 至多 17 个内部节点时，一次选窗即可计数。
+        if self.knots.len() <= 19 {
+            return Ok(self.sorted_value(x));
         }
         Ok(self.finite_value(x))
     }
@@ -323,6 +340,12 @@ impl<'a> PropertyTable<'a> {
         if self.values.len() == 1 {
             output.fill(self.values[0]);
         } else if self.inverse_step != 0. {
+            if self.direct {
+                for (&x, y) in queries.iter().zip(output) {
+                    *y = self.direct_value(x);
+                }
+                return Ok(());
+            }
             // 展开常见定位路径，给独立查询留出交错执行的机会。
             let (xs, tail) = queries.as_chunks::<4>();
             let (ys, rest) = output.as_chunks_mut::<4>();
@@ -342,6 +365,20 @@ impl<'a> PropertyTable<'a> {
             }
         }
         Ok(())
+    }
+
+    // 优先核对估算区间，精确命中返回节点原值，表外或估算偏移时复用常规定位。
+    #[inline(always)]
+    fn direct_value(&self, x: f64) -> f64 {
+        let last = self.knots.len() - 1;
+        let i = (((x - self.knots[0]) * self.inverse_step) as usize).min(last - 1);
+        if (self.knots[i] < x) & (x <= self.knots[i + 1]) {
+            self.sample_interior(x, i + 1)
+        } else if x == self.knots[i] {
+            self.values[i]
+        } else {
+            self.finite_value(x)
+        }
     }
 
     fn irregular_batch(&self, queries: &[f64], output: &mut [f64]) {
@@ -994,8 +1031,25 @@ mod tests {
     #[test]
     fn one_step_offsets_preserve_node_order_and_integrals() -> Result<(), MaterialError> {
         // 中点恰好偏离一个平均步长，正向偏移时精确命中节点也可能回退二分。
-        for xs in [[0., 6., 12., 14., 16.], [0., 2., 4., 10., 16.]] {
+        for xs in [
+            [0., 6., 12., 14., 16.],
+            [0., 2., 4., 10., 16.],
+            [0., 4., 12., 14., 16.],
+        ] {
             let table = PropertyTable::new(&xs, &xs)?;
+            let ys = [5., -0., -7., 3., 11.];
+            let varied = PropertyTable::new(&xs, &ys)?;
+            assert_eq!(varied.direct, xs[1] == 4.);
+            for k in xs {
+                let queries = [k.next_down(), k, k.next_up()];
+                let mut output = [0.; 3];
+                varied.values_into(&queries, &mut output)?;
+                for (x, y) in queries.into_iter().zip(output) {
+                    let expected = varied.sample(x, xs.partition_point(|&t| t < x)).to_bits();
+                    assert_eq!(varied.value(x)?.to_bits(), expected);
+                    assert_eq!(y.to_bits(), expected);
+                }
+            }
             assert!(table.inverse_step > 0.);
             for &k in &xs[1..4] {
                 for x in [k.next_down(), k, k.next_up()] {
