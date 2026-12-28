@@ -369,7 +369,7 @@ impl Plan {
         }
     }
 
-    const MAX_BLOCKS: usize = 8;
+    const MAX_BLOCKS: usize = 32;
     // 解释器下同步缩小分块和夹具，仍覆盖并行工作与不等长尾块。
     const BLOCK: usize = if cfg!(all(test, miri)) { 16 } else { 16_384 };
     const MIN_PARALLEL: usize = 3 * Self::BLOCK;
@@ -378,12 +378,18 @@ impl Plan {
         let blocks = if threads.get() == 1 || len < Self::MIN_PARALLEL {
             1
         } else {
-            (len / Self::BLOCK).clamp(1, Self::MAX_BLOCKS)
+            // 大批次多留可领取的块，减少个别线程滞后造成的等待。
+            let width = if len >= 8 * Self::BLOCK {
+                Self::BLOCK / 2
+            } else {
+                Self::BLOCK
+            };
+            (len / width).min(Self::MAX_BLOCKS)
         };
         Self {
             len,
             blocks,
-            workers: threads.get().min(blocks),
+            workers: threads.get().min(blocks).min(8),
         }
     }
 
@@ -515,6 +521,25 @@ impl Moments {
     }
 }
 
+#[derive(Default)]
+struct MomentGroup {
+    xx: f64,
+    yy: f64,
+    xy: [Vector; 3],
+}
+
+impl MomentGroup {
+    fn flush(self, raw: &mut Moments) {
+        raw.spread.add_kahan(self.xx);
+        raw.deformed_spread.add_kahan(self.yy);
+        for (row, v) in raw.covariance.iter_mut().zip(self.xy) {
+            for (entry, term) in row.iter_mut().zip(v) {
+                entry.add_kahan(term);
+            }
+        }
+    }
+}
+
 #[inline(always)]
 fn means<const FUSED: bool, const PARALLEL: bool>(
     input: impl Iterator<Item = Sample>,
@@ -527,6 +552,10 @@ fn means<const FUSED: bool, const PARALLEL: bool>(
     let mut center = [Sum::default(); 3];
     let mut shift = [Sum::default(); 3];
     let (mut sx, mut sy) = (0_f64, 0_f64);
+    // 并行锚点矩先求八项局部和，再补偿累加。尺度与相消检查仍针对整体。
+    // 权重与质心仍逐项补偿，尾组只包含实际读到的样本。
+    let mut group = MomentGroup::default();
+    let mut pending = 0;
     for sample in input {
         let (p, u, w) = offsets(sample);
         // 无权重锚点时每项权重均为 1，直接计数，避免重复做补偿加法。
@@ -545,7 +574,23 @@ fn means<const FUSED: bool, const PARALLEL: bool>(
                 shift[i].add(u[i] * w);
             }
         }
-        if FUSED {
+        if FUSED && PARALLEL {
+            let y: Vector = std::array::from_fn(|i| p[i] + u[i]);
+            group.xx += w * dot(p, p);
+            group.yy += w * dot(y, y);
+            for (row, yi) in group.xy.iter_mut().zip(y) {
+                for (entry, xi) in row.iter_mut().zip(p) {
+                    *entry += (w * yi) * xi;
+                }
+            }
+
+            pending += 1;
+            if pending == 8 {
+                group.flush(&mut raw);
+                group = MomentGroup::default();
+                pending = 0;
+            }
+        } else if FUSED {
             let y: Vector = std::array::from_fn(|i| p[i] + u[i]);
             raw.spread.add_kahan(w * dot(p, p));
             raw.deformed_spread.add_kahan(w * dot(y, y));
@@ -566,6 +611,9 @@ fn means<const FUSED: bool, const PARALLEL: bool>(
                 sy = y;
             }
         }
+    }
+    if FUSED && PARALLEL && pending > 0 {
+        group.flush(&mut raw);
     }
     (
         Means {
@@ -816,6 +864,35 @@ mod tests {
                 full.residual(p, u, Frame::Deformed)?,
             );
         }
+        Ok(())
+    }
+
+    #[test]
+    fn parallel_groups_include_each_partial_tail() -> Result<(), Error> {
+        // 短块覆盖所有不足八项的尾组，非等权样本使遗漏最后一项可观测。
+        let data: [Sample; 46] = std::array::from_fn(|i| {
+            let p = [5, 7, 11].map(|d| (i % d) as f64);
+            (p, [p[2] / 16., -p[0] / 8., p[1] / 4.], (8 - i % 8) as f64)
+        });
+        for len in (32..=46).step_by(2) {
+            let range = |r: Range<usize>| data[r].iter().copied();
+            let plan = Plan {
+                len,
+                blocks: 2,
+                workers: 2,
+            };
+            let anchor = Some(data[0]);
+            let batch =
+                solve::<true, true, _>(range(0..len), plan, range, anchor, Mode::Similarity)?;
+            let full =
+                solve::<false, false, _>(range(0..len), plan, range, anchor, Mode::Similarity)?;
+            close_motion(batch, full);
+        }
+        let split = 8 * Plan::BLOCK;
+        assert_eq!(Plan::new(split - 1, NonZeroUsize::MAX).blocks, 7);
+        assert_eq!(Plan::new(split, NonZeroUsize::MAX).blocks, 16);
+        let plan = Plan::new(16 * Plan::BLOCK, NonZeroUsize::MAX);
+        assert_eq!((plan.blocks, plan.workers), (32, 8));
         Ok(())
     }
 
