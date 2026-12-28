@@ -13,6 +13,25 @@ fn worker_count(len: usize, threads: NonZeroUsize) -> usize {
     threads.get().min(MAX_WORKERS).min(len / MIN_CHUNK)
 }
 
+// 另两轴均小于主轴的 2⁻³² 时，平方和相对主轴平方的增量小于 2⁻⁶³，
+// 模长舍入到主轴绝对值。严格比较也让阈值下溢为零时走 hypot。
+#[inline(always)]
+fn axial_norm([x, y, z]: Vector) -> Option<f64> {
+    let dominant = |a: f64, b: f64, c: f64| {
+        let limit = a.abs() * (1. / 4_294_967_296.);
+        (b.abs() < limit) & (c.abs() < limit)
+    };
+    if dominant(z, x, y) {
+        Some(z.abs())
+    } else if dominant(x, y, z) {
+        Some(x.abs())
+    } else if dominant(y, z, x) {
+        Some(y.abs())
+    } else {
+        None
+    }
+}
+
 impl Fit {
     /// 按输入顺序扣除整体运动，与 [Self::residuals] 逐位一致。
     /// 线程预算包含调用线程，小批次串行计算，启动失败时由已有线程接手。
@@ -41,7 +60,8 @@ impl Fit {
 
     /// 按输入顺序返回残差向量和它们在指定坐标系中的欧氏模长。
     ///
-    /// 模长按 `x.hypot(y).hypot(z)` 计算。预算包含调用线程，分块与
+    /// 模长通常按 `x.hypot(y).hypot(z)` 计算。接近单轴且其余分量
+    /// 不影响舍入时可直接取主轴绝对值。预算包含调用线程，分块与
     /// [Self::residuals_with_threads] 相同。线程启动失败时其余线程接手。
     ///
     /// # Errors
@@ -63,19 +83,33 @@ impl Fit {
         // 每块遇到第一个非有限模长即可停止。所有工作完成后取最小的原始下标。
         let first_error = AtomicUsize::new(points.len());
         let fill = |start: usize, output: &mut [Vector], lengths: &mut [f64]| {
-            for (offset, ((&p, &u), (slot, norm))) in points[start..]
-                .iter()
-                .zip(&displacements[start..])
-                .zip(output.iter_mut().zip(lengths))
+            // 先连续写一小段向量，再就近求模长，避免逐点调用 hypot 打断矩阵运算。
+            const TILE: usize = 512;
+            for (i, (out, lens)) in output
+                .chunks_mut(TILE)
+                .zip(lengths.chunks_mut(TILE))
                 .enumerate()
             {
-                let v @ [x, y, z] = self.residual_vector(p, u, frame);
-                *slot = v;
-                *norm = x.hypot(y).hypot(z);
-                // 任一分量非有限时，模长也是无穷或 NaN。
-                if !norm.is_finite() {
-                    first_error.fetch_min(start + offset, Ordering::Relaxed);
-                    break;
+                let base = start + i * TILE;
+                for ((&p, &u), slot) in points[base..]
+                    .iter()
+                    .zip(&displacements[base..])
+                    .zip(&mut *out)
+                {
+                    *slot = self.residual_vector(p, u, frame);
+                }
+                // 首项只选择是否尝试捷径，段内每个向量都独立核对。
+                let axial = axial_norm(out[0]).is_some();
+                for (offset, (&v @ [x, y, z], norm)) in out.iter().zip(lens).enumerate() {
+                    *norm = if axial && let Some(length) = axial_norm(v) {
+                        length
+                    } else {
+                        x.hypot(y).hypot(z)
+                    };
+                    if !norm.is_finite() {
+                        first_error.fetch_min(base + offset, Ordering::Relaxed);
+                        return;
+                    }
                 }
             }
         };
@@ -140,6 +174,50 @@ impl Fit {
 mod tests {
     use super::*;
     use crate::alignment::{Mode, fit};
+
+    #[test]
+    fn axial_norm_checks_each_vector_and_falls_back_at_the_boundary() -> Result<(), Error> {
+        let limit = 1_f64 / 4_294_967_296.;
+        let small = limit.next_down();
+        for v in [
+            [-1., small, small],
+            [small, 1., -small],
+            [small, -small, -1.],
+        ] {
+            assert_eq!(axial_norm(v), Some(1.));
+        }
+        assert_eq!(axial_norm([f64::MAX, 1., 0.]), Some(f64::MAX));
+        assert_eq!(axial_norm([limit, 0., 1.]), None);
+        assert_eq!(axial_norm([f64::NAN, 0., 1.]), None);
+        assert_eq!(axial_norm([0., f64::from_bits(1), 0.]), None);
+
+        let tetra = [[0., 0., 0.], [1., 0., 0.], [0., 1., 0.], [0., 0., 1.]];
+        let fit = fit(&tetra, &[[0.; 3]; 4], None, Mode::Rigid)?;
+        let mut shifts = vec![[0., small, -1.]; 515];
+        shifts[1] = [3., 4., 12.];
+        shifts[512] = [3., 4., 0.];
+        shifts[513] = [f64::MAX / 2., 1., 0.];
+        let points = vec![[0.; 3]; shifts.len()];
+        for frame in [Frame::Reference, Frame::Deformed] {
+            let (vectors, norms) =
+                fit.residuals_and_norms_with_threads(&points, &shifts, frame, NonZeroUsize::MIN)?;
+            for ([x, y, z], length) in vectors.into_iter().zip(norms) {
+                let expected = x.hypot(y).hypot(z);
+                assert!((length - expected).abs() <= 8. * f64::EPSILON * expected);
+            }
+        }
+        shifts[514][0] = f64::NAN;
+        assert_eq!(
+            fit.residuals_and_norms_with_threads(
+                &points,
+                &shifts,
+                Frame::Deformed,
+                NonZeroUsize::MIN,
+            ),
+            Err(Error::InvalidSample { index: 514 })
+        );
+        Ok(())
+    }
 
     #[test]
     fn paired_outputs_keep_order_and_report_the_first_failed_norm() -> Result<(), Error> {
