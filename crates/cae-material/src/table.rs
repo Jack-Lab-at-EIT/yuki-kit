@@ -86,7 +86,7 @@ impl<'a> PropertyTable<'a> {
     ///
     /// # Errors
     /// 先报告列长度错误，再报告非有限查询坐标。
-    #[inline]
+    #[inline(always)]
     pub fn value_sorted(knots: &'a [f64], values: &'a [f64], x: f64) -> Result<f64, MaterialError> {
         Self::check_shape(knots, values)?;
         if !x.is_finite() {
@@ -104,6 +104,14 @@ impl<'a> PropertyTable<'a> {
             values,
             inverse_step: 0.,
         };
+        let right = Self::sorted_right(knots, x);
+        Ok(table.sample_interior(x, right))
+    }
+
+    // 表内查询统一返回首个不小于 x 的节点下标，估算与计数共用一次插值。
+    #[inline]
+    fn sorted_right(knots: &[f64], x: f64) -> usize {
+        let last = knots.len() - 1;
         // 长表先看中间节点是否在跨度中点附近（两个平均步长内），
         // 避免为明显不等距的表做除法和额外的随机访问。
         if last >= 128 {
@@ -113,25 +121,25 @@ impl<'a> PropertyTable<'a> {
                 // 估算可能舍入、溢出或偏离实际分布，必须用原坐标核对。
                 let i = (((x - knots[0]) * (last as f64 / span)) as usize).min(last - 1);
                 if (knots[i] <= x) & (x <= knots[i + 1]) {
-                    // 命中左节点也要保留原值的符号位。
+                    // 命中左节点时让插值函数直接返回该节点原值，保留符号位。
                     if x == knots[i] {
-                        return Ok(values[i]);
+                        return i;
                     }
-                    return Ok(table.sample_interior(x, i + 1));
+                    return i + 1;
                 }
             }
         }
-        let right = if last == 1 {
+        if last == 1 {
             1
         } else {
-            1 + Self::sorted_right(&knots[1..last], x)
-        };
-        Ok(table.sample_interior(x, right))
+            1 + Self::count_smaller(&knots[1..last], x)
+        }
     }
 
     // 首尾各取 W 个内部节点。两窗之间至多漏掉一个节点，用首窗后的
     // 节点选窗，目标若在窗口右侧，计数自然指向紧随其后的节点。
-    fn sorted_right(knots: &[f64], x: f64) -> usize {
+    #[inline(always)]
+    fn count_smaller(knots: &[f64], x: f64) -> usize {
         fn window<const W: usize>(knots: &[f64], x: f64) -> usize {
             let start = if knots[W] < x { knots.len() - W } else { 0 };
             start + knots[start..start + W].iter().filter(|&&k| k < x).count()
@@ -560,7 +568,7 @@ mod tests {
 
     #[test]
     fn short_query_counts_only_smaller_knots() -> Result<(), MaterialError> {
-        for n in 2..=68 {
+        for n in (2..=68).chain([128, 129, 130]) {
             let mut xs: Vec<_> = (0..n).map(|i| f64::from(i * i)).collect();
             let mut ys: Vec<_> = xs.iter().map(|x| -x).collect();
             ys[n as usize / 2] = -0.;
