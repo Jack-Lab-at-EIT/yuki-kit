@@ -98,6 +98,7 @@
 | 092 | [缩短 Miri 快速检查](task/092-quick-miri.md) | done | 091 |
 | 093 | [截面交点共享与拟合残差复核](task/093-section-ownership.md) | done | 092 |
 | 094 | [带标签单元截面复测](task/094-tagged-section.md) | done | 093 |
+| 095 | [相似拟合的矩累加与残差](task/095-alignment-moments.md) | done | 094 |
 
 ## 状态
 
