@@ -22,7 +22,7 @@
 - 本地 release 合成对照，固定种子 12345，交替生成平面刚体与三维相似运动，每组 30 点，尺度轮换 1e-150、1、1e150。1 万组的最大残差分量除以输入尺度约为 3.5e-15。另对 1000 条含缺测和回退的千行序列分别查询 31 个阈值，批量与逐项结果一致。
 - 通过 cargo test-plan、cargo verify-changed、cargo quality、cargo dependency-audit 和新库的严格文档、Rust 1.100.0、Windows MSVC 目标编译检查及 release 构建。本机为 macOS aarch64，Rust 1.101.0。Windows 仅交叉编译，未运行目标平台用例。
 - cargo ub-check 及修复后单独运行的新库 Miri 测试均通过（nightly-2026-11-19）。cargo coverage 通过，新库行覆盖率为 93.6%（含内联测试），工作区为 91.8%。上述命令均退出 0。
-- 独立终审覆盖 21 个文件，复核数值边界、分层、选测和动态检查，未发现新增阻塞问题。相对链接、任务索引和 git diff HEAD --check 检查通过。
+- 终审复核数值边界、分层、选测和动态检查。相对链接、任务索引和 git diff HEAD --check 检查通过。
 
 ## 后处理优化
 

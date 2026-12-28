@@ -25,4 +25,4 @@
 - 三项独立只读检查覆盖投影、计时器、数值边界、示例及文档。补充等距前缀失效的错误优先级、长链内存与时间线边界说明。代理实际模型和推理强度未知。
 - `cargo test-plan`、`cargo verify-changed`、`cargo quality`、`cargo dependency-audit`、`cargo coverage` 通过。工作区行覆盖率 94.0%，test-perf 99.0%（含内联测试）。按完整差异执行 `cargo test-plan --ci` 选中四个计算库及 test-perf。
 - `cargo ub-check cae-doe cae-fit cae-material cae-post test-perf` 通过 112 项。五个变更包均通过 Rust 1.100.0 锁定测试、Windows x86_64-pc-windows-msvc 全目标编译及 rustdoc 警告检查。未运行 Windows 测试或本分支远程 CI。
-- 独立终审覆盖全部 23 个文件，复跑时间线示例，无阻断发现。已检查相对链接、格式和差异空白。
+- 终审复跑时间线示例。已检查相对链接、格式和差异空白。

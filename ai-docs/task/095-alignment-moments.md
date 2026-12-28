@@ -13,6 +13,6 @@
 ## 验证与评审
 
 - 七组尺度归约和矩累加布局试验未显示稳定整批收益，未修改求解器。新增 Fit::residuals，与单点接口复用同一公式。保留首错，等长输入在错误时也计算整批。[五轮对照](../benchmark/cae-post/weighted-alignment.md#批量残差)中 65536 个全正循环权重点的两个方向整批耗时较预留容量逐点写出下降 4.3% 和 6.3%，只写出下降 19.8% 和 23.6%。
-- macOS arm64，Rust 1.101.0，仓库根目录 cargo test-plan、cargo verify-changed、cargo quality 和 cargo test --release --locked -p cae-post --lib（57 项）通过。无新增依赖、unsafe 或兼容例外。快速 Miri 与 Linux 验证交由 PR 执行。行为与边界只读复核未发现阻塞问题，模型与推理强度未知。
-- 性能只读复核核对 48 组统计与报告中的 18 行数据，已补计时依赖版本和拟合模式。模型与推理强度未知。
-- 独立只读终审核查五份文件，未见实现、测试和保密问题。指出接口改动还需核对 Miri 与审计。已复验 cargo ub-check cae-post（完整规模 57 项，无忽略）和 cargo dependency-audit（公告、禁用依赖、许可证及来源均通过）。另启动五库 cargo ub-check，本条仅记录已完成的受影响库。模型与推理强度未知。git diff HEAD --check 通过。
+- macOS arm64，Rust 1.101.0，仓库根目录 cargo test-plan、cargo verify-changed、cargo quality 和 cargo test --release --locked -p cae-post --lib（57 项）通过。无新增依赖、unsafe 或兼容例外。快速 Miri 与 Linux 验证交由 PR 执行。行为复核覆盖批量残差的首错和长度边界。
+- 性能复核对照 48 组统计和报告中的 18 行数据，补充了计时依赖版本和拟合模式。
+- 按终审意见补跑完整规模的 cargo ub-check，五库共 256 项通过，其中 cae-post 57 项。cargo dependency-audit 和 git diff HEAD --check 通过。评审模型与推理强度未知。

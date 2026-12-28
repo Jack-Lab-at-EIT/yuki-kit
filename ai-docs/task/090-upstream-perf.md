@@ -19,4 +19,4 @@ CLI 测试直接复用同版 yuki-platform 的宿主命名与暂存目录。核�
 - macOS arm64。cargo test-plan、cargo verify-changed、cargo quality、cargo dependency-audit、cargo hooks install、cargo provision --miri --cache-info 和 cargo run --locked --release -p cae-bench 通过。计划测试覆盖仅基准、仅工具、单库、多库、全量与空输入。CI 若要求 Miri 却无包则失败，本地无参数仍运行全部库。
 - yuki-perf 使用 Apache-2.0，无第三方依赖，仅供合成基准使用。yuki-platform 复用工具链已有版本，不新增运行时依赖。工作区无代理协议调用，未引入相关库。旧通用计时源码、示例和包名已从构建移除，历史数据链接原版。
 - 三位实施代理分别处理工作流、快速夹具与文档。两位只读代理检查工具行为、测试与依赖边界，复核通过。已补缓存输出成功路径测试，并修复旧版来源链接。代理模型及推理强度未确认。
-- cargo ub-check --quick cae-mesh 的 94 项测试全部通过。独立终审覆盖全部 41 个文件及上游缓存契约，未发现阻塞问题。模型与推理强度未知。
+- cargo ub-check --quick cae-mesh 的 94 项测试全部通过。终审核对了上游缓存契约。模型与推理强度未知。

@@ -23,4 +23,4 @@
 - 分域检查发现前组训练失败仍等待后组全部折，已增加折间停止标志和测试，并复测正常与秩亏输入。并发检查确认体积、质量和直方图的回收与原始下标，文档补充实际可用预算。基准检查复核三轮数据和启用条件，表中按分块推算的线程数注明为计划值。各阶段代理实际模型与推理强度未知。
 - `cargo test-plan`、`cargo verify-changed`、`cargo quality`、`cargo dependency-audit`、`cargo coverage` 通过。行覆盖率工作区 94.1%，四个修改的库为 94.7% 至 96.7%。按全量差异运行 `cargo test-plan --ci` 选中四个计算库与 test-perf。
 - 四个修改的计算库通过 `cargo +1.100.0 test --locked`、`cargo check --locked --target x86_64-pc-windows-msvc --all-targets` 和设置 `RUSTDOCFLAGS=-D warnings` 的 `cargo doc --locked --no-deps`，各命令用 `-p` 指定包。停止检查修复后单独重跑 cae-fit。未注入系统线程创建失败，未运行 Windows 测试或远程 CI。
-- `cargo ub-check cae-mesh cae-doe cae-fit cae-post test-perf` 通过，修复后重跑 `cargo ub-check cae-fit` 通过。独立终审覆盖全部 25 个文件及折间停止检查，未发现阻断问题。已核对相对链接、章节锚点和差异空白。
+- `cargo ub-check cae-mesh cae-doe cae-fit cae-post test-perf` 通过，修复后重跑 `cargo ub-check cae-fit` 通过。终审复核折间停止检查。已核对相对链接、章节锚点和差异空白。

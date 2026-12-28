@@ -41,7 +41,7 @@
 
 边界与截面改用仅返回校验结果的内部函数，保留首个错误。删除重复基线解析及旧的单指标并列断言。两项独立分领域静态检查覆盖网格行为与性能、CLI 与工作流、分层和文档，均未发现阻塞项。
 
-独立终审覆盖相对 60063b3 的 12 个文件，复核矩阵与版本传递、选测、网格行为、测试和文档，未发现阻塞项。仓内文档链接、`actionlint` 与 `git diff --check 60063b3` 通过。
+终审以 60063b3 为基线，复核矩阵与版本传递、选测、网格行为、测试和文档。仓内文档链接、`actionlint` 与 `git diff --check 60063b3` 通过。
 
 ### PR #7 的 Miri 回归
 
@@ -49,4 +49,4 @@
 
 本机同一 nightly 使用 `MIRIFLAGS=-Zmiri-many-seeds=0..8` 复现旧测试失败（seed 1）。提取共享汇总后，`cargo +nightly-2026-11-19 miri test --locked -p cae-mesh --lib quality` 使用同一组种子，每次 6 项均通过。两个非严格比较变体均被新测试拒绝，分别得到 3 而非 1 和 3 而非 2。网格分领域复核通过。此结果替代上文初版的并列回归样例。
 
-修订后再次运行 `cargo test-plan`、`cargo verify-changed`、`cargo quality`、`cargo ub-check`，均退出 0，网格 Miri 现为 17 项。独立终审核对 13 个文件和修订差异，未发现阻塞项。
+修订后再次运行 `cargo test-plan`、`cargo verify-changed`、`cargo quality`、`cargo ub-check`，均退出 0，网格 Miri 现为 17 项。终审核对修订差异。

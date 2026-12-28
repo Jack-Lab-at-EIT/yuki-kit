@@ -22,4 +22,4 @@
 - `cargo build --locked -p yuki-agent-core`、`cargo test --locked -p yuki-agent-core`（13 项）、`cargo tree --locked -p yuki-agent-core -e features`。当前无外部依赖，分层允许按需选择通用依赖，未增加运行时、网络或产品依赖。
 - `cargo ub-check` 通过，测试补充后以仓库 Miri sysroot 运行 `cargo +nightly-2026-11-19 miri test --locked -p yuki-agent-core --lib`，13 项通过。依赖库锁文件在沙箱中只读，授权重跑 `cargo dependency-audit` 通过，仅有未用许可证允许项警告。
 - 实施子代理 gpt-6-luna（medium）编写初版逐帧测试。分领域代理 gpt-6.1-terra（medium）分别检查状态机与预算、测试与依赖选测及文档，未发现需修复项。
-- 终审 gpt-6.2-sol（medium）只读检查全部 16 个文件，未发现运行时缺陷。前序检查覆盖相同范围，漏检跨轮工具计数、同响应错误调用键两项回归风险。采纳并补充测试，行为与契约未变。复跑独立测试、选测、完整质量和核心库 Miri 均通过。严格 rustdoc、仓内链接与 `git diff HEAD --check` 通过。无旧实现或兼容配置待清理。
+- 终审 gpt-6.2-sol（medium）复核时未发现运行时缺陷，指出前序同范围检查遗漏了跨轮工具计数、同响应错误调用键两项回归风险。采纳并补充测试，行为与契约未变。复跑独立测试、选测、完整质量和核心库 Miri 均通过。严格 rustdoc、仓内链接与 `git diff HEAD --check` 通过。无旧实现或兼容配置待清理。

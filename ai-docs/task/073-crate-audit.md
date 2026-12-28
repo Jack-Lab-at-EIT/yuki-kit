@@ -44,4 +44,4 @@
 - `cargo test-plan`、`cargo verify-changed`、`cargo quality` 通过。依赖审计首次无法写入公告库锁，允许写锁后 `cargo dependency-audit` 四项通过。分别运行 `cargo ub-check cae-doe` 和 `cargo ub-check cae-post`，Miri 通过 32 和 48 项。
 - 两库通过 `cargo +1.100.0 test --locked` 与 `cargo check --locked --target x86_64-pc-windows-msvc --all-targets`，均用 -p 指定包。未运行 Windows 实机测试或远程 CI。
 - 分领域只读检查覆盖位组尾部、32/64 位范围、全序与首错、测试及性能数据。未注入分配失败。证据复核后将差分输入说明改为“空概率列”。停下构建和 Miri 另测五轮，二水平大表中位数及全零表 P95 的上升均未复现。
-- 独立终审覆盖九个文件，复算追加五轮基准并核对 80 项 Miri 日志，无新增阻断问题。最终选测、差异空白和相对链接检查通过。
+- 终审复算追加五轮基准并核对 80 项 Miri 日志。最终选测、差异空白和相对链接检查通过。

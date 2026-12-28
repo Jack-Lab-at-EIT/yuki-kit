@@ -25,4 +25,4 @@
 - `cargo test-plan`、`cargo verify-changed`、`cargo quality`、`cargo dependency-audit`、`cargo coverage` 通过，工作区行覆盖率 94.3%。五库用 -p 指定包，通过 `cargo +1.100.0 test --locked`、`cargo check --locked --target x86_64-pc-windows-msvc --all-targets` 和设置 RUSTDOCFLAGS=-D warnings 的 `cargo doc --locked --no-deps`，修改后复验拟合与网格。未运行 Windows 实机测试或远程 CI。
 - 对完整 21 个文件执行 `cargo test-plan --ci`，选中五库与 test-perf。修复后在 nightly-2026-11-19 运行 Miri，quadratic 与 surface 过滤测试分别通过 6 和 16 项。
 - 分包运行 `cargo ub-check`，cae-doe、cae-fit、cae-material、cae-mesh、cae-post 与 test-perf 分别通过 29、29、22、82、39 和 7 项。拟合和网格的整包检查在评审修复前启动，变动模块由上述 Miri 复验覆盖。
-- 性能评审复算五库基准并核对架构描述。独立终审覆盖任务 067 与 068 的全部 21 个文件，复核修复和大曲面追加测量，无阻断发现。格式、差异空白、文档链接和锚点检查通过。
+- 性能评审复算五库基准并核对架构描述。终审覆盖任务 067 与 068，复核修复和大曲面追加测量。格式、差异空白、文档链接和锚点检查通过。

@@ -23,4 +23,4 @@
 - 分域只读检查复核折内数值、分组及错误顺序、非拟合模块的预算与内存限制。已增加中间组单独秩亏的回归。网格线程句柄仍与线程数成正比，既有分配语义不变，调用方应按实际可用额度传参。各阶段代理实际模型与推理强度未知。
 - `cargo test-plan`、`cargo verify-changed`、`cargo quality`、`cargo dependency-audit`、`cargo coverage` 通过。新增测试的固定长度分块已按 Clippy 提示改用数组切片后复验。工作区行覆盖率 94.1%。完整差异经 `cargo test-plan --ci` 选中四个计算库与 test-perf。
 - 四个修改的计算库均通过 `cargo +1.100.0 test --locked`、`cargo check --locked --target x86_64-pc-windows-msvc --all-targets` 和设置 `RUSTDOCFLAGS=-D warnings` 的 `cargo doc --locked --no-deps`，用 `-p` 指定包，调整分组后重跑拟合库。未实机运行 Windows 测试、注入系统线程创建失败或执行远程 CI。已核对文档相对链接、章节锚点和差异空白。
-- `cargo ub-check cae-mesh cae-doe cae-post test-perf`、`cargo ub-check cae-fit` 均通过。性能分域检查复核四库原始计时和文档，独立终审覆盖全部 26 个文件，未发现阻断问题。
+- `cargo ub-check cae-mesh cae-doe cae-post test-perf`、`cargo ub-check cae-fit` 均通过。性能分域检查复核四库原始计时和文档。
