@@ -93,6 +93,7 @@
 | 087 | [小型设计与重复拟合](task/087-design-cost.md) | done | 077 |
 | 088 | [加权拟合、体积与材料表查询](task/088-cae-hot-loops.md) | done | 082, 083, 086 |
 | 089 | [网格采样、物性表构造与拟合复测](task/089-cae-sampling.md) | done | 088 |
+| 090 | [上游计时、平台工具与按需 Miri](task/090-upstream-perf.md) | done | 089 |
 
 ## 状态
 

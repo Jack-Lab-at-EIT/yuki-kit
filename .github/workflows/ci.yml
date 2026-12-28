@@ -41,8 +41,8 @@ jobs:
         with:
           fetch-depth: 2
           persist-credentials: false
-      - uses: Yuki-Nagori/yuki-kit/.github/actions/project-toolchain@87d4c45ce5175eebbee6415381dc9d94158e781b
-      - uses: Yuki-Nagori/yuki-kit/.github/actions/rust-deps-cache@87d4c45ce5175eebbee6415381dc9d94158e781b
+      - uses: Yuki-Nagori/yuki-kit/.github/actions/project-toolchain@062d71e5af5fd088141829ed5a54e9a0571c85ff
+      - uses: Yuki-Nagori/yuki-kit/.github/actions/rust-deps-cache@062d71e5af5fd088141829ed5a54e9a0571c85ff
         with:
           profile: ci-check
       - id: plan
@@ -70,11 +70,11 @@ jobs:
         with:
           persist-credentials: false
       - id: rust
-        uses: Yuki-Nagori/yuki-kit/.github/actions/project-toolchain@87d4c45ce5175eebbee6415381dc9d94158e781b
+        uses: Yuki-Nagori/yuki-kit/.github/actions/project-toolchain@062d71e5af5fd088141829ed5a54e9a0571c85ff
         with:
           components: rustfmt
       - id: cache
-        uses: Yuki-Nagori/yuki-kit/.github/actions/rust-deps-cache@87d4c45ce5175eebbee6415381dc9d94158e781b
+        uses: Yuki-Nagori/yuki-kit/.github/actions/rust-deps-cache@062d71e5af5fd088141829ed5a54e9a0571c85ff
         with:
           profile: ci-check
       - run: cargo format --check
@@ -82,19 +82,19 @@ jobs:
       - run: cargo hooks check
       - id: deny
         if: runner.os == 'Linux'
-        uses: Yuki-Nagori/yuki-kit/.github/actions/cargo-tool-cache@87d4c45ce5175eebbee6415381dc9d94158e781b
+        uses: Yuki-Nagori/yuki-kit/.github/actions/cargo-tool-cache@062d71e5af5fd088141829ed5a54e9a0571c85ff
         with:
           tool: cargo-deny
       - if: runner.os == 'Linux'
         run: cargo dependency-audit
       - if: runner.os == 'Linux' && github.ref == 'refs/heads/main'
-        uses: Yuki-Nagori/yuki-kit/.github/actions/cargo-tool-cache@87d4c45ce5175eebbee6415381dc9d94158e781b
+        uses: Yuki-Nagori/yuki-kit/.github/actions/cargo-tool-cache@062d71e5af5fd088141829ed5a54e9a0571c85ff
         with:
           tool: cargo-deny
           mode: save
           cache-hit: ${{ steps.deny.outputs.cache-hit }}
       - if: github.ref == 'refs/heads/main'
-        uses: Yuki-Nagori/yuki-kit/.github/actions/rust-deps-cache@87d4c45ce5175eebbee6415381dc9d94158e781b
+        uses: Yuki-Nagori/yuki-kit/.github/actions/rust-deps-cache@062d71e5af5fd088141829ed5a54e9a0571c85ff
         with:
           profile: ci-check
           mode: save
@@ -114,17 +114,17 @@ jobs:
     timeout-minutes: 30
     steps:
       - *checkout
-      - uses: Yuki-Nagori/yuki-kit/.github/actions/project-toolchain@87d4c45ce5175eebbee6415381dc9d94158e781b
+      - uses: Yuki-Nagori/yuki-kit/.github/actions/project-toolchain@062d71e5af5fd088141829ed5a54e9a0571c85ff
         with:
           components: clippy
       - id: cache
-        uses: Yuki-Nagori/yuki-kit/.github/actions/rust-deps-cache@87d4c45ce5175eebbee6415381dc9d94158e781b
+        uses: Yuki-Nagori/yuki-kit/.github/actions/rust-deps-cache@062d71e5af5fd088141829ed5a54e9a0571c85ff
         with:
           profile: ci-lint
       - run: cargo lint clippy --package "${{ matrix.package }}" --check
       # 每周诊断全量矩阵中仅由仓库 CLI 发布每个宿主的缓存。
       - if: github.ref == 'refs/heads/main' && matrix.package == 'xtask'
-        uses: Yuki-Nagori/yuki-kit/.github/actions/rust-deps-cache@87d4c45ce5175eebbee6415381dc9d94158e781b
+        uses: Yuki-Nagori/yuki-kit/.github/actions/rust-deps-cache@062d71e5af5fd088141829ed5a54e9a0571c85ff
         with:
           profile: ci-lint
           mode: save
@@ -142,14 +142,23 @@ jobs:
     timeout-minutes: 45
     steps: &tests
       - *checkout
-      - uses: Yuki-Nagori/yuki-kit/.github/actions/project-toolchain@87d4c45ce5175eebbee6415381dc9d94158e781b
+      - uses: Yuki-Nagori/yuki-kit/.github/actions/project-toolchain@062d71e5af5fd088141829ed5a54e9a0571c85ff
       - id: cache
-        uses: Yuki-Nagori/yuki-kit/.github/actions/rust-deps-cache@87d4c45ce5175eebbee6415381dc9d94158e781b
+        uses: Yuki-Nagori/yuki-kit/.github/actions/rust-deps-cache@062d71e5af5fd088141829ed5a54e9a0571c85ff
         with:
           profile: ci-test
+      - id: sccache
+        uses: Yuki-Nagori/yuki-kit/.github/actions/rust-sccache@062d71e5af5fd088141829ed5a54e9a0571c85ff
+        with:
+          selection: ${{ matrix.package }}
       - run: cargo test-rust "${{ matrix.package }}"
+      - uses: Yuki-Nagori/yuki-kit/.github/actions/rust-sccache@062d71e5af5fd088141829ed5a54e9a0571c85ff
+        with:
+          mode: save
+          key: ${{ steps.sccache.outputs.key }}
+          cache-hit: ${{ steps.sccache.outputs.cache-hit }}
       - if: github.ref == 'refs/heads/main' && matrix.package == 'xtask'
-        uses: Yuki-Nagori/yuki-kit/.github/actions/rust-deps-cache@87d4c45ce5175eebbee6415381dc9d94158e781b
+        uses: Yuki-Nagori/yuki-kit/.github/actions/rust-deps-cache@062d71e5af5fd088141829ed5a54e9a0571c85ff
         with:
           profile: ci-test
           mode: save
@@ -178,15 +187,33 @@ jobs:
     timeout-minutes: 30
     steps:
       - *checkout
-      - uses: Yuki-Nagori/yuki-kit/.github/actions/project-toolchain@87d4c45ce5175eebbee6415381dc9d94158e781b
+      - uses: Yuki-Nagori/yuki-kit/.github/actions/project-toolchain@062d71e5af5fd088141829ed5a54e9a0571c85ff
+      - id: nightly
+        shell: bash
+        run: cargo provision --miri --cache-info >> "$GITHUB_OUTPUT"
+      - id: miri-cache
+        uses: Yuki-Nagori/yuki-kit/.github/actions/path-cache@062d71e5af5fd088141829ed5a54e9a0571c85ff
+        with:
+          key: ${{ steps.nightly.outputs.key }}
+          path: ${{ steps.nightly.outputs.path }}
+      - run: cargo provision --miri
+      - uses: Yuki-Nagori/yuki-kit/.github/actions/path-cache@062d71e5af5fd088141829ed5a54e9a0571c85ff
+        with:
+          key: ${{ steps.nightly.outputs.key }}
+          path: ${{ steps.nightly.outputs.path }}
+          mode: save
+          cache-hit: ${{ steps.miri-cache.outputs.cache-hit }}
       - name: Run Miri for affected libraries
         shell: bash
         env:
           MIRI_PACKAGES: ${{ needs.scope.outputs.miri_packages }}
+          QUICK: ${{ github.event_name == 'pull_request' && !inputs.full-quality && '--quick' || '' }}
         run: |
           read -r -a packages <<< "$MIRI_PACKAGES"
           if (( ${#packages[@]} == 0 )); then
             echo "Missing Miri package selection" >&2
             exit 1
           fi
-          cargo ub-check "${packages[@]}"
+          args=(--isolated)
+          if [[ "$QUICK" == --quick ]]; then args+=(--quick); fi
+          cargo ub-check "${args[@]}" "${packages[@]}"

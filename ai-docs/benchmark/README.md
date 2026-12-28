@@ -1,6 +1,6 @@
 # 性能基准
 
-[性能优化指南](../standards/performance.md) · [五库性能测试](test-perf/suite.md) · [计时工具与开销](test-perf/README.md)
+[性能优化指南](../standards/performance.md) · [五库性能测试](cae-bench.md) · [历史计时工具与开销](test-perf/README.md)
 
 ## 热点对照
 
@@ -14,7 +14,6 @@
 - 试验设计与拟合 · [跨折复用](cae-fit/README.md#跨折复用分解空间)、[稀疏分组](cae-fit/README.md#稀疏标识的高位分桶)、[三水平正交表](cae-doe/README.md#三水平正交表平衡检查)、[全因子方差分析](cae-doe/README.md#全因子方差分析的行编码)、[失拟检验](cae-fit/README.md#失拟检验的组内扫描)、[非支配前沿与分层](cae-doe/README.md#单目标前沿与低维分层)、[二水平正交表](cae-doe/README.md#二水平正交表平衡检查)、[QR 主元选择](cae-fit/README.md#qr-反射写回与主元选择)、[二次设计矩阵](cae-fit/README.md#二次设计矩阵分段写入)
 - 网格与物性 · [稀疏投影](cae-mesh/README.md#稀疏投影的补偿和读取)、[缺测面场](cae-mesh/README.md#缺测面场的节点投影)、[短区间积分](cae-material/README.md#不等距表的短区间积分)、[质量统计](cae-mesh/README.md#质量计算的归一化和选秩)、[正有限值检查](cae-material/README.md#正有限值检查)、[路径查询](cae-mesh/README.md#路径查询的堆排序键)、[三角面邻接](cae-mesh/README.md#三角面邻接的紧凑边索引)、[物性查表](cae-material/README.md#近似等距表的定位与分块校验)、[相邻区间核对](cae-material/README.md#偏移节点的相邻区间核对)
 - 后处理 · [非等距直方图](cae-post/README.md#非等距直方图的交错二分)、[端点分位数](cae-post/README.md#端点分位数)、[时序阈值](cae-post/README.md#批量阈值的分块校验)、[分位数整数键](cae-post/README.md#有序样本与分位数整数键)、[稀疏重采样](cae-post/README.md#稀疏查询的曲线重采样)、[曲线建表与同轴对齐](cae-post/README.md#曲线建表与同轴对齐)、[错位曲线](cae-post/README.md#错位曲线的前缀复用)
-- 计时工具 · [统计合并](test-perf/README.md#统计合并的跨库内联)
 
 ## 测量范围
 
@@ -43,7 +42,7 @@
 | [单元体积](cae-mesh/README.md#逐单元体积的线程预算) | 196,608 个四面体 | 2,493.29 → 692.08 |
 | [等宽直方图](cae-post/README.md#显式线程预算下的直方图) | 1,048,576 个样本，64 箱 | 1,102.92 → 337.38 |
 
-[物性批量求值](cae-material/README.md#调用方分块求值)对照由调用方切分输入。[网格质量汇总](cae-mesh/README.md#路径建图与质量汇总)比较相同线程预算下的两版实现。[计时与并发开销](test-perf/README.md)单独测量线程局部统计与共享锁的差异。
+[物性批量求值](cae-material/README.md#调用方分块求值)对照由调用方切分输入。[网格质量汇总](cae-mesh/README.md#路径建图与质量汇总)比较相同线程预算下的两版实现。[历史计时与并发开销](test-perf/README.md)单独测量线程局部统计与共享锁的差异。
 
 ### 调整线程预算后的对照
 

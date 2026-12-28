@@ -1,6 +1,6 @@
 # 插值与几何计算对照
 
-2026-12-27，Apple M4，macOS arm64，Rust 1.101.0。将 `064e0ad` 和工作树对应库分别用 `rustc --edition 2024 -O` 编为 rlib，链接到同一驱动。先比结果，再用 [test-perf](../architecture/test-perf.md) 的 `compare` 交替计时，预热一批，测 21 批。表中每格为批均值的中位数 / P95，多轮分别对两列取中位数。计时含返回值析构，不含合成输入。除标明线程额度外均串行。数字只描述所列负载。
+2026-12-27，Apple M4，macOS arm64，Rust 1.101.0。将 `064e0ad` 和工作树对应库分别用 `rustc --edition 2024 -O` 编为 rlib，链接到同一驱动。先比结果，再用 [test-perf](https://github.com/Jack-Lab-at-EIT/yuki-kit/blob/79cdf14d4014fb624a27323c72643fa65d5a6140/crates/test-perf/src/lib.rs) 的 `compare` 交替计时，预热一批，测 21 批。表中每格为批均值的中位数 / P95，多轮分别对两列取中位数。计时含返回值析构，不含合成输入。除标明线程额度外均串行。数字只描述所列负载。
 
 ## 四面体边界与体积
 

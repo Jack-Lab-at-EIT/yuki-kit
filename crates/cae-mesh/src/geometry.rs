@@ -317,10 +317,15 @@ mod tests {
 
     #[test]
     fn direct_cell_matches_duplicate_first_evaluation() {
+        let iterations = if cfg!(miri) && option_env!("YUKI_MIRI_SMALL") == Some("1") {
+            12
+        } else {
+            500
+        };
         let mut state = 72_u64;
         for shift in [-900, -300, -10, 0, 10, 300, 900] {
             let scale = binary_scale(shift);
-            for iteration in 0..500 {
+            for iteration in 0..iterations {
                 let mut corners: [Point; 4] = std::array::from_fn(|_| {
                     std::array::from_fn(|_| {
                         state = state.wrapping_mul(6364136223846793005).wrapping_add(1);

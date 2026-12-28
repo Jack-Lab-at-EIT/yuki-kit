@@ -1,6 +1,6 @@
 [package]
-name = "test-perf"
-description = "Scoped wall-clock counters and batched performance measurements"
+name = "cae-bench"
+description = "Synthetic benchmarks for CAE algorithms"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -8,9 +8,10 @@ license.workspace = true
 repository.workspace = true
 publish = false
 build = false
-include = ["src/lib.rs", "examples/cae.rs", "examples/overhead.rs", "examples/contention.rs", "examples/timeline.rs"]
+include = ["src/main.rs"]
 
-[dev-dependencies]
+[dependencies]
+yuki-perf.workspace = true
 cae-doe = { path = "../cae-doe" }
 cae-fit = { path = "../cae-fit" }
 cae-material = { path = "../cae-material" }

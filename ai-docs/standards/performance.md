@@ -1,4 +1,4 @@
-# 使用 test-perf 定位和优化热点
+# 定位和优化性能热点
 
 先画出一次真实任务的时间线，找出决定完成时间的阶段。只对该阶段继续拆分。改动后先验证输出，再对照热点和整条路径，最后重新采集时间线，决定是否值得继续。
 
@@ -7,20 +7,10 @@
 在工作区根目录使用仓库固定的 Rust 工具链。先构建再计时，暂停其他构建和重负载任务。
 
 ```sh
-cargo run --release --locked -p test-perf --example timeline
+cargo run --release --locked -p cae-bench
 ```
 
-[可运行示例](../../crates/test-perf/examples/timeline.rs)生成 2,048 行三目标数据，要求按原行序取出所有非支配点，保留重复行。它输出两条时间线和两组独立对照。以下是一次 macOS arm64 运行中的基线片段，单位为 μs，仅用来示范读法。
-
-| 阶段 | 开始 | 结束 | 作用域耗时 | 占总时间 |
-| --- | ---: | ---: | ---: | ---: |
-| input，准备输入 | 0.125 | 12.500 | 12.125 | 2.5% |
-| select，分层并取首层 | 12.541 | 474.958 | 462.292 | 97.2% |
-| gather，按行号收集结果 | 475.083 | 475.500 | 0.333 | 0.1% |
-
-总时间 475.541 μs。抓取时间戳和写入事件也需要时间，起止差与作用域耗时会略有不同。即使完全消除收集结果的开销，本次最多也只能省下约 0.33 μs。优先检查 select，发现调用者只需要首层，于是将 `ranks` 加筛选换成 `front`。如果还需其他层号，这个改法就不成立。
-
-示例先比较行号和最终数据，再关闭事件记录。末两行的 `select` 对照复用同一输入，`workflow` 对照包含数据生成、筛选、收集及结果销毁。两组独立测量，不要用相减推算其他阶段耗时。示例的时间线在收集完成时停止，尚未销毁临时输入和输出。评估埋点扰动时，应另用相同的起止点、重复次数和析构范围比较开关两种状态，把打印移到整个对照结束后。
+[五库示例](../benchmark/cae-bench.md)先核对结果，再测量批均值。计时接口来自固定上游 [yuki-perf](https://github.com/Yuki-Nagori/yuki-kit/blob/062d71e5af5fd088141829ed5a54e9a0571c85ff/crates/yuki-perf/src/lib.rs)。历史时间线示例见[旧版源码](https://github.com/Jack-Lab-at-EIT/yuki-kit/blob/79cdf14d4014fb624a27323c72643fa65d5a6140/crates/test-perf/examples/timeline.rs)。使用统一时钟原点记录阶段起止，先检查占比高的阶段，再分别复测热点和完整路径。
 
 ## 1. 固定任务和基线
 
@@ -52,7 +42,7 @@ cargo run --release --locked -p test-perf --example timeline
 
 ## 4. 交替对照并复测整条路径
 
-- 使用 [test-perf](../architecture/test-perf.md) 的 `compare`。两版各预热一批，再逐轮交替顺序测 21 批。输入通过 `black_box`，固定准备工作是否计时，确保两边一致。可变输入每轮恢复，错误立即中止。两版提交可分别构建并在独立驱动里用不同 crate 名调用。
+- 使用 [yuki-perf](https://github.com/Yuki-Nagori/yuki-kit/blob/062d71e5af5fd088141829ed5a54e9a0571c85ff/crates/yuki-perf/src/lib.rs) 的 `compare`。两版各预热一批，再逐轮交替顺序测 21 批。输入通过 `black_box`，固定准备工作是否计时，确保两边一致。可变输入每轮恢复，错误立即中止。两版提交可分别构建并在独立驱动里用不同 crate 名调用。
 - 先测热点，再关闭时间线、恢复完整调用链。对每种规模独立运行多次，记录中位数、批均值 P95、内存和异常样本。批均值 P95 无法代表单次请求的尾延迟。
 - 若热点变快但端到端不变，检查成本是否转移到构造、复制或同步。若改动只在特定分布获益，验证回退路径和选择阈值。结果不等价、优势落在波动内或主要场景退化时，撤回改动或缩小适用范围。
 - 对保留的改动再跑一次时间线。新瓶颈可能已转移。若剩余热点的预期收益不足以覆盖复杂度，记录限制并结束本轮。
@@ -68,4 +58,4 @@ cargo run --release --locked -p test-perf --example timeline
 | 改动与正确性 | 假设、改变的成本、差分样本、错误路径、容差 |
 | 结果与决定 | 热点和端到端的前后数据、波动、额外内存、回退条件、保留或撤回 |
 
-更多入口见[五库合成测试](../benchmark/test-perf/suite.md)及[计时与并发开销](../benchmark/test-perf/README.md)。
+更多入口见[五库合成测试](../benchmark/cae-bench.md)及[历史计时与并发开销](../benchmark/test-perf/README.md)。

@@ -27,7 +27,7 @@
 - test-perf 只为统计合并增加内联提示，补充调用次数和时间分别饱和的测试。汇总策略的其他尝试未稳定获益，已撤回。bench 与 compare 的测量次数和统计口径不变。
 - 各库独立子代理完成复核，完整调用的输入、批大小、耗时和回退见[热点对照](../benchmark/README.md#热点对照)。未测峰值内存，未执行 Windows 实机测试或远程 CI。
 - 分领域只读评审核对七库行为、结构、测试和性能原始记录，独立终审检查完整 37 文件差异，均无阻断发现。终审后首次全量网格 Miri 发现新增测试把两次独立计算的二面角作逐位比较，结果相差 8 个浮点间隔。拆分验证后另发现 powi 构造的尺度使一项归一化边分量相差 1 个间隔。改用指数位构造精确二进制幂，逐位核对全部边分量和半径比，独立 atan2 调用沿用[任务 014](014-cae-mesh-and-shared-primitives.md)的 16 倍机器精度相对界。只修改测试，未调整生产逻辑或排序规则。
-- 停止构建和 Miri 后执行[五库合成复测](../benchmark/test-perf/suite.md#全工作区逐库复测)，另复测高重复方差分析、批量阈值和黏度。七库原始证据、测试修复和三库追加复测均经只读复核。三目标分层另做同进程对照，未修改该路径。
+- 停止构建和 Miri 后执行[五库合成复测](https://github.com/Jack-Lab-at-EIT/yuki-kit/blob/79cdf14d4014fb624a27323c72643fa65d5a6140/ai-docs/benchmark/test-perf/suite.md#全工作区逐库复测)，另复测高重复方差分析、批量阈值和黏度。七库原始证据、测试修复和三库追加复测均经只读复核。三目标分层另做同进程对照，未修改该路径。
 - `cargo test-plan`、`cargo verify-changed`、`cargo quality`、`cargo dependency-audit`、`cargo coverage` 通过，工作区行覆盖率 94.5%。六个库通过 `cargo +1.100.0 test --locked`、`cargo check --locked --target x86_64-pc-windows-msvc --all-targets` 与设置 RUSTDOCFLAGS=-D warnings 的 `cargo doc --locked --no-deps`，均以 -p 指定包。网格测试修复后重跑选测、质量、覆盖率、网格最低版本测试及交叉编译通过。
 - 分包运行 `cargo ub-check`，cae-doe、cae-fit、cae-material、cae-post、test-perf 通过 31、32、23、47、8 项。网格测试修复后以 `cargo +nightly-2026-11-19 miri test --locked -p cae-mesh --lib` 分组重跑，80 项及 4 个耗时用例分别通过，按用例名核对与完整 84 项一致。静态检查覆盖格式、差异空白、相对链接、锚点和完整路径的 CI 选测范围。
 - 补录五库复测后，独立终审覆盖全部 38 个文件，复算追加数据并确认网格 Miri 全部通过，无阻断发现。终版选测与差异空白检查通过。

@@ -1,12 +1,12 @@
 //! 五库合成输入的端到端调用耗时。工作区根目录运行
-//! `cargo run --release --locked -p test-perf --example cae`。
+//! `cargo run --release --locked -p cae-bench`。
 use cae_doe::pareto::{Direction, ranks};
 use cae_fit::diagnostics::lack_of_fit;
 use cae_material::PropertyTable;
 use cae_mesh::quality::tet_quality;
 use cae_post::distribution::{histogram, quantiles};
 use std::{error::Error, fmt::Debug, hint::black_box, num::NonZeroUsize};
-use test_perf::{Timer, bench};
+use yuki_perf::{Timer, bench};
 
 fn run<T, E: Debug>(name: &str, iterations: usize, mut operation: impl FnMut() -> Result<T, E>) {
     let Some(n) = NonZeroUsize::new(iterations) else {

@@ -1,6 +1,6 @@
 # 架构总览
 
-工作区包含互不依赖的 `cae-doe`、`cae-fit`、`cae-material`、`cae-mesh`、`cae-post` 算法库、通用性能测试工具 `test-perf` 和仓库 `xtask` CLI。CLI 使用上游 `yuki-xtask` 工程工具。
+工作区包含互不依赖的 `cae-doe`、`cae-fit`、`cae-material`、`cae-mesh`、`cae-post` 算法库、五库性能测试二进制 `cae-bench` 和仓库 `xtask` CLI。CLI 使用上游 `yuki-xtask` 工程工具。
 
 | Crate | 职责 |
 | --- | --- |
@@ -9,7 +9,7 @@
 | [`cae-material`](cae-material.md) | 热物性表插值与积分、Cross 系列黏度和双域 Tait 比容与密度 |
 | [`cae-mesh`](cae-mesh.md) | 线性四面体的质量、体积、边界、连通分量、路径与截面，以及三角曲面拓扑和面积加权 |
 | [`cae-post`](cae-post.md) | 三维位移对齐、时序首次到达、等效应力、配对误差、分位数、直方图与曲线重采样 |
-| [`test-perf`](test-perf.md) | 独立作用域计时、跨线程统计合并与批量性能测试 |
+| [`cae-bench`](cae-bench.md) | 五库合成负载、结果预检与批量性能测量 |
 | [`xtask`](xtask.md) | 本仓库检查策略、命令行与 Git hooks |
 
 产品维护领域数据、应用编排和 UI。[消费者迁移](consumer-integration.md)说明通用库来源。历史任务链接指向迁移前的架构文档。
@@ -25,4 +25,4 @@
 | [网格](cae-mesh.md) | `quality::tet_quality_by`、`quality::tet_quality_with_threads`、`volume::cell_volumes_by_with_threads` | 按单元采样或计算体积，按列汇总质量 |
 | [后处理](cae-post.md) | `distribution::histogram_with_threads` | 分段计数后合并整数箱 |
 
-[物性](cae-material.md)支持单点求值和串行批量查表，跨线程由调用方分块。[计时工具](test-perf.md)每个线程独立计时，结束后合并统计。比较耗时时保持两版交替执行，避免彼此争用资源。[仓库命令](xtask.md)按检查顺序报告失败，构建与测试的并行度由 Cargo 和测试运行器管理。
+[物性](cae-material.md)支持单点求值和串行批量查表，跨线程由调用方分块。[基准二进制](cae-bench.md)使用上游 yuki-perf 测量五库。比较耗时时保持两版交替执行，避免彼此争用资源。[仓库命令](xtask.md)按检查顺序报告失败，构建与测试的并行度由 Cargo 和测试运行器管理。

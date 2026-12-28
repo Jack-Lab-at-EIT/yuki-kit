@@ -12,6 +12,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "cae-bench"
+version = "0.1.0"
+dependencies = [
+ "cae-doe",
+ "cae-fit",
+ "cae-material",
+ "cae-mesh",
+ "cae-post",
+ "yuki-perf",
+]
+
+[[package]]
 name = "cae-doe"
 version = "0.1.0"
 
@@ -182,17 +194,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "test-perf"
-version = "0.1.0"
-dependencies = [
- "cae-doe",
- "cae-fit",
- "cae-material",
- "cae-mesh",
- "cae-post",
-]
-
-[[package]]
 name = "typenum"
 version = "1.20.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -208,18 +209,24 @@ checksum = "a2c754d6c33795a1c324727428e5a7dedb5b06195f9890bdbcba760d3e246563"
 name = "xtask"
 version = "0.1.0"
 dependencies = [
+ "yuki-platform",
  "yuki-xtask",
 ]
 
 [[package]]
+name = "yuki-perf"
+version = "0.1.0"
+source = "git+https://github.com/Yuki-Nagori/yuki-kit?rev=062d71e5af5fd088141829ed5a54e9a0571c85ff#062d71e5af5fd088141829ed5a54e9a0571c85ff"
+
+[[package]]
 name = "yuki-platform"
 version = "0.1.0"
-source = "git+https://github.com/Yuki-Nagori/yuki-kit?rev=87d4c45ce5175eebbee6415381dc9d94158e781b#87d4c45ce5175eebbee6415381dc9d94158e781b"
+source = "git+https://github.com/Yuki-Nagori/yuki-kit?rev=062d71e5af5fd088141829ed5a54e9a0571c85ff#062d71e5af5fd088141829ed5a54e9a0571c85ff"
 
 [[package]]
 name = "yuki-xtask"
 version = "0.1.0"
-source = "git+https://github.com/Yuki-Nagori/yuki-kit?rev=87d4c45ce5175eebbee6415381dc9d94158e781b#87d4c45ce5175eebbee6415381dc9d94158e781b"
+source = "git+https://github.com/Yuki-Nagori/yuki-kit?rev=062d71e5af5fd088141829ed5a54e9a0571c85ff#062d71e5af5fd088141829ed5a54e9a0571c85ff"
 dependencies = [
  "serde",
  "serde_json",

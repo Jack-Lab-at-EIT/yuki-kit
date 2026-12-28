@@ -6,7 +6,8 @@ use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::process::{Command, Stdio};
 
-use yuki_xtask::{Result, tools::Staging};
+use yuki_platform::{host::executable_name, staging::Staging};
+use yuki_xtask::Result;
 
 fn main() -> Result {
     if let Some(path) = env::var_os("YUKI_CLI_TRACE") {
@@ -21,13 +22,32 @@ fn main() -> Result {
         }
         return Ok(());
     }
+    let output = Command::new(env!("CARGO_BIN_EXE_xtask"))
+        .args(["provision", "--miri", "--cache-info"])
+        .output()?;
+    assert!(output.status.success(), "{output:?}");
+    let info = String::from_utf8(output.stdout)?;
+    let mut lines = info.lines();
+    let key = lines
+        .next()
+        .and_then(|s| s.strip_prefix("key="))
+        .ok_or("缺少缓存键")?;
+    let path = lines
+        .next()
+        .and_then(|s| s.strip_prefix("path="))
+        .ok_or("缺少缓存目录")?;
+    assert!(!key.is_empty() && lines.next().is_none());
+    assert_eq!(
+        std::path::Path::new(path),
+        std::path::Path::new(".toolchain/miri/rustup")
+    );
     check_plans()?;
     check_commit_range()?;
     check_dispatch()
 }
 
 fn check_plans() -> Result {
-    const ALL_MIRI: &str = "miri_packages=cae-doe cae-fit cae-material cae-mesh cae-post test-perf";
+    const ALL_MIRI: &str = "miri_packages=cae-doe cae-fit cae-material cae-mesh cae-post";
     for package in ["cae-doe", "cae-fit", "cae-material", "cae-mesh", "cae-post"] {
         check_plan(
             &[],
@@ -35,10 +55,10 @@ fn check_plans() -> Result {
             &[
                 "changed_files=1",
                 &format!("packages_l1=[\"{package}\"]"),
-                r#"packages_l2=["test-perf"]"#,
+                r#"packages_l2=["cae-bench"]"#,
                 "rust=true",
                 "miri=true",
-                &format!("miri_packages={package} test-perf"),
+                &format!("miri_packages={package}"),
             ],
         )?;
     }
@@ -56,13 +76,13 @@ fn check_plans() -> Result {
         ),
         (
             &[],
-            "crates/test-perf/src/lib.rs\n",
+            "crates/cae-bench/src/main.rs\n",
             &[
-                r#"packages_l1=["test-perf"]"#,
+                r#"packages_l1=["cae-bench"]"#,
                 "packages_l2=[]",
                 "rust=true",
-                "miri=true",
-                "miri_packages=test-perf",
+                "miri=false",
+                "miri_packages=",
             ],
         ),
         (
@@ -70,10 +90,10 @@ fn check_plans() -> Result {
             "crates/cae-post/src/lib.rs\ncrates/xtask/src/main.rs\ncrates/cae-fit/src/lib.rs\ncrates/cae-fit/src/qr.rs\n",
             &[
                 "packages_l1=[\"cae-fit\",\"cae-post\",\"xtask\"]",
-                r#"packages_l2=["test-perf"]"#,
+                r#"packages_l2=["cae-bench"]"#,
                 "rust=true",
                 "miri=true",
-                "miri_packages=cae-fit cae-post test-perf",
+                "miri_packages=cae-fit cae-post",
             ],
         ),
         (
@@ -110,7 +130,7 @@ fn check_plans() -> Result {
             &[
                 "full_scope=true",
                 "packages_l1=[]",
-                "packages_l2=[\"cae-doe\",\"cae-fit\",\"cae-material\",\"cae-mesh\",\"cae-post\",\"test-perf\",\"xtask\"]",
+                "packages_l2=[\"cae-bench\",\"cae-doe\",\"cae-fit\",\"cae-material\",\"cae-mesh\",\"cae-post\",\"xtask\"]",
                 "rust=true",
                 "miri=true",
                 ALL_MIRI,
@@ -219,7 +239,7 @@ fn check_dispatch() -> Result {
     fs::write(&trace, "")?;
     fs::copy(
         env::current_exe()?,
-        dir.path().join(format!("cargo{}", env::consts::EXE_SUFFIX)),
+        dir.path().join(executable_name("cargo")),
     )?;
     let cli = || {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_xtask"));

@@ -1,6 +1,6 @@
 # 测试目录与验证入口
 
-本文说明 yuki-kit 当前 Rust 测试的归属和验证命令。这里只维护试验设计库、拟合库、材料库、网格库、后处理库、性能计时库与仓库 CLI 测试；产品仓的 C++、CMake、Qt/QML 和窗口测试由消费仓负责。
+本文说明 yuki-kit 当前 Rust 测试的归属和验证命令。这里只维护试验设计库、拟合库、材料库、网格库、后处理库、基准二进制与仓库 CLI 测试；产品仓的 C++、CMake、Qt/QML 和窗口测试由消费仓负责。
 
 ## 测试归属
 
@@ -13,7 +13,7 @@
 
 合成样例写明坐标系、单位约定、拓扑与预期方向。外部样例附来源和分发许可。浮点断言记录相对或绝对误差依据，索引、首个失败单元、面归属和错误种类精确比较。
 
-`test-perf` 示例在优化构建下单独测量。常规测试检查返回值、统计和错误路径，避免以墙钟耗时作为通过条件。
+`cae-bench` 二进制在优化构建下单独测量。常规测试检查返回值、统计和错误路径，避免以墙钟耗时作为通过条件。
 
 ## 本地命令
 
@@ -32,6 +32,6 @@ cargo coverage                  # 生成全 workspace 覆盖率报告
 ## CI 与动态检查
 
 - [CI](ci.md) 在 Linux 上运行 PR 选测。默认测试覆盖单元和文档用例，选中的 `xtask` 还运行全 feature 测试。[每周诊断](../../.github/workflows/weekly.yml)定时运行或按默认选项手动触发时，在 Linux、Windows、macOS 上执行全量质量检查与逐包矩阵。手动启用 `native-assets` 时只验收三平台的 LLVM 和 Qt 制品。
-- `cargo ub-check` 使用固定 nightly 对 `cae-doe`、`cae-fit`、`cae-material`、`cae-mesh`、`cae-post`、`test-perf` 运行 Miri 库测试。可指定一个或多个库，例如 `cargo ub-check cae-doe cae-fit`。
+- `cargo ub-check` 使用固定 nightly 对 `cae-doe`、`cae-fit`、`cae-material`、`cae-mesh`、`cae-post` 运行 Miri 库测试。可指定一个或多个库，例如 `cargo ub-check cae-doe cae-fit`。
 - `cargo coverage` 在 `target/rust-coverage/` 写入报告，覆盖全 workspace、全 feature，并按 crate 汇总行覆盖率；摘要按包归属统计，排除独立测试文件和非生产 target 入口，保留内联测试。零行单列，缺失或矛盾的计数会使汇总失败。当前 85% 数值是报告对照基线。覆盖率不能替代行为断言。
 - Miri 和覆盖率使用独立构建目录或工具链设置。记录验证结果时注明命令、平台、工具链、退出状态及未覆盖的目标平台行为。
