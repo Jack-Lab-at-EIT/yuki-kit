@@ -114,6 +114,7 @@
 | 108 | [全因子试验的水平值生成](task/108-factorial-values.md) | done | 107 |
 | 109 | [查询与拟合延迟复测](task/109-kernel-latency.md) | done | 108 |
 | 110 | [正权重扫描和短表查询](task/110-weighted-scan.md) | done | 109 |
+| 111 | [拟合调度和残差输出](task/111-alignment-dispatch.md) | done | 110 |
 
 ## 状态
 

@@ -1,9 +1,17 @@
 use super::{Error, Fit, Frame, Vector};
 use std::num::NonZeroUsize;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 const MAX_WORKERS: usize = 8;
 // 残差只需单次遍历，需较大批次才能摊薄初始化输出和启动线程的开销。
 const MIN_CHUNK: usize = if cfg!(all(test, miri)) { 16 } else { 32_768 };
+
+fn worker_count(len: usize, threads: NonZeroUsize) -> usize {
+    if len < 4 * MIN_CHUNK {
+        return 1;
+    }
+    threads.get().min(MAX_WORKERS).min(len / MIN_CHUNK)
+}
 
 impl Fit {
     /// 按输入顺序扣除整体运动，与 [Self::residuals] 逐位一致。
@@ -19,9 +27,8 @@ impl Fit {
         frame: Frame,
         threads: NonZeroUsize,
     ) -> Result<Vec<Vector>, Error> {
-        let workers = threads.get().min(MAX_WORKERS).min(points.len() / MIN_CHUNK);
+        let workers = worker_count(points.len(), threads);
         if workers > 1
-            && points.len() >= 4 * MIN_CHUNK
             && points.len() == displacements.len()
             && let Some(out) =
                 self.parallel_residuals(points, displacements, frame, workers, |_| true)
@@ -30,6 +37,68 @@ impl Fit {
         }
         // 任一块出现非有限结果时，复用串行路径恢复首错及原始下标。
         self.residuals(points, displacements, frame)
+    }
+
+    /// 按输入顺序返回残差向量和它们在指定坐标系中的欧氏模长。
+    ///
+    /// 模长按 `x.hypot(y).hypot(z)` 计算。预算包含调用线程，分块与
+    /// [Self::residuals_with_threads] 相同。线程启动失败时其余线程接手。
+    ///
+    /// # Errors
+    /// 长度不一致返回 [Error::LengthMismatch]。按输入顺序返回首个样本错误，
+    /// 残差或模长超出有限范围返回 [Error::NumericRange]。
+    pub fn residuals_and_norms_with_threads(
+        &self,
+        points: &[Vector],
+        displacements: &[Vector],
+        frame: Frame,
+        threads: NonZeroUsize,
+    ) -> Result<(Vec<Vector>, Vec<f64>), Error> {
+        if points.len() != displacements.len() {
+            return Err(Error::LengthMismatch);
+        }
+        let workers = worker_count(points.len(), threads);
+        let mut vectors = vec![[0.; 3]; points.len()];
+        let mut norms = vec![0.; points.len()];
+        // 每块遇到第一个非有限模长即可停止。所有工作完成后取最小的原始下标。
+        let first_error = AtomicUsize::new(points.len());
+        let fill = |start: usize, output: &mut [Vector], lengths: &mut [f64]| {
+            for (offset, ((&p, &u), (slot, norm))) in points[start..]
+                .iter()
+                .zip(&displacements[start..])
+                .zip(output.iter_mut().zip(lengths))
+                .enumerate()
+            {
+                let v @ [x, y, z] = self.residual_vector(p, u, frame);
+                *slot = v;
+                *norm = x.hypot(y).hypot(z);
+                // 任一分量非有限时，模长也是无穷或 NaN。
+                if !norm.is_finite() {
+                    first_error.fetch_min(start + offset, Ordering::Relaxed);
+                    break;
+                }
+            }
+        };
+        if workers < 2 {
+            fill(0, &mut vectors, &mut norms);
+        } else {
+            let width = points.len().div_ceil(workers * 4);
+            super::dispatch(
+                workers,
+                vectors
+                    .chunks_mut(width)
+                    .zip(norms.chunks_mut(width))
+                    .enumerate(),
+                |(i, (out, lens))| fill(i * width, out, lens),
+                |_| true,
+            );
+        }
+        let i = first_error.into_inner();
+        if i < points.len() {
+            super::check_sample(points[i], displacements[i], i)?;
+            return Err(Error::NumericRange);
+        }
+        Ok((vectors, norms))
     }
 
     fn parallel_residuals(
@@ -73,6 +142,57 @@ mod tests {
     use crate::alignment::{Mode, fit};
 
     #[test]
+    fn paired_outputs_keep_order_and_report_the_first_failed_norm() -> Result<(), Error> {
+        let tetra = [[0., 0., 0.], [1., 0., 0.], [0., 1., 0.], [0., 0., 1.]];
+        let motion = fit(&tetra, &[[0.; 3]; 4], None, Mode::Rigid)?;
+        let n = MIN_CHUNK * 4 + 3;
+        let points = vec![[0.; 3]; n];
+        let mut shifts: Vec<_> = (0..n).map(|i| [i as f64, -4., 3.]).collect();
+        let batch = |u: &[Vector]| {
+            motion.residuals_and_norms_with_threads(&points, u, Frame::Deformed, NonZeroUsize::MAX)
+        };
+        let empty = motion.residuals_and_norms_with_threads(
+            &[],
+            &[],
+            Frame::Reference,
+            NonZeroUsize::MAX,
+        )?;
+        assert!(empty.0.is_empty() && empty.1.is_empty());
+        assert_eq!(batch(&shifts[1..]), Err(Error::LengthMismatch));
+        let (vectors, norms) = batch(&shifts)?;
+        assert_eq!(vectors.len(), n);
+        for (v, expected) in
+            vectors
+                .into_iter()
+                .zip(motion.residuals(&points, &shifts, Frame::Deformed)?)
+        {
+            assert_eq!(v.map(f64::to_bits), expected.map(f64::to_bits));
+        }
+        assert_eq!(norms.len(), n);
+        for (i, norm) in norms.into_iter().enumerate() {
+            // 两次 hypot 的舍入依赖平台，按相对误差核对解析模长。
+            let expected = (i as f64).hypot(5.);
+            assert!((norm - expected).abs() <= 1e-12 * expected);
+        }
+        // 平方会溢出，模长仍可表示。
+        let large = [[3e200, 4e200, 0.]];
+        let (_, lengths) = motion.residuals_and_norms_with_threads(
+            &points[..1],
+            &large,
+            Frame::Deformed,
+            NonZeroUsize::MIN,
+        )?;
+        assert!((lengths[0] / 5e200 - 1.).abs() < 1e-12);
+        // 单个分量可表示，模长溢出。更早的输入错误优先于溢出。
+        shifts[n - 1][2] = f64::NAN;
+        shifts[MIN_CHUNK] = [f64::MAX, f64::MAX, 0.];
+        assert_eq!(batch(&shifts), Err(Error::NumericRange));
+        shifts[1][1] = f64::INFINITY;
+        assert_eq!(batch(&shifts), Err(Error::InvalidSample { index: 1 }));
+        Ok(())
+    }
+
+    #[test]
     fn parallel_residuals_preserve_bits_and_first_error() -> Result<(), Error> {
         // 无量纲参考四面体绕 z 轴旋转 90° 并放大四倍。
         let tetra = [[0., 0., 0.], [1., 0., 0.], [0., 1., 0.], [0., 0., 1.]];
@@ -90,6 +210,15 @@ mod tests {
             let serial = motion.residuals(&points, &shifts, frame)?;
             let batch = motion.residuals_with_threads(&points, &shifts, frame, budget)?;
             assert_eq!(batch.len(), n);
+            let (vectors, norms) =
+                motion.residuals_and_norms_with_threads(&points, &shifts, frame, budget)?;
+            assert_eq!((vectors.len(), norms.len()), (n, n));
+            for ((v, length), expected) in vectors.into_iter().zip(norms).zip(&serial) {
+                assert_eq!(v.map(f64::to_bits), expected.map(f64::to_bits));
+                let [x, y, z] = v;
+                let expected = x.hypot(y).hypot(z);
+                assert!((length - expected).abs() <= 1e-12 * expected);
+            }
             for (a, b) in batch.iter().zip(serial) {
                 assert_eq!(a.map(f64::to_bits), b.map(f64::to_bits));
             }
