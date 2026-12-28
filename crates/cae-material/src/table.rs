@@ -7,7 +7,7 @@ use crate::MaterialError;
 pub struct PropertyTable<'a> {
     knots: &'a [f64],
     values: &'a [f64],
-    // 近似等距表缓存平均步长倒数，零表示直接二分。
+    // 近似等距表缓存平均步长倒数，零表示未缓存步长。
     inverse_step: f64,
 }
 
@@ -265,6 +265,11 @@ impl<'a> PropertyTable<'a> {
     pub fn value(&self, x: f64) -> Result<f64, MaterialError> {
         if !x.is_finite() {
             return Err(MaterialError::InvalidInput("x"));
+        }
+        // 没有步长估算时，至多 33 个内部节点只需一个至多 16 项的窗口。
+        // 批量查询仍可沿用相邻区间，积分保留原定位方式。
+        if self.inverse_step == 0. && self.knots.len() <= 35 {
+            return Self::value_sorted(self.knots, self.values, x);
         }
         Ok(self.finite_value(x))
     }
@@ -591,9 +596,13 @@ mod tests {
             let table = PropertyTable::new(&xs, &ys)?;
             for &k in &xs {
                 for q in [k.next_down(), k, k.next_up()] {
+                    // 用原始节点的二分结果独立核对两种单点入口。
+                    let right = xs.partition_point(|&k| k < q);
+                    let expected = table.sample(q, right).to_bits();
+                    assert_eq!(table.value(q)?.to_bits(), expected);
                     assert_eq!(
                         PropertyTable::value_sorted(&xs, &ys, q)?.to_bits(),
-                        table.value(q)?.to_bits()
+                        expected
                     );
                     assert_eq!(
                         PropertyTable::value_once(&xs, &ys, q)?.to_bits(),
