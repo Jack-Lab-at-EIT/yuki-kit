@@ -240,3 +240,47 @@ fn composite_batches_cross_corners_axes_and_centers() -> Result<(), Error> {
     }
     Ok(())
 }
+
+#[test]
+fn factorial_rows_keep_values_order_and_length() -> Result<(), Error> {
+    let columns: &[&[i32]] = &[&[8, -2], &[4, 4, 9], &[2, 1]];
+    let mut rows = super::factorial_rows(columns)?;
+    assert_eq!(rows.len(), 12);
+    assert_eq!(rows.next(), Some(vec![8, 4, 2]));
+    assert_eq!(rows.nth(3), Some(vec![8, 9, 2]));
+    assert_eq!(rows.len(), 7);
+    assert_eq!(rows.last(), Some(vec![-2, 9, 1]));
+    let binary: &[&[f64]] = &[&[-0., 0.], &[3., -2.]];
+    let actual: Vec<_> = super::factorial_rows(binary)?
+        .map(|row| (row[0].to_bits(), row[1]))
+        .collect();
+    assert_eq!(
+        actual,
+        [
+            ((-0_f64).to_bits(), 3.),
+            ((-0_f64).to_bits(), -2.),
+            (0, 3.),
+            (0, -2.)
+        ]
+    );
+    Ok(())
+}
+
+#[test]
+fn factorial_rows_validate_before_iteration() {
+    assert_eq!(
+        super::factorial_rows::<u8>(&[]).err(),
+        Some(Error::FactorCount)
+    );
+    assert_eq!(
+        super::factorial_rows(&[&[0, 1][..], &[2], &[]]).err(),
+        Some(Error::TooFewLevels { factor: 1 })
+    );
+    let mut levels = [&[0, 1][..]; usize::BITS as usize + 1];
+    // 按列依次校验，前缀已溢出时不再报告后续的空列。
+    levels[usize::BITS as usize] = &[];
+    assert_eq!(
+        super::factorial_rows(&levels).err(),
+        Some(Error::RunCountOverflow)
+    );
+}
