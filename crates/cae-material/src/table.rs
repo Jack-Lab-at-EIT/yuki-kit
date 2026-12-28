@@ -121,9 +121,29 @@ impl<'a> PropertyTable<'a> {
                 }
             }
         }
-        // 两端已经排除。即使输入无序，区间下标也始终落在 1..=last。
-        let right = 1 + knots[1..last].partition_point(|&k| k < x);
+        let right = if last == 1 {
+            1
+        } else {
+            1 + Self::sorted_right(&knots[1..last], x)
+        };
         Ok(table.sample_interior(x, right))
+    }
+
+    // 首尾各取 W 个内部节点。两窗之间至多漏掉一个节点，用首窗后的
+    // 节点选窗，目标若在窗口右侧，计数自然指向紧随其后的节点。
+    fn sorted_right(knots: &[f64], x: f64) -> usize {
+        fn window<const W: usize>(knots: &[f64], x: f64) -> usize {
+            let start = if knots[W] < x { knots.len() - W } else { 0 };
+            start + knots[start..start + W].iter().filter(|&&k| k < x).count()
+        }
+        match knots.len() {
+            0..=4 => knots.iter().filter(|&&k| k < x).count(),
+            5..=9 => window::<4>(knots, x),
+            10..=17 => window::<8>(knots, x),
+            18..=33 => window::<16>(knots, x),
+            34..=65 => window::<32>(knots, x),
+            _ => knots.partition_point(|&k| k < x),
+        }
     }
 
     fn check_shape(knots: &[f64], values: &[f64]) -> Result<(), MaterialError> {
@@ -540,13 +560,17 @@ mod tests {
 
     #[test]
     fn short_query_counts_only_smaller_knots() -> Result<(), MaterialError> {
-        for n in [2, 7, 31, 32, 33, 47, 48, 49] {
+        for n in 2..=68 {
             let mut xs: Vec<_> = (0..n).map(|i| f64::from(i * i)).collect();
             let mut ys: Vec<_> = xs.iter().map(|x| -x).collect();
             ys[n as usize / 2] = -0.;
             let table = PropertyTable::new(&xs, &ys)?;
             for &k in &xs {
                 for q in [k.next_down(), k, k.next_up()] {
+                    assert_eq!(
+                        PropertyTable::value_sorted(&xs, &ys, q)?.to_bits(),
+                        table.value(q)?.to_bits()
+                    );
                     assert_eq!(
                         PropertyTable::value_once(&xs, &ys, q)?.to_bits(),
                         table.value(q)?.to_bits()

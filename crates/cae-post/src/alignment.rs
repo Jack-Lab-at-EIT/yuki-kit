@@ -200,7 +200,7 @@ pub fn fit(
 
 /// 与 [fit] 求解相同的加权最小二乘问题，预算包含调用线程。
 /// 大样本且预算大于一时，按固定块序合并补偿和，末位舍入可能与串行不同。
-/// 工作线程启动失败时，其余分块由调用线程处理。
+/// 工作线程启动失败时，由调用线程和已启动的线程处理剩余分块。
 ///
 /// # Errors
 /// 与 [fit] 相同，样本和权重错误均使用原始下标。
@@ -404,41 +404,19 @@ impl Plan {
     ) -> T {
         let mut slots: [T; Self::MAX_BLOCKS] = std::array::from_fn(|_| T::default());
         let width = self.len / self.blocks;
-        let run = |first: usize, out: &mut [T]| {
-            for (offset, slot) in out.iter_mut().enumerate() {
-                let i = first + offset;
+        dispatch(
+            self.workers,
+            slots[..self.blocks].iter_mut().enumerate(),
+            |(i, slot)| {
                 let end = if i + 1 == self.blocks {
                     self.len
                 } else {
                     (i + 1) * width
                 };
                 *slot = work(i * width..end);
-            }
-        };
-        let pending = std::thread::scope(|scope| {
-            let mut rest = &mut slots[..self.blocks];
-            let mut first = 0;
-            for left in (2..=self.workers).rev() {
-                let count = rest.len().div_ceil(left);
-                let (part, tail) = rest.split_at_mut(count);
-                let job = &run;
-                if !can_spawn(first)
-                    || std::thread::Builder::new()
-                        .spawn_scoped(scope, move || job(first, part))
-                        .is_err()
-                {
-                    // 启动失败时不再尝试创建线程。
-                    return first;
-                }
-                first += count;
-                rest = tail;
-            }
-            run(first, rest);
-            self.blocks
-        });
-        if pending < self.blocks {
-            run(pending, &mut slots[pending..self.blocks]);
-        }
+            },
+            can_spawn,
+        );
         let mut parts = slots.into_iter().take(self.blocks);
         let mut result = parts.next().unwrap_or_default();
         for part in parts {
@@ -446,6 +424,36 @@ impl Plan {
         }
         result
     }
+}
+
+// 只在领取区间时加锁。工作线程迟到或启动失败时，其余线程仍能取完待处理块。
+fn dispatch<T: Send>(
+    workers: usize,
+    jobs: impl Iterator<Item = T> + Send,
+    work: impl Fn(T) + Sync,
+    can_spawn: impl Fn(usize) -> bool,
+) {
+    let queue = std::sync::Mutex::new(jobs);
+    let run = || loop {
+        let next = queue
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .next();
+        let Some(job) = next else { break };
+        work(job);
+    };
+    std::thread::scope(|scope| {
+        for i in 0..workers - 1 {
+            if !can_spawn(i)
+                || std::thread::Builder::new()
+                    .spawn_scoped(scope, run)
+                    .is_err()
+            {
+                break;
+            }
+        }
+        run();
+    });
 }
 
 #[derive(Default)]
@@ -508,7 +516,7 @@ impl Moments {
 }
 
 #[inline(always)]
-fn means<const FUSED: bool>(
+fn means<const FUSED: bool, const PARALLEL: bool>(
     input: impl Iterator<Item = Sample>,
     offsets: impl Fn(Sample) -> Sample,
     equal: bool,
@@ -528,8 +536,14 @@ fn means<const FUSED: bool>(
             total.add_normalized(w);
         }
         for i in 0..3 {
-            center[i].add(p[i] * w);
-            shift[i].add(u[i] * w);
+            // 并行路径在归并后检查两侧幅值，若可能溢出会按串行顺序重算。
+            if PARALLEL {
+                center[i].add_normalized(p[i] * w);
+                shift[i].add_normalized(u[i] * w);
+            } else {
+                center[i].add(p[i] * w);
+                shift[i].add(u[i] * w);
+            }
         }
         if FUSED {
             let y: Vector = std::array::from_fn(|i| p[i] + u[i]);
@@ -601,7 +615,7 @@ fn moments(
 }
 
 fn suitable(input: impl Iterator<Item = Sample>, (p, u, w): Sample) -> bool {
-    let (mean, raw) = means::<true>(input, |(x, d, v)| (sub(x, p), sub(d, u), v / w), false);
+    let (mean, raw) = means::<true, false>(input, |(x, d, v)| (sub(x, p), sub(d, u), v / w), false);
     let total = mean.total.value();
     if total <= 0. {
         return false;
@@ -623,7 +637,7 @@ fn solve<const PARALLEL: bool, const FUSED: bool, I: Iterator<Item = Sample> + C
         .or_else(|| input.clone().next())
         .ok_or(Error::Degenerate)?;
     let offsets = |(p, u, w): Sample| (sub(p, anchor), sub(u, anchor_shift), w / max_weight);
-    let collect = |items: I| means::<FUSED>(items, offsets, weighted_anchor.is_none());
+    let collect = |items: I| means::<FUSED, PARALLEL>(items, offsets, weighted_anchor.is_none());
     let (
         Means {
             total,
@@ -757,11 +771,11 @@ mod tests {
             blocks: 4,
             workers: 3,
         };
-        for limit in [0, 2, 4] {
+        for limit in [0, 1, 2] {
             let indices = plan.reduce_with(
                 |r| r.collect::<Vec<_>>(),
                 |out, part| out.extend(part),
-                |first| first < limit,
+                |worker| worker < limit,
             );
             assert_eq!(indices, (0..13).collect::<Vec<_>>());
         }

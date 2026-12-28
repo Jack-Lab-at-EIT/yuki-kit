@@ -7,7 +7,7 @@ const MIN_CHUNK: usize = if cfg!(all(test, miri)) { 16 } else { 32_768 };
 
 impl Fit {
     /// 按输入顺序扣除整体运动，与 [Self::residuals] 逐位一致。
-    /// 线程预算包含调用线程，小批次或工作线程启动失败时串行计算。
+    /// 线程预算包含调用线程，小批次串行计算，启动失败时由已有线程接手。
     ///
     /// # Errors
     /// 与 [Self::residuals] 相同，按输入顺序报告首个错误。
@@ -41,8 +41,9 @@ impl Fit {
         can_spawn: impl Fn(usize) -> bool,
     ) -> Option<Vec<Vector>> {
         let mut output = vec![[0.; 3]; points.len()];
-        let mut valid = [false; MAX_WORKERS];
-        let width = points.len().div_ceil(workers);
+        let valid = std::sync::atomic::AtomicBool::new(true);
+        // 将每份额度对应的工作拆为四段，让先完成的线程接手更多区间。
+        let width = points.len().div_ceil(workers * 4);
         let run = |start: usize, out: &mut [Vector]| {
             let mut ok = true;
             for ((&p, &u), slot) in points[start..].iter().zip(&displacements[start..]).zip(out) {
@@ -52,21 +53,17 @@ impl Fit {
             }
             ok
         };
-        std::thread::scope(|scope| {
-            for (i, (part, ok)) in output.chunks_mut(width).zip(&mut valid).enumerate() {
-                let job = &run;
-                if i + 1 == workers {
-                    *ok = run(i * width, part);
-                } else if !can_spawn(i)
-                    || std::thread::Builder::new()
-                        .spawn_scoped(scope, move || *ok = job(i * width, part))
-                        .is_err()
-                {
-                    return;
+        super::dispatch(
+            workers,
+            output.chunks_mut(width).enumerate(),
+            |(i, part)| {
+                if !run(i * width, part) {
+                    valid.store(false, std::sync::atomic::Ordering::Relaxed);
                 }
-            }
-        });
-        valid[..workers].iter().all(|&ok| ok).then_some(output)
+            },
+            can_spawn,
+        );
+        valid.into_inner().then_some(output)
     }
 }
 
@@ -98,11 +95,11 @@ mod tests {
             }
         }
         let frame = Frame::Deformed;
-        assert!(
-            motion
-                .parallel_residuals(&points, &shifts, frame, 4, |i| i < 1)
-                .is_none()
-        );
+        let expected = motion.residuals(&points, &shifts, frame)?;
+        for limit in [0, 1] {
+            let actual = motion.parallel_residuals(&points, &shifts, frame, 4, |i| i < limit);
+            assert_eq!(actual.as_ref(), Some(&expected));
+        }
         let batch = |p: &[Vector], u: &[Vector]| motion.residuals_with_threads(p, u, frame, budget);
         assert_eq!(batch(&points, &shifts[1..]), Err(Error::LengthMismatch));
         let index = 2 * MIN_CHUNK + 7;
