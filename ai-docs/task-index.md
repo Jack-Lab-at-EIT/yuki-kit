@@ -112,6 +112,7 @@
 | 106 | [加权拟合吞吐与短表定位](task/106-alignment-throughput.md) | done | 105 |
 | 107 | [并行拟合延迟与短表查询](task/107-alignment-scheduling.md) | done | 106 |
 | 108 | [全因子试验的水平值生成](task/108-factorial-values.md) | done | 107 |
+| 109 | [查询与拟合延迟复测](task/109-kernel-latency.md) | done | 108 |
 
 ## 状态
 

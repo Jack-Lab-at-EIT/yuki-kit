@@ -689,6 +689,35 @@ fn suitable(input: impl Iterator<Item = Sample>, (p, u, w): Sample) -> bool {
     raw.center(center, shift, total).is_some()
 }
 
+// 只重算发生相消的一侧或两侧。两侧共用一次分块读取，各分量仍独立补偿。
+fn corrected_sums<const N: usize, I: Iterator<Item = Sample>>(
+    plan: Plan,
+    samples: impl Fn(Range<usize>) -> I + Sync,
+    select: impl Fn(Vector, Vector) -> [Vector; N] + Sync,
+) -> [[Sum; 3]; N]
+where
+    [[Sum; 3]; N]: Default,
+{
+    plan.reduce(
+        |r| {
+            let mut sums = [[Sum::default(); 3]; N];
+            for (p, u, w) in samples(r) {
+                for (v, terms) in sums.iter_mut().zip(select(p, u)) {
+                    for (sum, term) in v.iter_mut().zip(terms) {
+                        sum.add_normalized(term * w);
+                    }
+                }
+            }
+            sums
+        },
+        |a, b| {
+            for (x, y) in a.iter_mut().flatten().zip(b.into_iter().flatten()) {
+                x.merge(y);
+            }
+        },
+    )
+}
+
 fn solve<const PARALLEL: bool, const FUSED: bool, I: Iterator<Item = Sample> + Clone>(
     input: I,
     plan: Plan,
@@ -754,31 +783,21 @@ fn solve<const PARALLEL: bool, const FUSED: bool, I: Iterator<Item = Sample> + C
     let mean = |s: Sum| s.value() / total;
     // 短组内的舍入误差会在正负项抵消时放大。任一轴保留不足
     // 绝对值和的 1/64 时，仅按原块序逐项补偿重算对应的三维均值。
-    let corrected = |sums: [Sum; 3], abs: Vector, displacements: bool| {
-        if !PARALLEL || !FUSED || (0..3).all(|i| sums[i].value().abs() * 64. >= abs[i]) {
-            return finite(sums.map(mean));
-        }
-        let accurate = plan.reduce(
-            |r| {
-                let mut v = [Sum::default(); 3];
-                for (p, u, w) in samples(r).map(offsets) {
-                    let terms = if displacements { u } else { p };
-                    for (sum, term) in v.iter_mut().zip(terms) {
-                        sum.add_normalized(term * w);
-                    }
-                }
-                v
-            },
-            |a, b| {
-                for (x, y) in a.iter_mut().zip(b) {
-                    x.merge(y);
-                }
-            },
-        );
-        finite(accurate.map(mean))
+    let cancelled = |sums: [Sum; 3], abs: Vector| {
+        PARALLEL && FUSED && !(0..3).all(|i| sums[i].value().abs() * 64. >= abs[i])
     };
-    let center = corrected(center, magnitude[0], false)?;
-    let shift = corrected(shift, magnitude[1], true)?;
+    let relative = |r| samples(r).map(offsets);
+    let [center, shift] = match (
+        cancelled(center, magnitude[0]),
+        cancelled(shift, magnitude[1]),
+    ) {
+        (false, false) => [center, shift],
+        (true, false) => [corrected_sums(plan, relative, |p, _| [p])[0], shift],
+        (false, true) => [center, corrected_sums(plan, relative, |_, u| [u])[0]],
+        (true, true) => corrected_sums(plan, relative, |p, u| [p, u]),
+    };
+    let center = finite(center.map(mean))?;
+    let shift = finite(shift.map(mean))?;
     let centered = if FUSED && sx.max(sy) <= 1e60 {
         raw.center(center, shift, total)
     } else {
@@ -942,9 +961,11 @@ mod tests {
 
     #[test]
     fn grouped_means_recover_terms_lost_to_cancellation() -> Result<(), Error> {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
         // 每块中间的小量会被普通加法舍去。参考点与位移在不同轴上相消。
         let tiny = f64::EPSILON / 4.;
-        for (point, displacement) in [(true, true), (true, false), (false, true)] {
+        for (point, displacement) in [(true, true), (true, false), (false, true), (false, false)] {
             let data: [Sample; 16] = std::array::from_fn(|i| {
                 let j = i % 8;
                 let x = [0., 1., tiny, -1., 0., 0., 0., 0.][j];
@@ -956,19 +977,28 @@ mod tests {
                 let d = if displacement { x } else { x.abs() };
                 (p, [0., d / 8., 0.], if j == 2 { 0.5 } else { 1. })
             });
-            let range = |r: Range<usize>| data[r].iter().copied();
+            let reads = [AtomicUsize::new(0), AtomicUsize::new(0)];
+            let range = |r: Range<usize>| {
+                reads[r.start / 8].fetch_add(1, Ordering::Relaxed);
+                data[r].iter().copied()
+            };
             let plan = Plan {
                 len: data.len(),
                 blocks: 2,
                 workers: 2,
             };
             let fit = solve::<true, true, _>(
-                range(0..data.len()),
+                data.iter().copied(),
                 plan,
                 range,
                 Some(data[0]),
                 Mode::Similarity,
             )?;
+            // 每块先求锚点矩，任一侧相消时只再读取一次。
+            assert_eq!(
+                reads.map(AtomicUsize::into_inner),
+                [1 + usize::from(point || displacement); 2]
+            );
             assert_eq!(fit.center[0], if point { tiny / 15. } else { 4. / 15. });
             assert_eq!(
                 fit.shift[1],
