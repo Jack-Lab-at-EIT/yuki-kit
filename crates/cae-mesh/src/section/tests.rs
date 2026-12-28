@@ -335,14 +335,21 @@ fn snap_includes_the_exact_tolerance_but_excludes_distant_cells() -> Result<(), 
 #[test]
 fn cancellation_during_node_projection_returns_no_partial_cut() {
     let (mut points, cells) = fixture(false);
-    points.resize(8193, points[0]);
+    points.resize(2 * PROJECTION_INTERVAL + 1, points[0]);
     // 求投影范围和计算距离两次扫描的第二块。
     for cancel_at in [3, 6] {
         let polls = std::cell::Cell::new(0);
-        let result = section_tet_mesh(&points, &cells, [0., 0., 1.], 0.5, || {
-            polls.set(polls.get() + 1);
-            polls.get() == cancel_at
-        });
+        let result = section_tet_mesh_by(
+            &points,
+            &cells,
+            [0., 0., 1.],
+            0.5,
+            || {
+                polls.set(polls.get() + 1);
+                polls.get() == cancel_at
+            },
+            |_| panic!("节点投影取消后不应访问单元"),
+        );
         assert_eq!(result, Err(MeshError::Cancelled));
     }
 }

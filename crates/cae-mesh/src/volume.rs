@@ -72,8 +72,10 @@ pub fn cell_volumes_by_with_threads<T: Sync>(
     Ok(volumes)
 }
 
+const CELLS_PER_THREAD: usize = crate::workload_size(4096, 32);
+
 fn volume_threads(cells: usize, budget: NonZeroUsize) -> usize {
-    budget.get().min((cells / 4096).max(1))
+    budget.get().min((cells / CELLS_PER_THREAD).max(1))
 }
 
 #[inline]
@@ -211,13 +213,19 @@ mod tests {
 
     #[test]
     fn volume_threads_follow_work_and_budget() {
-        assert_eq!(volume_threads(8191, NonZeroUsize::MAX), 1);
-        assert_eq!(volume_threads(8192, NonZeroUsize::MAX), 2);
-        assert_eq!(volume_threads(4096 * 17, NonZeroUsize::MAX), 17);
+        if !cfg!(miri) {
+            assert_eq!(CELLS_PER_THREAD, 4096);
+        }
+        assert_eq!(
+            volume_threads(2 * CELLS_PER_THREAD - 1, NonZeroUsize::MAX),
+            1
+        );
+        assert_eq!(volume_threads(2 * CELLS_PER_THREAD, NonZeroUsize::MAX), 2);
+        assert_eq!(volume_threads(CELLS_PER_THREAD * 17, NonZeroUsize::MAX), 17);
         assert_eq!(volume_threads(usize::MAX, NonZeroUsize::MIN), 1);
         assert_eq!(
             volume_threads(usize::MAX, NonZeroUsize::MAX),
-            usize::MAX / 4096
+            usize::MAX / CELLS_PER_THREAD
         );
     }
 
@@ -230,19 +238,19 @@ mod tests {
             [0., 0., 1.],
             [0., 0., 2.],
         ];
-        let mut cells = vec![CELL; 8193];
-        cells[4097][3] = 4;
+        let mut cells = vec![CELL; 2 * CELLS_PER_THREAD + 1];
+        cells[CELLS_PER_THREAD + 1][3] = 4;
         let calculate =
             |cells: &[Tet]| cell_volumes_by_with_threads(&points, cells, |t| *t, NonZeroUsize::MAX);
         assert_eq!(
             calculate(&cells)?,
             cell_volumes_by(&points, &cells, |t| *t)?
         );
-        cells[4100][3] = 5;
+        cells[CELLS_PER_THREAD + 4][3] = 5;
         assert_eq!(
             calculate(&cells),
             Err(MeshError::MissingNode {
-                cell: 4100,
+                cell: CELLS_PER_THREAD + 4,
                 node: 5
             })
         );

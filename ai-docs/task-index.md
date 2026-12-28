@@ -95,6 +95,7 @@
 | 089 | [网格采样、物性表构造与拟合复测](task/089-cae-sampling.md) | done | 088 |
 | 090 | [上游计时、平台工具与按需 Miri](task/090-upstream-perf.md) | done | 089 |
 | 091 | [按宿主合并质量作业并复核拟合与截面](task/091-group-quality.md) | done | 090 |
+| 092 | [缩短 Miri 快速检查](task/092-quick-miri.md) | done | 091 |
 
 ## 状态
 

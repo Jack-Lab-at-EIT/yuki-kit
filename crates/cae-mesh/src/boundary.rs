@@ -83,7 +83,7 @@ impl Exterior {
     }
 }
 
-pub(crate) const INTERVAL: usize = 4096;
+pub(crate) const INTERVAL: usize = crate::workload_size(4096, 32);
 
 pub(crate) fn checkpoint(
     index: usize,
@@ -120,7 +120,7 @@ pub(crate) fn pair_faces<T>(
     check_cancelled(&mut cancelled)?;
     // 按最小节点首次参与配对的单元段分表。共享面始终落在同一张表内，
     // 节点重新编号不会打散连续单元的全部写入。大量未使用节点时使用单表。
-    const GROUP_CELLS: usize = 3072;
+    const GROUP_CELLS: usize = crate::workload_size(3072, 24);
     let requested = cells.len().div_ceil(GROUP_CELLS);
     let groups = if points.len() <= capacity && requested < u32::MAX as usize {
         requested
