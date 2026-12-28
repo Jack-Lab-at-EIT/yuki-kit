@@ -117,6 +117,7 @@
 | 111 | [拟合调度和残差输出](task/111-alignment-dispatch.md) | done | 110 |
 | 112 | [独立拟合调度与短表查询](task/112-fit-scheduling.md) | done | 111 |
 | 113 | [残差输出与批量查表](task/113-residual-table-batches.md) | done | 112 |
+| 114 | [插值定位、权重扫描与残差输出](task/114-regular-intervals.md) | done | 113 |
 
 ## 状态
 

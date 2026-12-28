@@ -3,7 +3,8 @@ use std::num::NonZeroUsize;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 const MAX_WORKERS: usize = 8;
-// 残差只需单次遍历，需较大批次才能摊薄初始化输出和启动线程的开销。
+const TILE: usize = 512;
+// 每点残差计算量小，需较大批次才能摊薄初始化输出和启动线程的开销。
 const MIN_CHUNK: usize = if cfg!(all(test, miri)) { 16 } else { 32_768 };
 
 fn worker_count(len: usize, threads: NonZeroUsize) -> usize {
@@ -47,14 +48,9 @@ impl Fit {
         threads: NonZeroUsize,
     ) -> Result<Vec<Vector>, Error> {
         let workers = worker_count(points.len(), threads);
-        if workers > 1
-            && points.len() == displacements.len()
-            && let Some(out) =
-                self.parallel_residuals(points, displacements, frame, workers, |_| true)
-        {
-            return Ok(out);
+        if workers > 1 && points.len() == displacements.len() {
+            return self.parallel_residuals(points, displacements, frame, workers, |_| true);
         }
-        // 任一块出现非有限结果时，复用串行路径恢复首错及原始下标。
         self.residuals(points, displacements, frame)
     }
 
@@ -84,7 +80,6 @@ impl Fit {
         let first_error = AtomicUsize::new(points.len());
         let fill = |start: usize, output: &mut [Vector], lengths: &mut [f64]| {
             // 先连续写一小段向量，再就近求模长，避免逐点调用 hypot 打断矩阵运算。
-            const TILE: usize = 512;
             for (i, (out, lens)) in output
                 .chunks_mut(TILE)
                 .zip(lengths.chunks_mut(TILE))
@@ -142,12 +137,34 @@ impl Fit {
         frame: Frame,
         workers: usize,
         can_spawn: impl Fn(usize) -> bool,
-    ) -> Option<Vec<Vector>> {
+    ) -> Result<Vec<Vector>, Error> {
         let mut output = vec![[0.; 3]; points.len()];
-        let valid = std::sync::atomic::AtomicBool::new(true);
+        let first_error = AtomicUsize::new(points.len());
         // 将每份额度对应的工作拆为四段，让先完成的线程接手更多区间。
         let width = points.len().div_ceil(workers * 4);
         let run = |start: usize, out: &mut [Vector]| {
+            // 变形系无需回转，先连续写出再批量检查，可让编译器分别向量化两段运算。
+            // 参考系保留单遍计算，免去额外读取。
+            if frame == Frame::Deformed {
+                for (i, out) in out.chunks_mut(TILE).enumerate() {
+                    let base = start + i * TILE;
+                    for ((&p, &u), slot) in points[base..]
+                        .iter()
+                        .zip(&displacements[base..])
+                        .zip(&mut *out)
+                    {
+                        *slot = self.residual_vector(p, u, Frame::Deformed);
+                    }
+                    let finite = out
+                        .as_flattened()
+                        .iter()
+                        .fold(true, |ok, x| ok & x.is_finite());
+                    if !finite {
+                        return false;
+                    }
+                }
+                return true;
+            }
             let mut ok = true;
             for ((&p, &u), slot) in points[start..].iter().zip(&displacements[start..]).zip(out) {
                 let v = self.residual_vector(p, u, frame);
@@ -160,13 +177,23 @@ impl Fit {
             workers,
             output.chunks_mut(width).enumerate(),
             |(i, part)| {
-                if !run(i * width, part) {
-                    valid.store(false, std::sync::atomic::Ordering::Relaxed);
+                // 只在出错段定位首个非有限向量，避免重新分配并串行重算全部残差。
+                if !run(i * width, part)
+                    && let Some(offset) = part
+                        .iter()
+                        .position(|v| !v.iter().copied().all(f64::is_finite))
+                {
+                    first_error.fetch_min(i * width + offset, Ordering::Relaxed);
                 }
             },
             can_spawn,
         );
-        valid.into_inner().then_some(output)
+        let i = first_error.into_inner();
+        if i < points.len() {
+            super::check_sample(points[i], displacements[i], i)?;
+            return Err(Error::NumericRange);
+        }
+        Ok(output)
     }
 }
 
@@ -313,7 +340,7 @@ mod tests {
         let expected = motion.residuals(&points, &shifts, frame)?;
         for limit in [0, 1] {
             let actual = motion.parallel_residuals(&points, &shifts, frame, 4, |i| i < limit);
-            assert_eq!(actual.as_ref(), Some(&expected));
+            assert_eq!(actual.as_ref(), Ok(&expected));
         }
         let batch = |p: &[Vector], u: &[Vector]| motion.residuals_with_threads(p, u, frame, budget);
         assert_eq!(batch(&points, &shifts[1..]), Err(Error::LengthMismatch));
@@ -321,8 +348,16 @@ mod tests {
         shifts[n - 1][1] = f64::INFINITY;
         shifts[index][2] = f64::NAN;
         assert_eq!(batch(&points, &shifts), Err(Error::InvalidSample { index }));
+        // 前一段只有数值越界，同段更早的无效输入仍须优先报告。
         points[1][0] = f64::MAX;
         assert_eq!(batch(&points, &shifts), Err(Error::NumericRange));
+        shifts[0][2] = f64::NAN;
+        for frame in [Frame::Deformed, Frame::Reference] {
+            assert_eq!(
+                motion.parallel_residuals(&points, &shifts, frame, 4, |_| false),
+                Err(Error::InvalidSample { index: 0 })
+            );
+        }
         Ok(())
     }
 }
