@@ -78,6 +78,22 @@ pub fn section_tet_mesh_by<T>(
     cancelled: impl Fn() -> bool,
     nodes: impl Fn(&T) -> Tet,
 ) -> Result<TetSection, MeshError> {
+    // 只有节点数足够时才尝试证明单元独立，避免在连通网格的扫描中逐项判断。
+    if cells.len() <= points.len() / 4 {
+        section_impl::<true, _>(points, cells, normal, fraction, cancelled, nodes)
+    } else {
+        section_impl::<false, _>(points, cells, normal, fraction, cancelled, nodes)
+    }
+}
+
+fn section_impl<const CHECK_SHARING: bool, T>(
+    points: &[Point],
+    cells: &[T],
+    normal: Point,
+    fraction: f64,
+    cancelled: impl Fn() -> bool,
+    nodes: impl Fn(&T) -> Tet,
+) -> Result<TetSection, MeshError> {
     let normal = normalize(normal)?;
     if !fraction.is_finite() || !(0.0..=1.0).contains(&fraction) {
         return Err(MeshError::InvalidFraction);
@@ -92,6 +108,13 @@ pub fn section_tet_mesh_by<T>(
     let (mut distances, snap_bound) = plane_distances(points, normal, fraction, &cancelled)?;
     // 节点只在所有邻接单元的容差内才共面。任一单元超限即置位，无需保存最小容差。
     let mut crossing = 0usize;
+    // 只有容差带内或跨过平面的单元可能输出交点。遇到重复节点就对整次求交启用全局去重。
+    let mut independent = CHECK_SHARING;
+    let mut seen = if independent {
+        vec![0u64; points.len().div_ceil(64)]
+    } else {
+        Vec::new()
+    };
     let mut outside = if snap_bound > 0. {
         vec![0u64; points.len().div_ceil(64)]
     } else {
@@ -110,6 +133,17 @@ pub fn section_tet_mesh_by<T>(
         if !span.is_finite() || (span == 0. && d[0] == 0.) {
             return Err(MeshError::NumericRange);
         }
+        if independent && low <= snap_bound && high >= -snap_bound {
+            for node in cell {
+                let word = &mut seen[node as usize / 64];
+                let bit = 1u64 << (node % 64);
+                if *word & bit != 0 {
+                    independent = false;
+                    break;
+                }
+                *word |= bit;
+            }
+        }
         // 全网格无需吸附，或单元完全落在容差带之外，均可跳过节点标记。
         if snap_bound == 0. || low > snap_bound || high < -snap_bound {
             crossing += usize::from(low < 0. && high > 0.);
@@ -124,6 +158,7 @@ pub fn section_tet_mesh_by<T>(
             }
         }
     }
+    drop(seen);
     for (chunk, mask) in distances.chunks_mut(64).zip(outside) {
         if mask != u64::MAX {
             for (i, d) in chunk.iter_mut().enumerate() {
@@ -143,8 +178,8 @@ pub fn section_tet_mesh_by<T>(
         normal,
         fraction,
     };
-    let mut point_ids = HashMap::with_capacity(reserve);
-    let mut triangles = HashSet::with_capacity(crossing);
+    let mut point_ids = HashMap::with_capacity(if independent { 0 } else { reserve });
+    let mut triangles = HashSet::with_capacity(if independent { 0 } else { crossing });
 
     // 平面与单元至多交于四点，所有候选单元复用同一缓冲区。
     let mut polygon = Vec::with_capacity(4);
@@ -154,14 +189,21 @@ pub fn section_tet_mesh_by<T>(
         }
         // 外部访问器可能具有内部状态，第二次读取仍需防止越界。
         let cell = nodes(item);
-        if let Some(node) = cell.into_iter().find(|&node| node as usize >= points.len()) {
-            return Err(MeshError::MissingNode {
-                cell: source_tetrahedron,
-                node,
-            });
-        }
-        let offsets = cell.map(|node| distances[node as usize]);
-        if offsets.iter().all(|&d| d > 0.0) || offsets.iter().all(|&d| d < 0.0) {
+        let [a, b, c, d] = cell.map(|node| {
+            distances
+                .get(node as usize)
+                .copied()
+                .ok_or(MeshError::MissingNode {
+                    cell: source_tetrahedron,
+                    node,
+                })
+        });
+        let offsets = [a?, b?, c?, d?];
+        // 每组比较四个距离，避免按节点短路。零距离仍参与求交。
+        let [a, b, c, d] = offsets;
+        if ((a > 0.) & (b > 0.) & (c > 0.) & (d > 0.))
+            || ((a < 0.) & (b < 0.) & (c < 0.) & (d < 0.))
+        {
             continue;
         }
 
@@ -173,31 +215,45 @@ pub fn section_tet_mesh_by<T>(
         if polygon.len() == 4 {
             order_quad(&mut polygon)?;
         }
-        for pair in polygon[1..].windows(2) {
+        let mut local_ids = [None; 4];
+        for (i, pair) in polygon[1..].windows(2).enumerate() {
             let [first, second, third] = [polygon[0], pair[0], pair[1]];
             let orientation =
                 triangle_orientation(first.position, second.position, third.position, normal)?;
             if orientation == 0.0 {
                 continue;
             }
-            let mut nodes = [first, second, third].map(|point| {
-                *point_ids.entry(point.key).or_insert_with(|| {
-                    let id = section.points.len();
-                    section.points.push(point.position);
-                    id
+            // 四边形的两片共用对角线。按首个有效三角形的访问次序编号。
+            let mut nodes = if independent {
+                [0, i + 1, i + 2].map(|j| {
+                    *local_ids[j].get_or_insert_with(|| {
+                        section.points.push(polygon[j].position);
+                        section.points.len() - 1
+                    })
                 })
-            });
-            let mut key = nodes;
-            key.sort_unstable();
-            if triangles.insert(key) {
-                if orientation < 0.0 {
-                    nodes.swap(1, 2);
+            } else {
+                [first, second, third].map(|point| {
+                    *point_ids.entry(point.key).or_insert_with(|| {
+                        let id = section.points.len();
+                        section.points.push(point.position);
+                        id
+                    })
+                })
+            };
+            if !independent {
+                let mut key = nodes;
+                key.sort_unstable();
+                if !triangles.insert(key) {
+                    continue;
                 }
-                section.triangles.push(TetSectionTriangle {
-                    nodes,
-                    source_tetrahedron,
-                });
             }
+            if orientation < 0.0 {
+                nodes.swap(1, 2);
+            }
+            section.triangles.push(TetSectionTriangle {
+                nodes,
+                source_tetrahedron,
+            });
         }
     }
     if cancelled() {

@@ -460,3 +460,38 @@ fn opposite_large_coordinates_keep_the_midpoint_after_renumbering() -> Result<()
     }
     Ok(())
 }
+
+#[test]
+fn disjoint_nodes_and_late_duplicate_preserve_section_order() -> Result<(), MeshError> {
+    let (tet, _) = fixture(false);
+    let mut points = tet.clone();
+    points.resize(64, [0.; 3]);
+    points.extend(tet);
+    let cells = [[0, 1, 2, 3], [64, 65, 66, 67]];
+    for (normal, fraction, vertices, faces) in [([1., 1., 0.], 0.5, 8, 4), ([0., 0., 1.], 0., 6, 2)]
+    {
+        let cut = |cells: &[Tet]| section_tet_mesh(&points, cells, normal, fraction, || false);
+        let section = cut(&cells)?;
+        assert_eq!(section.points.len(), vertices);
+        assert_eq!(section.triangles.len(), faces);
+        assert_eq!(section.triangles[faces - 1].source_tetrahedron, 1);
+        // 坐标重合的不同节点保留各自编号，末尾重复单元不能再次输出面片。
+        assert_eq!(section, cut(&[cells[0], cells[1], cells[0]])?);
+        assert_eq!(section, cut(&cells.repeat(9))?);
+    }
+    Ok(())
+}
+
+#[test]
+fn shared_face_only_reached_by_snapping_is_emitted_once() -> Result<(), MeshError> {
+    let (mut points, _) = fixture(false);
+    for point in &mut points[..3] {
+        point[2] = f64::EPSILON;
+    }
+    points.resize(8, [0.; 3]);
+    let section = section_tet_mesh(&points, &[[0, 1, 2, 3]; 2], [0., 0., 1.], 0., || false)?;
+    assert_eq!(section.points.len(), 3);
+    assert_eq!(section.triangles.len(), 1);
+    assert_eq!(section.triangles[0].source_tetrahedron, 0);
+    Ok(())
+}

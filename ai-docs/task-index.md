@@ -96,6 +96,7 @@
 | 090 | [上游计时、平台工具与按需 Miri](task/090-upstream-perf.md) | done | 089 |
 | 091 | [按宿主合并质量作业并复核拟合与截面](task/091-group-quality.md) | done | 090 |
 | 092 | [缩短 Miri 快速检查](task/092-quick-miri.md) | done | 091 |
+| 093 | [截面交点共享与拟合残差复核](task/093-section-ownership.md) | done | 092 |
 
 ## 状态
 
