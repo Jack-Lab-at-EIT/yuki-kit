@@ -370,9 +370,11 @@ impl Plan {
         let input = make(0..self.len);
         // 先抽查分散在输入各段的少量样本。薄片等容易相消的输入直接
         // 分两遍处理。抽查仅用于选路，最终判定使用全部有效样本。
-        let fused = mode == Mode::Similarity && self.len >= 2048 && {
-            let stride = self.len / 32;
-            let probe = (0..32).flat_map(|i| {
+        let fused = mode == Mode::Similarity && self.len >= 512 && {
+            // 小批次缩短抽样，避免选路本身抵消省去第二次遍历的收益。
+            let count = if self.len < 2048 { 12 } else { 32 };
+            let stride = self.len / count;
+            let probe = (0..count).flat_map(|i| {
                 // 段内也错开位置，避免周期网格每次都采到同一行。
                 let offset = (i as u32).wrapping_mul(0x9e37_79b9) as usize;
                 let j = i * stride + offset % stride;
@@ -952,6 +954,33 @@ mod tests {
                 full.residual(p, u, Frame::Deformed)?,
             );
         }
+        Ok(())
+    }
+
+    #[test]
+    fn small_similarity_keeps_sparse_support_and_tail_errors() -> Result<(), Error> {
+        let cube: Vec<Vector> = (0..512)
+            .map(|i| std::array::from_fn(|j| if i & (1 << j) == 0 { -1. } else { 1. }))
+            .collect();
+        let dilation: Vec<_> = cube.iter().map(|p| p.map(|x| x * 0.25)).collect();
+        let fit_cube = fit(&cube, &dilation, None, Mode::Similarity)?;
+        assert!((fit_cube.scale() - 1.25).abs() < 1e-12);
+
+        // 抽样未覆盖末尾的支撑点时仍须完整求解，零权重也要检查样本。
+        let mut points = vec![[0.; 3]; 513];
+        let mut weights = vec![0.; points.len()];
+        for (i, p) in points[505..].iter_mut().enumerate() {
+            *p = std::array::from_fn(|j| if i & (1 << j) == 0 { -1. } else { 1. });
+        }
+        weights[505..].fill(1.);
+        let shifts: Vec<_> = points.iter().map(|p| p.map(|x| x * 0.25)).collect();
+        let solve = |p: &[Vector]| fit(p, &shifts, Some(&weights), Mode::Similarity);
+        assert!((solve(&points)?.scale() - 1.25).abs() < 1e-12);
+        points[504][1] = f64::NAN;
+        assert_eq!(
+            solve(&points).err(),
+            Some(Error::InvalidSample { index: 504 })
+        );
         Ok(())
     }
 

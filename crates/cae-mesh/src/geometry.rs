@@ -137,6 +137,14 @@ pub(super) fn cell_determinant(
             Err(MeshError::InvalidTet { cell })
         };
     }
+    scaled_cell_determinant([a, b, c], edges, cell)
+}
+
+pub(super) fn scaled_cell_determinant(
+    [a, b, c]: [Point; 3],
+    edges: [Point; 3],
+    cell: usize,
+) -> Result<(f64, i32), MeshError> {
     // 重复顶点的行列式在浮点消去后可能残留微小正值。
     if a == b || a == c || b == c {
         return Err(MeshError::InvalidTet { cell });
@@ -156,6 +164,15 @@ pub(super) fn scaled_orientation(edges: [Point; 3]) -> Result<f64, MeshError> {
 pub(super) fn binary_scale(exponent: i32) -> f64 {
     debug_assert!((-1022..=1023).contains(&exponent));
     f64::from_bits(((exponent + 1023) as u64) << 52)
+}
+
+// 二次幂的倒数仍能精确表示。最大指数对应次正规倒数。
+pub(super) fn inverse_scale(shift: i32) -> f64 {
+    if shift == 1023 {
+        f64::MIN_POSITIVE * 0.5
+    } else {
+        binary_scale(-shift)
+    }
 }
 
 // 次正规数沿用最小正规尺度，零分量不影响行列式。
@@ -214,10 +231,10 @@ fn scaled_fallback(original: [Point; 3]) -> Result<(f64, i32), MeshError> {
     for axis in 0..3 {
         let largest = edges.iter().map(|e| e[axis].abs()).fold(0., f64::max);
         let shift = binary_exponent(largest);
-        let scale = binary_scale(shift);
+        let inverse = inverse_scale(shift);
         exponent += shift;
         for edge in &mut edges {
-            edge[axis] /= scale;
+            edge[axis] *= inverse;
         }
     }
     let [a, b, c] = edges;

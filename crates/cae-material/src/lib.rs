@@ -19,7 +19,7 @@ mod viscosity;
 
 pub use pvt::{ModifiedTait, TaitBranch, TransitionSide};
 pub use table::PropertyTable;
-pub use viscosity::{CrossWlf, ModifiedCross};
+pub use viscosity::{CrossWlf, ModifiedCross, ShearCurve};
 
 /// 物性模型的参数、状态或数值范围错误。表中行号从零开始。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
