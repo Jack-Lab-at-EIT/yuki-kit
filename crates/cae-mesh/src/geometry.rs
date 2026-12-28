@@ -119,11 +119,20 @@ pub(super) fn cell_determinant(
     [origin, a, b, c]: [Point; 4],
     cell: usize,
 ) -> Result<(f64, i32), MeshError> {
+    let edges = [sub(a, origin), sub(b, origin), sub(c, origin)];
+    // 可靠的直接行列式已排除重复顶点，近消去时才需要显式比较。
+    if let Some(det) = direct_determinant(edges) {
+        return if det > 0. {
+            Ok((det, 0))
+        } else {
+            Err(MeshError::InvalidTet { cell })
+        };
+    }
     // 重复顶点的行列式在浮点消去后可能残留微小正值。
     if a == b || a == c || b == c {
         return Err(MeshError::InvalidTet { cell });
     }
-    let determinant = scaled_determinant([sub(a, origin), sub(b, origin), sub(c, origin)])?;
+    let determinant = scaled_fallback(edges)?;
     if determinant.0 <= 0.0 {
         return Err(MeshError::InvalidTet { cell });
     }
@@ -161,17 +170,30 @@ pub(super) fn rescale(mut value: f64, mut exponent: i32) -> f64 {
 // 返回行列式的有效值与二进制指数。仅判断方向时可以忽略指数。
 #[inline]
 fn scaled_determinant(original: [Point; 3]) -> Result<(f64, i32), MeshError> {
+    if let Some(det) = direct_determinant(original) {
+        return Ok((det, 0));
+    }
+    scaled_fallback(original)
+}
+
+#[inline]
+fn direct_determinant(original: [Point; 3]) -> Option<f64> {
     // 常用尺度下直接计算。所有三次积都不会溢出，且判定界限为正规数。
     // 上界取最大边分量的三次方，覆盖按轴归一化时三个二次幂的乘积。
     let [a, b, c] = original;
-    let max = largest(a).max(largest(b)).max(largest(c));
+    let max = a[0]
+        .abs()
+        .max(b[0].abs())
+        .max(c[0].abs())
+        .max(a[1].abs().max(b[1].abs()).max(c[1].abs()))
+        .max(a[2].abs().max(b[2].abs()).max(c[2].abs()));
     if (binary_scale(-300)..=binary_scale(300)).contains(&max) {
         let det = dot(a, cross(b, c));
         if det.abs() > 256. * f64::EPSILON * max * max * max {
-            return Ok((det, 0));
+            return Some(det);
         }
     }
-    scaled_fallback(original)
+    None
 }
 
 fn scaled_fallback(original: [Point; 3]) -> Result<(f64, i32), MeshError> {
@@ -279,4 +301,44 @@ pub(super) fn add_component(parts: &mut [f64], len: usize, mut sum: f64) -> usiz
         write += 1;
     }
     write
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn direct_cell_matches_duplicate_first_evaluation() {
+        let mut state = 72_u64;
+        for shift in [-900, -300, -10, 0, 10, 300, 900] {
+            let scale = binary_scale(shift);
+            for iteration in 0..500 {
+                let mut corners: [Point; 4] = std::array::from_fn(|_| {
+                    std::array::from_fn(|_| {
+                        state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
+                        ((state >> 32) as f64 / 4294967296. - 0.5) * scale
+                    })
+                });
+                if iteration % 3 == 0 {
+                    corners[3] = corners[1 + iteration % 2];
+                }
+                let [o, a, b, c] = corners;
+                let expected = if a == b || a == c || b == c {
+                    Err(MeshError::InvalidTet { cell: 7 })
+                } else {
+                    scaled_determinant([sub(a, o), sub(b, o), sub(c, o)]).and_then(|d| {
+                        if d.0 <= 0. {
+                            Err(MeshError::InvalidTet { cell: 7 })
+                        } else {
+                            Ok(d)
+                        }
+                    })
+                };
+                let bits = |result: Result<(f64, i32), MeshError>| {
+                    result.map(|(value, exponent)| (value.to_bits(), exponent))
+                };
+                assert_eq!(bits(cell_determinant(corners, 7)), bits(expected));
+            }
+        }
+    }
 }
