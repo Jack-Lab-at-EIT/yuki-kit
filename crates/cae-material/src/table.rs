@@ -64,14 +64,31 @@ impl<'a> PropertyTable<'a> {
         if x >= knots[last] {
             return Ok(values[last]);
         }
-        // 两端已经排除。即使输入无序，区间下标也始终落在 1..=last。
-        let right = 1 + knots[1..last].partition_point(|&k| k < x);
-        Ok(Self {
+        let table = Self {
             knots,
             values,
             inverse_step: 0.,
+        };
+        // 长表先看中间节点是否在跨度中点附近（两个平均步长内），
+        // 避免为明显不等距的表做除法和额外的随机访问。
+        if last >= 128 {
+            let span = knots[last] - knots[0];
+            let offset = knots[last / 2] - knots[0] - span * 0.5;
+            if offset.abs() * last as f64 <= span * 2. {
+                // 估算可能舍入、溢出或偏离实际分布，必须用原坐标核对。
+                let i = (((x - knots[0]) * (last as f64 / span)) as usize).min(last - 1);
+                if (knots[i] <= x) & (x <= knots[i + 1]) {
+                    // 命中左节点也要保留原值的符号位。
+                    if x == knots[i] {
+                        return Ok(values[i]);
+                    }
+                    return Ok(table.sample_interior(x, i + 1));
+                }
+            }
         }
-        .sample_interior(x, right))
+        // 两端已经排除。即使输入无序，区间下标也始终落在 1..=last。
+        let right = 1 + knots[1..last].partition_point(|&k| k < x);
+        Ok(table.sample_interior(x, right))
     }
 
     fn check_shape(knots: &[f64], values: &[f64]) -> Result<(), MaterialError> {
@@ -510,6 +527,33 @@ mod tests {
                     PropertyTable::value_once(xs, ys, x)?.to_bits(),
                     table.value(x)?.to_bits()
                 );
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn sorted_estimate_checks_original_interval() -> Result<(), MaterialError> {
+        let mut knots = std::array::from_fn::<_, 129, _>(|i| i as f64);
+        let mut values = knots.map(|x| x * x);
+        values[64] = -0.;
+        // 中点不变，局部节点偏移使估算落入错误区间。
+        knots[32] += 0.75;
+        knots[96] -= 0.75;
+        for extreme in [false, true] {
+            if extreme {
+                knots[0] = -f64::MAX;
+                knots[128] = f64::MAX;
+            }
+            let table = PropertyTable::new(&knots, &values)?;
+            for &k in &knots[1..128] {
+                for x in [k.next_down(), k, k.next_up(), k + 0.5] {
+                    assert_eq!(
+                        PropertyTable::value_sorted(&knots, &values, x)?.to_bits(),
+                        table.value(x)?.to_bits(),
+                        "x={x}"
+                    );
+                }
             }
         }
         Ok(())
