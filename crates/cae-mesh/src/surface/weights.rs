@@ -74,6 +74,39 @@ impl<'a> SurfaceWeights<'a> {
         })
     }
 
+    /// 复用按面排列的无向面积，接管缓冲区。允许空面集、重复面及孤立节点。
+    /// 调用方负责面积与几何的一致性，本入口不读取坐标。
+    ///
+    /// # Errors
+    /// 先检查面积个数、节点数能否表示为双列投影缓冲区长度，再逐面检查节点范围、三个编号互异以及面积为正且有限。
+    pub fn from_areas(
+        point_count: usize,
+        faces: &'a [Face],
+        areas: Vec<f64>,
+    ) -> Result<Self, MeshError> {
+        check_length(faces.len(), areas.len())?;
+        std::alloc::Layout::array::<[FieldSum; 2]>(point_count)
+            .map_err(|_| MeshError::NumericRange)?;
+        for (triangle, (&face, &area)) in faces.iter().zip(&areas).enumerate() {
+            let [a, b, c] = face;
+            if a.max(b).max(c) as usize >= point_count {
+                for node in face {
+                    if node as usize >= point_count {
+                        return Err(MeshError::MissingTriangleNode { triangle, node });
+                    }
+                }
+            }
+            if (a == b) | (a == c) | (b == c) | !(area > 0. && area.is_finite()) {
+                return Err(MeshError::InvalidTriangle { triangle });
+            }
+        }
+        Ok(Self {
+            faces,
+            point_count,
+            areas,
+        })
+    }
+
     /// 各面面积，单位为输入长度单位的平方。
     pub fn areas(&self) -> &[f64] {
         &self.areas
@@ -124,8 +157,13 @@ impl<'a> SurfaceWeights<'a> {
         // 节点归一化的二次幂因子在 [2⁻²⁶⁷, 2¹⁹⁷]，不会改变舍入或触及
         // 次正规范围。省去分子分母的共同因子即可在同一轮按原顺序累加。
         let regular = |x: f64| (x >= binary_scale(-200)) & (x < binary_scale(201));
-        if all_match(values, |x| (x == 0.) | regular(x.abs())) && all_match(areas, regular) {
+        if all_match(values, |x| !x.is_finite() | (x == 0.) | regular(x.abs()))
+            && all_match(areas, regular)
+        {
             for ((face, &area), &value) in faces.iter().zip(areas).zip(values) {
+                if !value.is_finite() {
+                    continue;
+                }
                 let product = FieldSum::direct_product(value, area);
                 for &node in face {
                     result[node as usize] += area;
@@ -459,6 +497,67 @@ mod tests {
     // 右手系，坐标单位 mm。共享 x 轴上的边，两面面积分别为 1、3 mm²。
     const POINTS: [Point; 5] = [[0.; 3], [2., 0., 0.], [0., 1., 0.], [0., 0., 3.], [5.; 3]];
     const FACES: [Face; 2] = [[0, 1, 2], [1, 0, 3]];
+
+    #[test]
+    fn supplied_areas_keep_face_order_and_missing_samples() -> Result<(), MeshError> {
+        let faces = [FACES[0], FACES[1], FACES[0], FACES[1]];
+        let areas = vec![1., 3., 1., 3.];
+        let storage = areas.as_ptr();
+        let weights = SurfaceWeights::from_areas(5, &faces, areas)?;
+        assert_eq!(weights.areas().as_ptr(), storage);
+        assert_eq!(
+            weights.point_areas()?,
+            SurfaceWeights::new(&POINTS, &faces)?.point_areas()?
+        );
+        let projected = weights.average_to_points(&[2., f64::NAN, f64::NEG_INFINITY, 6.])?;
+        assert_eq!(&projected[..4], &[5., 5., 2., 6.]);
+        assert!(projected[4].is_nan());
+        let equal = SurfaceWeights::from_areas(5, &faces, vec![1.; 4])?;
+        let cancelled = equal.average_to_points(&[1e18, f64::NAN, 3., -1e18])?;
+        assert_eq!(&cancelled[..2], &[1., 1.]);
+        let empty = SurfaceWeights::from_areas(1, &[], vec![])?;
+        assert!(empty.average_to_points(&[])?[0].is_nan());
+        Ok(())
+    }
+
+    #[test]
+    fn supplied_areas_validate_shape_before_faces() {
+        assert_eq!(
+            SurfaceWeights::from_areas(usize::MAX, &[], vec![]).err(),
+            Some(MeshError::NumericRange)
+        );
+        let build = |face, areas| SurfaceWeights::from_areas(4, &[FACES[0], face], areas).err();
+        assert_eq!(
+            build([9, 8, 9], vec![]),
+            Some(MeshError::FieldLength {
+                expected: 2,
+                actual: 0
+            })
+        );
+        assert_eq!(
+            build([9, 8, 9], vec![1., 0.]),
+            Some(MeshError::MissingTriangleNode {
+                triangle: 1,
+                node: 9
+            })
+        );
+        for (face, area) in [
+            ([0, 1, 0], 1.),
+            (FACES[1], 0.),
+            (FACES[1], -1.),
+            (FACES[1], f64::NAN),
+            (FACES[1], f64::INFINITY),
+        ] {
+            assert_eq!(
+                build(face, vec![1., area]),
+                Some(MeshError::InvalidTriangle { triangle: 1 })
+            );
+        }
+        assert_eq!(
+            build([4, 1, 2], vec![0., 1.]),
+            Some(MeshError::InvalidTriangle { triangle: 0 })
+        );
+    }
 
     #[test]
     fn axis_aligned_areas_preserve_winding_and_reject_coincident_vertices() -> Result<(), MeshError>

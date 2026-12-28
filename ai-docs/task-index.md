@@ -105,6 +105,7 @@
 | 099 | [有序表单查与计算内核复测](task/099-cae-query-kernels.md) | done | 098 |
 | 100 | [F 分布逆分位求值](task/100-fisher-quantiles.md) | done | 099 |
 | 101 | [相似变换、单次插值和面场投影](task/101-fit-lookup-projection.md) | done | 100 |
+| 102 | [复用三角面积并加速缺测列](task/102-surface-area-reuse.md) | done | 101 |
 
 ## 状态
 
