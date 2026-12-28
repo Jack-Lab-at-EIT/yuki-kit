@@ -30,6 +30,23 @@ impl<'a> PropertyTable<'a> {
     /// # Errors
     /// 列长度不符、坐标未严格递增或任意元素非有限时返回错误。
     pub fn new(knots: &'a [f64], values: &'a [f64]) -> Result<Self, MaterialError> {
+        Self::build::<true>(knots, values)
+    }
+
+    /// 完整校验两列并查询一次，省去等距估算。重复查询请复用 [Self::new] 构造的表。
+    /// 命中节点时返回原值，超出范围时返回最近端点值。
+    ///
+    /// # Errors
+    /// 与先调用 [Self::new] 再调用 [Self::value] 相同，表错误优先于非有限查询坐标。
+    #[inline]
+    pub fn value_once(knots: &'a [f64], values: &'a [f64], x: f64) -> Result<f64, MaterialError> {
+        Self::build::<false>(knots, values)?.value(x)
+    }
+
+    fn build<const PREPARE: bool>(
+        knots: &'a [f64],
+        values: &'a [f64],
+    ) -> Result<Self, MaterialError> {
         if values.len() != knots.len().max(1) {
             return Err(MaterialError::TableLength {
                 knots: knots.len(),
@@ -42,7 +59,11 @@ impl<'a> PropertyTable<'a> {
         }
         if knots.len() >= 2 {
             let last = knots.len() - 1;
-            let inv = last as f64 / (knots[last] - knots[0]);
+            let inv = if PREPARE {
+                last as f64 / (knots[last] - knots[0])
+            } else {
+                0.
+            };
             // 定位会核对相邻区间，允许节点偏离理想位置至多一个平均步长。
             let mut regular = inv.is_normal();
             // 一旦某块偏移超限，后续块只检查坐标合法性。短块限制额外的位置估算。
@@ -55,7 +76,9 @@ impl<'a> PropertyTable<'a> {
                 let mut valid = knots[last].is_finite();
                 for (i, w) in knots.windows(2).enumerate() {
                     valid &= w[1] > w[0];
-                    regular &= ((w[0] - knots[0]) * inv - f64::from(i as u32)).abs() <= 1.;
+                    if PREPARE {
+                        regular &= ((w[0] - knots[0]) * inv - f64::from(i as u32)).abs() <= 1.;
+                    }
                 }
                 if !valid {
                     check_knots(knots, 0)?;
@@ -84,7 +107,10 @@ impl<'a> PropertyTable<'a> {
                 inverse_step = inv;
             }
         }
-        if let Some(index) = first_non_finite(values) {
+        // 单次查询的短表先归约有限性，只有失败时才逐个定位。
+        let checked =
+            !PREPARE && values.len() <= 16 && values.iter().fold(true, |ok, v| ok & v.is_finite());
+        if !checked && let Some(index) = first_non_finite(values) {
             return Err(MaterialError::InvalidValue { index });
         }
         Ok(Self {
@@ -428,6 +454,68 @@ mod tests {
     use super::*;
 
     #[test]
+    fn single_query_matches_prepared_bits() -> Result<(), MaterialError> {
+        let knots: Vec<_> = (0..259).map(|i| f64::from(i * i)).collect();
+        let values: Vec<_> = knots.iter().map(|x| -x - 1.).collect();
+        for (xs, ys) in [
+            (&[][..], &[-0.][..]),
+            (&[2.], &[7.]),
+            (&[-f64::MAX, f64::MAX], &[f64::MAX, -f64::MAX]),
+            (&[-1., 0., 1., 2.], &[2., -0., 9., -7.]),
+            (&knots, &values),
+        ] {
+            let table = PropertyTable::new(xs, ys)?;
+            for x in [-2., 0., 0.5, 1., 1.75, 16384., 40000.25, f64::MAX] {
+                assert_eq!(
+                    PropertyTable::value_once(xs, ys, x)?.to_bits(),
+                    table.value(x)?.to_bits()
+                );
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn single_query_checks_the_whole_table_before_x() {
+        let mut knots: Vec<_> = (0..259).map(f64::from).collect();
+        let mut values = [1.; 259];
+        values[258] = f64::INFINITY;
+        assert_eq!(
+            PropertyTable::value_once(&knots, &values, -1.),
+            Err(MaterialError::InvalidValue { index: 258 })
+        );
+        knots[257] = knots[256];
+        for (xs, ys, error) in [
+            (
+                &[][..],
+                &[][..],
+                MaterialError::TableLength {
+                    knots: 0,
+                    values: 0,
+                },
+            ),
+            (
+                &[0., f64::NAN, 2.],
+                &[f64::NAN; 3],
+                MaterialError::InvalidKnot { index: 1 },
+            ),
+            (&knots, &values, MaterialError::InvalidKnot { index: 257 }),
+            (
+                &[1., 2.],
+                &values[257..],
+                MaterialError::InvalidValue { index: 1 },
+            ),
+            (&[], &[2.], MaterialError::InvalidInput("x")),
+        ] {
+            assert_eq!(PropertyTable::value_once(xs, ys, f64::NAN), Err(error));
+        }
+        assert_eq!(
+            PropertyTable::value_once(&knots, &values, -1.),
+            Err(MaterialError::InvalidKnot { index: 257 })
+        );
+    }
+
+    #[test]
     fn short_tables_preserve_validation_order() -> Result<(), MaterialError> {
         for (knots, values, error) in [
             (
@@ -457,6 +545,10 @@ mod tests {
             ),
         ] {
             assert_eq!(PropertyTable::new(knots, values).err(), Some(error));
+            assert_eq!(
+                PropertyTable::value_once(knots, values, f64::NAN),
+                Err(error)
+            );
         }
         for n in [15, 16, 17] {
             let knots: Vec<_> = (0..n).map(f64::from).collect();
@@ -464,6 +556,10 @@ mod tests {
             let index = values.len() - 2;
             values[index] = f64::NEG_INFINITY;
             values[index + 1] = f64::NAN;
+            assert_eq!(
+                PropertyTable::value_once(&knots, &values, f64::NAN),
+                Err(MaterialError::InvalidValue { index })
+            );
             assert_eq!(
                 PropertyTable::new(&knots, &values).err(),
                 Some(MaterialError::InvalidValue { index })
