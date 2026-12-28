@@ -110,6 +110,7 @@
 | 104 | [加权对齐的分块计算与批量输出](task/104-alignment-batches.md) | done | 103 |
 | 105 | [并行拟合调度与短表查询](task/105-bounded-work.md) | done | 104 |
 | 106 | [加权拟合吞吐与短表定位](task/106-alignment-throughput.md) | done | 105 |
+| 107 | [并行拟合延迟与短表查询](task/107-alignment-scheduling.md) | done | 106 |
 
 ## 状态
 
