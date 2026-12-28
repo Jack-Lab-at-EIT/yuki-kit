@@ -273,8 +273,10 @@ fn solve(
         let x = sub(p, center);
         let change = sub(u, shift);
         // 每个分量都进入平方和，非有限值由循环后的 bound 检查统一报告。
-        let y = std::array::from_fn(|i| (x[i] + change[i]) / sy);
-        let x = x.map(|v| v / sx);
+        // 按轴配对两侧的除法，保留各自的尺度与舍入顺序。
+        let pairs: [[f64; 2]; 3] = std::array::from_fn(|i| [x[i] / sx, (x[i] + change[i]) / sy]);
+        let x = pairs.map(|v| v[0]);
+        let y = pairs.map(|v| v[1]);
         spread.add_normalized(w * dot(x, x));
         deformed_spread.add_normalized(w * dot(y, y));
         for (row, y) in covariance.iter_mut().zip(y) {

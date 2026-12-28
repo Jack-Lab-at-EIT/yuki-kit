@@ -289,6 +289,50 @@ fn shared_nodes_use_the_smaller_span_in_both_cell_orders() -> Result<(), MeshErr
 }
 
 #[test]
+fn short_cell_blocks_snap_across_bitmap_words() -> Result<(), MeshError> {
+    // 只有共享点可能被吸附。遗漏短单元的一位标记就会把交点移到共享点。
+    for shared in [63, 64, 127, 128] {
+        let mut points = vec![[0.; 3]; shared];
+        points[1] = [1., 0., 0.];
+        points[2] = [0., 0., 1e6];
+        points[3] = [0., 0., -1.];
+        points[4] = [0., 0., -1e6];
+        points.push([0., 1., 1e-10]);
+        let long = [0, 1, shared as u32, 2];
+        let short = [0, shared as u32, 1, 3];
+        let fraction = 0.5;
+        let cut = section_tet_mesh(&points, &[long, short], [0., 0., 1.], fraction, || false)?;
+        assert!(cut.points.iter().any(|p| p[1] < 1. && p[1] > 0.99));
+        assert!(!cut.points.contains(&points[shared]));
+    }
+    Ok(())
+}
+
+#[test]
+fn snap_includes_the_exact_tolerance_but_excludes_distant_cells() -> Result<(), MeshError> {
+    // z=0 处，第一个单元的跨度和全局上界同为 2。第二个单元完全在平面上方。
+    let tolerance = 32. * f64::EPSILON;
+    for height in [tolerance, tolerance.next_up()] {
+        let points = [
+            [0., 0., -1.],
+            [1., 0., 0.],
+            [0., 1., height],
+            [0., 0., 1.],
+            [2., 0., 0.25],
+            [3., 0., 0.25],
+            [2., 1., 0.25],
+            [2., 0., 0.75],
+        ];
+        let cells = [[0, 1, 2, 3], [4, 5, 6, 7]];
+        let cut = section_tet_mesh(&points, &cells, [0., 0., 1.], 0.5, || false)?;
+        assert_eq!(cut.triangles.len(), 1);
+        assert_eq!(cut.triangles[0].source_tetrahedron, 0);
+        assert_eq!(cut.points.contains(&points[2]), height == tolerance);
+    }
+    Ok(())
+}
+
+#[test]
 fn cancellation_during_node_projection_returns_no_partial_cut() {
     let (mut points, cells) = fixture(false);
     points.resize(8193, points[0]);
