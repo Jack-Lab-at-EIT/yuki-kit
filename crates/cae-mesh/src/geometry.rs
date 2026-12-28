@@ -18,6 +18,7 @@ pub(super) fn largest(a: Point) -> f64 {
     a.into_iter().map(f64::abs).fold(0., f64::max)
 }
 
+#[inline]
 pub(super) fn norm(a: Point) -> f64 {
     let squared = dot(a, a);
     if squared.is_normal() {
@@ -40,6 +41,7 @@ pub(super) fn vertices(points: &[Point], cell: Tet, index: usize) -> Result<[Poi
     })
 }
 
+#[inline]
 pub(super) fn checked_vertices<const N: usize>(
     points: &[Point],
     cell: [u32; N],
@@ -106,12 +108,18 @@ pub(super) fn indexed_determinant(
     // 缩放分支也会拒绝非有限边。失败时按节点顺序复查，保留最早的输入错误。
     let corners = match nodes.map(|id| points.get(id as usize)) {
         [Some(&o), Some(&a), Some(&b), Some(&c)] => [o, a, b, c],
-        _ => vertices(points, nodes, cell)?,
+        _ => recheck_vertices(points, nodes, cell)?,
     };
     cell_determinant(corners, cell).or_else(|error| {
-        vertices(points, nodes, cell)?;
+        recheck_vertices(points, nodes, cell)?;
         Err(error)
     })
+}
+
+// 错误路径单独展开节点校验，避免增加逐单元求值的指令量。
+#[cold]
+fn recheck_vertices(points: &[Point], nodes: Tet, cell: usize) -> Result<[Point; 4], MeshError> {
+    vertices(points, nodes, cell)
 }
 
 #[inline]
