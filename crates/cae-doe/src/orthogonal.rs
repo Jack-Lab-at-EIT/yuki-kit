@@ -83,11 +83,16 @@ pub fn generate_into_with_threads(
     if !(2..=3).contains(&levels) || runs < levels {
         return Err(Error::UnsupportedSeries);
     }
-    let mut power = runs;
-    while power.is_multiple_of(levels) {
-        power /= levels;
-    }
-    if power != 1 {
+    let valid = if levels == 2 {
+        runs.is_power_of_two()
+    } else {
+        let mut power = runs;
+        while power.is_multiple_of(3) {
+            power /= 3;
+        }
+        power == 1
+    };
+    if !valid {
         return Err(Error::UnsupportedSeries);
     }
     let maximum = (runs - 1) / (levels - 1);

@@ -11,6 +11,19 @@ pub struct PropertyTable<'a> {
     inverse_step: f64,
 }
 
+#[cold]
+fn check_knots(knots: &[f64], start: usize) -> Result<(), MaterialError> {
+    if let Some(i) = knots
+        .windows(2)
+        .position(|w| !w[1].is_finite() || w[1] <= w[0])
+    {
+        return Err(MaterialError::InvalidKnot {
+            index: start + i + 1,
+        });
+    }
+    Ok(())
+}
+
 impl<'a> PropertyTable<'a> {
     /// 坐标和值须等长且非空。常量表只需一个值，坐标可以省略。
     ///
@@ -34,23 +47,33 @@ impl<'a> PropertyTable<'a> {
             let mut regular = inv.is_normal();
             // 一旦某块偏移超限，后续块只检查坐标合法性。短块限制额外的位置估算。
             const KNOT_BLOCK: usize = 128;
-            for (block, chunk) in knots[1..].chunks(KNOT_BLOCK).enumerate() {
-                let start = block * KNOT_BLOCK;
-                let mut pairs = knots[start..=start + chunk.len()].windows(2);
-                // 上一块末端已验证。只需确认这一块严格递增且末端有限。
-                let mut valid = knots[start + chunk.len()].is_finite();
-                if regular {
-                    for (i, w) in pairs.clone().enumerate() {
-                        valid &= w[1] > w[0];
-                        regular &= ((w[0] - knots[0]) * inv - (start + i) as f64).abs() <= 1.;
-                    }
-                } else {
-                    valid &= pairs.clone().fold(true, |ok, w| ok & (w[1] > w[0]));
+            if knots.len() <= KNOT_BLOCK {
+                let mut valid = knots[last].is_finite();
+                for (i, w) in knots.windows(2).enumerate() {
+                    valid &= w[1] > w[0];
+                    regular &= ((w[0] - knots[0]) * inv - f64::from(i as u32)).abs() <= 1.;
                 }
-                if !valid && let Some(i) = pairs.position(|w| !w[1].is_finite() || w[1] <= w[0]) {
-                    return Err(MaterialError::InvalidKnot {
-                        index: start + i + 1,
-                    });
+                if !valid {
+                    check_knots(knots, 0)?;
+                }
+            } else {
+                for (block, chunk) in knots[1..].chunks(KNOT_BLOCK).enumerate() {
+                    let start = block * KNOT_BLOCK;
+                    let pairs = knots[start..=start + chunk.len()].windows(2);
+                    // 上一块末端已验证。只需确认这一块严格递增且末端有限。
+                    let mut valid = knots[start + chunk.len()].is_finite();
+                    // 长表分开归约，便于向量化。块内下标小于 KNOT_BLOCK。
+                    valid &= pairs.clone().fold(true, |ok, w| ok & (w[1] > w[0]));
+                    if regular {
+                        let base = start as f64;
+                        regular = pairs.enumerate().fold(true, |ok, (i, w)| {
+                            ok & (((w[0] - knots[0]) * inv - (base + f64::from(i as u32))).abs()
+                                <= 1.)
+                        });
+                    }
+                    if !valid {
+                        check_knots(&knots[start..=start + chunk.len()], start)?;
+                    }
                 }
             }
             if regular {
@@ -514,6 +537,28 @@ mod tests {
             PropertyTable::new(&xs, &ys).err(),
             Some(MaterialError::InvalidKnot { index: 1028 })
         );
+    }
+
+    #[test]
+    fn short_and_blocked_checks_agree_at_the_cutoff() -> Result<(), MaterialError> {
+        for n in [127, 128, 129, 130, 257] {
+            let mut knots: Vec<_> = (0..n).map(|i| i as f64).collect();
+            let mut values = knots.clone();
+            let table = PropertyTable::new(&knots, &values)?;
+            assert_eq!(table.inverse_step, 1.);
+            values[0] = f64::NAN;
+            knots[n - 1] = f64::INFINITY;
+            assert_eq!(
+                PropertyTable::new(&knots, &values).err(),
+                Some(MaterialError::InvalidKnot { index: n - 1 })
+            );
+            knots[n - 2] = knots[n - 3];
+            assert_eq!(
+                PropertyTable::new(&knots, &values).err(),
+                Some(MaterialError::InvalidKnot { index: n - 2 })
+            );
+        }
+        Ok(())
     }
 
     #[test]

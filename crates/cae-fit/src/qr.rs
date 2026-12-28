@@ -337,6 +337,25 @@ impl LeastSquares {
         let n = self.order.len();
         // 投影直接按原列序存入系数缓冲区，回代时依次覆盖。
         let mut cols = self.q.chunks_exact(self.rows).zip(&self.order);
+        // 短响应仍按列对投影，避免四列分组的固定开销。
+        if regular && self.rows >= 128 {
+            while cols.len() >= 4 {
+                // 四列共读一次响应，列内仍按原行序独立补偿。
+                let [Some((a, &i)), Some((b, &j)), Some((c, &k)), Some((d, &l))] =
+                    std::array::from_fn(|_| cols.next())
+                else {
+                    unreachable!()
+                };
+                let mut sums: [CompensatedSum; 4] = Default::default();
+                for (r, &y) in response.iter().enumerate() {
+                    sums[0].add(a[r] * y);
+                    sums[1].add(b[r] * y);
+                    sums[2].add(c[r] * y);
+                    sums[3].add(d[r] * y);
+                }
+                [out[i], out[j], out[k], out[l]] = sums.map(CompensatedSum::total);
+            }
+        }
         while let Some((a, &i)) = cols.next() {
             if regular && let Some((b, &j)) = cols.next() {
                 (out[i], out[j]) = dot_pair(response, a, b);
@@ -448,6 +467,29 @@ mod tests {
         let a = [1e20, 3., -1e20, 1.];
         let b = [2., -1e20, 7., 1e20];
         assert_eq!(dot_pair(&[1.; 4], &a, &b), (4., 9.));
+    }
+
+    #[test]
+    fn grouped_projection_preserves_pivots_and_remaining_columns() -> Result<(), Error> {
+        for cols in [4, 5, 6, 7, 8] {
+            let design: Vec<_> = (0..128 * cols)
+                .map(|i| {
+                    if i / cols == i % cols {
+                        (1 + i % cols) as f64
+                    } else {
+                        0.
+                    }
+                })
+                .collect();
+            let mut model = LeastSquares::new(&design, cols, 1e-12)?;
+            assert!(model.regular_q);
+            assert_eq!(model.order[0], cols - 1);
+            let response: [f64; 128] = std::array::from_fn(|i| i as f64 - 2.);
+            let result = model.solve(&response)?;
+            model.regular_q = false;
+            assert_eq!(result, model.solve(&response)?);
+        }
+        Ok(())
     }
 
     #[test]

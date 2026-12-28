@@ -160,15 +160,27 @@ pub fn fit(
         return solve(samples.map(|(p, u)| (p, u, 1.)), None, mode);
     };
     let weighted = samples.zip(weights).map(|((p, u), &w)| (p, u, w));
-    // 扫描时只保留首个最大权重的下标，结束后一次取出两组三维坐标。
+    // 正权重点的每个分量都会进入均值，非有限值必使求解失败。
+    // 仅在失败时回查原始样本，恢复最早的错误和同一位置的样本优先级。
+    let diagnose = |len: usize, error| {
+        weighted
+            .clone()
+            .take(len)
+            .enumerate()
+            .find_map(|(i, (p, u, _))| check_sample(p, u, i).err())
+            .unwrap_or(error)
+    };
     let mut peak = 0_f64;
     let mut peak_index = 0;
-    for (i, (p, u, w)) in weighted.clone().enumerate() {
-        check_sample(p, u, i)?;
-        if !w.is_finite() || w < 0. {
-            return Err(Error::InvalidWeight { index: i });
-        }
-        if w > peak {
+    let mut dense = true;
+    for (i, &w) in weights.iter().enumerate() {
+        if w == 0. {
+            dense = false;
+            // 零权重点不参加求解，仍须当场检查。
+            check_sample(points[i], displacements[i], i).map_err(|e| diagnose(i, e))?;
+        } else if !w.is_finite() || w < 0. {
+            return Err(diagnose(i + 1, Error::InvalidWeight { index: i }));
+        } else if w > peak {
             peak_index = i;
             peak = w;
         }
@@ -177,18 +189,27 @@ pub fn fit(
         return Err(Error::Degenerate);
     }
     let anchor = (points[peak_index], displacements[peak_index], peak);
-    solve(weighted.filter(|&(_, _, w)| w > 0.), Some(anchor), mode)
+    let result = if dense {
+        solve(weighted.clone(), Some(anchor), mode)
+    } else {
+        solve(
+            weighted.clone().filter(|&(_, _, w)| w > 0.),
+            Some(anchor),
+            mode,
+        )
+    };
+    result.map_err(|e| diagnose(points.len(), e))
 }
 
 type Sample = (Vector, Vector, f64);
 
 fn solve(
     samples: impl Iterator<Item = Sample> + Clone,
-    checked_anchor: Option<Sample>,
+    weighted_anchor: Option<Sample>,
     mode: Mode,
 ) -> Result<Fit, Error> {
     // 先平移到最大权重点附近，分别对参考坐标与位移求均值。
-    let (anchor, anchor_shift, max_weight) = checked_anchor
+    let (anchor, anchor_shift, max_weight) = weighted_anchor
         .or_else(|| samples.clone().next())
         .ok_or(Error::Degenerate)?;
     let offsets = |(p, u, w): Sample| (sub(p, anchor), sub(u, anchor_shift), w / max_weight);
@@ -197,7 +218,7 @@ fn solve(
     let mut shift = [Sum::default(); 3];
     let (mut sx, mut sy) = (0_f64, 0_f64);
     for (index, sample) in samples.clone().enumerate() {
-        if checked_anchor.is_none() {
+        if weighted_anchor.is_none() {
             let (p, u, _) = sample;
             check_sample(p, u, index)?;
         }
@@ -358,6 +379,25 @@ mod tests {
         );
         for weights in [[0.; 3], [1., -1., 2.], [1., 0., -1.]] {
             assert_eq!(error(weights), Some(Error::InvalidSample { index: 1 }));
+        }
+    }
+
+    #[test]
+    fn invalid_positive_sample_precedes_later_weight_and_range_errors() {
+        let mut points = [[0.; 3]; 4];
+        let mut shifts = [[0.; 3]; 4];
+        shifts[1][0] = f64::INFINITY;
+        points[3][1] = f64::NAN;
+        for weights in [
+            [1.; 4],
+            [1., 1., -1., 0.],
+            [1., 1., 1., 0.],
+            [f64::MIN_POSITIVE, 1., f64::MAX, 1.],
+        ] {
+            assert_eq!(
+                fit(&points, &shifts, Some(&weights), Mode::Rigid).err(),
+                Some(Error::InvalidSample { index: 1 })
+            );
         }
     }
 

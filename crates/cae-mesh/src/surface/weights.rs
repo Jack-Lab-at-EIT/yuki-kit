@@ -26,11 +26,21 @@ impl<'a> SurfaceWeights<'a> {
             })?;
             // 以最长边的对顶点为原点，避免从远点观察时短边两端舍入到同一坐标。
             // 用最大坐标差估计边长；先排序使等长时也不依赖输入绕序。
-            vertices.sort_unstable_by(|a, b| {
+            let less = |a: &Point, b: &Point| {
                 a[0].total_cmp(&b[0])
                     .then_with(|| a[1].total_cmp(&b[1]))
                     .then_with(|| a[2].total_cmp(&b[2]))
-            });
+                    .is_lt()
+            };
+            if less(&vertices[1], &vertices[0]) {
+                vertices.swap(0, 1);
+            }
+            if less(&vertices[2], &vertices[1]) {
+                vertices.swap(1, 2);
+            }
+            if less(&vertices[1], &vertices[0]) {
+                vertices.swap(0, 1);
+            }
             let [a, b, c] = vertices;
             let ab = sub(b, a);
             let ac = sub(c, a);

@@ -93,7 +93,25 @@ pub(super) fn positive_edges(
 }
 
 pub(super) fn validate_cell(points: &[Point], cell: Tet, index: usize) -> Result<(), MeshError> {
-    cell_determinant(vertices(points, cell, index)?, index).map(|_| ())
+    indexed_determinant(points, cell, index).map(|_| ())
+}
+
+#[inline]
+pub(super) fn indexed_determinant(
+    points: &[Point],
+    nodes: Tet,
+    cell: usize,
+) -> Result<(f64, i32), MeshError> {
+    // 四点的每个分量都进入行列式。非有限输入不能产生有限的直接结果，
+    // 缩放分支也会拒绝非有限边。失败时按节点顺序复查，保留最早的输入错误。
+    let corners = match nodes.map(|id| points.get(id as usize)) {
+        [Some(&o), Some(&a), Some(&b), Some(&c)] => [o, a, b, c],
+        _ => vertices(points, nodes, cell)?,
+    };
+    cell_determinant(corners, cell).or_else(|error| {
+        vertices(points, nodes, cell)?;
+        Err(error)
+    })
 }
 
 #[inline]
@@ -157,13 +175,13 @@ fn scaled_determinant(original: [Point; 3]) -> Result<(f64, i32), MeshError> {
 }
 
 fn scaled_fallback(original: [Point; 3]) -> Result<(f64, i32), MeshError> {
+    if original.iter().flatten().any(|x| !x.is_finite()) {
+        return Err(MeshError::NumericRange);
+    }
     let mut edges = original;
     let mut exponent = 0;
     for axis in 0..3 {
         let largest = edges.iter().map(|e| e[axis].abs()).fold(0., f64::max);
-        if !largest.is_finite() {
-            return Err(MeshError::NumericRange);
-        }
         let shift = binary_exponent(largest);
         let scale = binary_scale(shift);
         exponent += shift;
