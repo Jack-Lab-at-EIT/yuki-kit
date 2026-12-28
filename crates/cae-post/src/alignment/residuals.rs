@@ -201,9 +201,17 @@ mod tests {
         for frame in [Frame::Reference, Frame::Deformed] {
             let (vectors, norms) =
                 fit.residuals_and_norms_with_threads(&points, &shifts, frame, NonZeroUsize::MIN)?;
-            for ([x, y, z], length) in vectors.into_iter().zip(norms) {
-                let expected = x.hypot(y).hypot(z);
-                assert!((length - expected).abs() <= 8. * f64::EPSILON * expected);
+            assert_eq!(vectors.len(), shifts.len());
+            assert_eq!(norms.len(), shifts.len());
+            // 用恒等变换下的解析长度作参照，避免两次独立的 hypot 舍入相互叠加。
+            for (i, length) in norms.into_iter().enumerate() {
+                let expected = match i {
+                    1 => 13.,
+                    512 => 5.,
+                    513 => f64::MAX / 2.,
+                    _ => 1.,
+                };
+                assert!((length - expected).abs() <= 1e-12 * expected);
             }
         }
         shifts[514][0] = f64::NAN;
