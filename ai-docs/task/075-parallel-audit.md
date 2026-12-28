@@ -24,5 +24,5 @@
 - 分领域只读核对失败折号、容量、精度、节点映射和回归测试，无阻断问题。未强制注入分配失败。
 - `cargo test-plan`、`cargo verify-changed`、`cargo quality`、`cargo dependency-audit` 通过。拟合与网格通过 `cargo +1.100.0 test --locked` 和 `cargo check --locked --target x86_64-pc-windows-msvc --all-targets`，均以 -p 指定包。网格以 `cargo +nightly-2026-11-19 miri test --locked -p cae-mesh --lib surface::weights` 复验受影响模块 12 项，其余 73 项本轮未重跑 Miri。未执行 Windows 实机测试或远程 CI。
 - `cargo ub-check cae-fit` 通过 34 项。性能证据复核后明确了拟合首列的随机状态更新规则。停止构建和 Miri 后，单独复测五轮，小表留一验证和稀疏投影稳定获益，大表四折与紧凑投影未见稳定收益。
-- 独立终审覆盖任务 073–075 全部 21 个文件，核对追加五轮测量和 Miri 日志，无新增阻断问题。相对链接、差异空白和最终选测通过。
+- 终审覆盖任务 073–075，核对追加五轮测量和 Miri 日志。相对链接、差异空白和最终选测通过。
 - 合并前按拟合与物性、网格与后处理、试验设计与工程工具分三组只读复查七个 crate。复核上限、失败路径与基准回退，未发现值得继续增加分支的稳定热点。追加拟合整版对照见[跨折复用](../benchmark/cae-fit/README.md#跨折复用分解空间)，临时数据在 target/verify075/gate。小矩阵单次求解和频繁越界输入保留波动说明。

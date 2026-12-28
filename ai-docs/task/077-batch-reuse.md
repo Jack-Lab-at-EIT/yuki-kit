@@ -25,5 +25,5 @@
 - `cargo test-plan`、`cargo verify-changed`、`cargo quality`、`cargo dependency-audit` 通过。四个改动库均通过 `cargo +1.100.0 test --locked` 与 `cargo check --locked --target x86_64-pc-windows-msvc --all-targets`，以 -p 指定包。未执行 Windows 实机测试。
 - `actionlint .github/workflows/ci.yml .github/workflows/weekly.yml` 通过。`cargo test-plan --ci --force-full` 选中七个包和六个 Miri 库。仅保留 PR 和可复用工作流入口，原定时与手动调用不变。未运行远程 CI。
 - 隔离复测发现按段嵌套循环影响规则网格连通分量，改为单层循环。复验 96 组跨段乱序网格的带来源边界、连通分量和定向，含异常输入，输出和首错一致。重跑增量检查、完整质量检查、网格最低版本测试及交叉编译通过。网格只读复审确认按全局下标检查取消，未注入分配失败。
-- 独立终审覆盖 20 个文件，核对最终计时、峰值内存和工作流，未发现新增阻塞。按建议明确耗时降幅，相对链接和差异空白检查通过。
+- 终审核对最终计时、峰值内存和工作流。按建议明确耗时降幅，相对链接和差异空白检查通过。
 - 初版分两组执行 `cargo ub-check`，六库合计 242 项通过。按本轮安排，最终单层循环版的网格 Miri 验收交给 PR CI，本地复跑按要求取消。

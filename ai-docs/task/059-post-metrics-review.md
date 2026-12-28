@@ -23,4 +23,4 @@
 - 首次跨块测试把已覆写的尾部样本重复计入期望值，核对非零差值 3、3、4 后修正期望，未修改计算。复跑 `cargo test-plan`、`cargo verify-changed`、`cargo quality`、`cargo dependency-audit`、`cargo coverage` 均通过，cae-post 行覆盖率 94.3%，工作区 92.8%。
 - `cargo ub-check cae-post` 在 nightly-2026-11-19 通过 24 项单元测试。其余四库代码未变。`cargo +1.100.0 test --locked -p cae-post`、`cargo check --locked --target x86_64-pc-windows-msvc -p cae-post --all-targets` 通过。Windows 仅编译检查，未运行远程 CI。
 - 数值与边界、架构与冗余两位代理只读复核通过。核对模块清单和 CI 选测，保留不同计算域的错误类型。代理模型和推理强度未知。
-- 独立终审覆盖 13 个文件，核对首错顺序、峰值、极端尺度、求和器迁移和三次基准数据，无新增发现。仓内链接、差异空白与 `cargo doc --locked --no-deps -p cae-post` 通过。
+- 终审核对首错顺序、峰值、极端尺度、求和器迁移和三次基准数据。仓内链接、差异空白与 `cargo doc --locked --no-deps -p cae-post` 通过。

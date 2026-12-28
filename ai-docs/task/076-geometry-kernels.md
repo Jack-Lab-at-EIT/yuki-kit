@@ -23,5 +23,5 @@
 - `cargo test-plan`、`cargo verify-changed`、`cargo quality`、`cargo dependency-audit` 通过。初次增量检查遇到编辑中格式差异，整理后通过。并发执行仓库命令时首次全量检查的 Qt 版本查询返回用法，单独重跑两次通过，未确认首次失败根因。
 - 三个改动库以 -p 指定，`cargo +1.100.0 test --locked`、`cargo check --locked --target x86_64-pc-windows-msvc --all-targets` 通过。未运行 Windows 实机测试和远程 CI。
 - 另测 2000 组不同块长的表及异常值、20000 组跨尺度刚体与相似拟合，查询结果、旋转与缩放或返回错误与基线一致。
-- 独立终审覆盖全部 11 个文件及关联实现，复核修订后的测试和基准，未发现新增阻塞问题。评审未独立重跑计时。
+- 终审核对关联实现、修订后的测试和基准。评审未独立重跑计时。
 - `cargo ub-check cae-material cae-mesh cae-post` 通过 25、87、51 项。最终选测、相对链接和差异空白检查通过。

@@ -17,4 +17,4 @@
 ## 验证与评审
 
 - macOS 已通过 cargo test-plan、cargo verify-changed、cargo dependency-audit 和 22 项协议测试。Linux 采用独立 Secret Service 后端，许可 MIT 或 Apache-2.0，原生依赖由 Cargo 供给。未访问远端模型或真实凭据。
-- 分工覆盖 DeepSeek 与 OpenAI 编解码、主代理负责公共入口、迁移、选测与依赖替换。独立检查发现位置数组可伪造 DeepSeek 调用，改用严格对象并补用例，OpenAI 补推理参数与身份复核。独立终审核对 27 个文件，无行为阻断，校正第二轮推理项描述。模型及推理强度未知。
+- 分工覆盖 DeepSeek 与 OpenAI 编解码、主代理负责公共入口、迁移、选测与依赖替换。独立检查发现位置数组可伪造 DeepSeek 调用，改用严格对象并补用例，OpenAI 补推理参数与身份复核。终审校正第二轮推理项描述。模型及推理强度未知。

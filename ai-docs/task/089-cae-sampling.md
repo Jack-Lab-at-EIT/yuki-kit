@@ -19,4 +19,4 @@
 - 在[加权点云](../benchmark/cae-post/weighted-alignment.md#正权重归约和等权求解)中尝试复用含零权重数组的归约结果。沿用 65536 点输入和计时方式，三轮中仅末点为零、其余按全正组赋权时拟合耗时下降 6.5% 至 7.8%，稀疏组增加 7.2% 至 12.3%。同期有其他工作，未采用该方案。
 - macOS arm64、Rust 1.101.0。cargo test-plan、cargo verify-changed、cargo quality、cargo dependency-audit 和两个改动包的 134 项 Release 测试通过。临时驱动与原始日志在 target 下，未引入新依赖或兼容分支。
 - 两位 gpt-6-luna（medium）分别探索短表和截面。两位 gpt-6.1-terra（medium）分别只读核对数值与首错、基准证据与边界。
-- gpt-6.2-sol（medium）独立终审六个文件，无阻塞问题。按意见注明单元差分核对的具体质量指标。链接、索引、差异空白和公开范围检查通过。
+- gpt-6.2-sol（medium）终审后注明单元差分核对的具体质量指标。链接、索引和差异空白检查通过。

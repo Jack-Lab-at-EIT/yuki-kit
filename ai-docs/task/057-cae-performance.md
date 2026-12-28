@@ -28,4 +28,4 @@
 - `cargo test-plan`、`cargo verify-changed`、`cargo quality`、`cargo dependency-audit`、`cargo coverage` 通过。工作区行覆盖率 92.6%，五库分别为 94.0%、97.5%、96.6%、95.0%、94.0%。
 - `cargo +1.100.0 test --locked --workspace --exclude xtask` 和 `cargo check --locked --workspace --exclude xtask --all-targets --target x86_64-pc-windows-msvc` 通过。Windows 仅编译检查。未运行远程 CI 或消费方应用。
 - `cargo ub-check cae-mesh` 与 `cargo ub-check cae-doe cae-fit cae-material cae-post` 使用 nightly-2026-11-19，覆盖五库 136 个单元测试，全部通过。
-- 三个实施代理分别负责拟合、网格和后处理。两位独立只读代理核对数值及错误路径、结构与索引，未发现需修复问题。补入试验设计三轮基准。独立终审覆盖全部 36 个文件，核对选测、接口、错误契约及基准和验证记录，未发现新增问题。子代理模型和推理强度未知。未增加依赖、兼容路径或遗留实现。
+- 三个实施代理分别负责拟合、网格和后处理。两位独立只读代理核对数值及错误路径、结构与索引，未发现需修复问题。补入试验设计三轮基准。终审核对选测、接口、错误契约及基准和验证记录。子代理模型和推理强度未知。未增加依赖、兼容路径或遗留实现。

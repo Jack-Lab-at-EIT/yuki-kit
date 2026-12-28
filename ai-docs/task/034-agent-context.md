@@ -17,5 +17,5 @@
 ## 验证与评审
 
 - 对照 Codex [会话键](https://github.com/openai/codex/blob/f03392deb3fbe16306b951378896e81e5c55b6e4/codex-rs/core/tests/suite/prompt_cache_key.rs)、[历史配对](https://github.com/openai/codex/blob/f03392deb3fbe16306b951378896e81e5c55b6e4/codex-rs/core/src/context_manager/history.rs#L1423-L1432)和[轮次用量](https://github.com/openai/codex/blob/f03392deb3fbe16306b951378896e81e5c55b6e4/codex-rs/core/src/state/turn_token_usage.rs)。首轮与工具续轮的工具定义不同，仅保证未裁剪的问答前缀及宿主指定的键保持一致。
-- 协议和边界分项检查发现首轮推理项丢失、附带说明的工具调用被拒绝以及预算与异常计数覆盖不足。分别修复，复核完整调用身份、密文缺失、引用转义和缓存值范围。独立终审覆盖 13 个文件，无新增阻断。子代理模型和推理强度未知。
+- 协议和边界分项检查发现首轮推理项丢失、附带说明的工具调用被拒绝以及预算与异常计数覆盖不足。修复后经终审，复核了完整调用身份、密文缺失、引用转义和缓存值范围。子代理模型和推理强度未知。
 - macOS 运行 cargo test-plan、cargo verify-changed（33 项协议测试）、cargo dependency-audit 和 git diff HEAD --check 通过。已有重复依赖警告，依赖和锁文件无变化。未连接真实模型，未测线上缓存命中。

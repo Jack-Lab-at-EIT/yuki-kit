@@ -22,4 +22,4 @@
 - 临时驱动和对照数据在忽略目录 target/verify070 下。种子 70 的 20,000 组差分覆盖 1 至 4097 个节点、分块边界、近尾错位、平移、截短、正负零、极端值、重复、逆序和非法查询。输出逐位相同，错误及位置一致。
 - 行为与结构只读检查复核前缀后首错、双向裁剪、符号零、输出容量与边界测试，未发现阻断问题。
 - `cargo test-plan`、`cargo verify-changed`、`cargo quality`、`cargo ub-check cae-post`（44 项）、`cargo +1.100.0 test --locked -p cae-post` 和 `cargo check --locked -p cae-post --all-targets --target x86_64-pc-windows-msvc` 通过。未测峰值内存，未运行 Windows 实机测试或远程 CI。
-- 性能评审复算三轮基准，独立终审覆盖全部 23 个文件，无阻断发现。`cargo test-plan --ci` 按完整差异选中五库与 test-perf。格式、链接、锚点及差异空白检查通过。
+- 性能评审复算三轮基准。`cargo test-plan --ci` 按完整差异选中五库与 test-perf。格式、链接、锚点及差异空白检查通过。

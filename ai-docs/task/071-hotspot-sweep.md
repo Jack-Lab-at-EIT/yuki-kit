@@ -25,4 +25,4 @@
 - 分域行为与结构检查复核全部五库的边界、数值、首错、取消、内存与测试，未发现阻断问题。已按建议补充 8 点积分回退，并单独复跑分位数定稿的 Miri。
 - `cargo test-plan`、`cargo verify-changed`、`cargo quality`、`cargo dependency-audit`、`cargo coverage` 通过。工作区行覆盖率 94.5%。五库通过 `cargo +1.100.0 test --locked`、`cargo check --locked --target x86_64-pc-windows-msvc --all-targets` 和设置 RUSTDOCFLAGS=-D warnings 的 `cargo doc --locked --no-deps`，均以 -p 指定包。未运行 Windows 实机测试或远程 CI，未实测峰值内存。
 - 追加 5,000 组随机浮点位模式的分位数差分和 436,480 次物性插值与积分差分，覆盖半步长正反偏移、相邻浮点值、极端尺度与正负零。结果逐位一致，错误相同。性能评审复算五库三轮记录，检查基准及架构说明，无阻断发现。
-- 分包执行 `cargo ub-check`，cae-doe、cae-fit、cae-material、cae-mesh、cae-post、test-perf 分别通过 30、31、22、83、46、7 项。按完整差异执行 `cargo test-plan --ci` 选中以上六包。独立终审覆盖全部 27 个文件，未发现阻断问题。格式、差异空白、链接与锚点检查通过。
+- 分包执行 `cargo ub-check`，cae-doe、cae-fit、cae-material、cae-mesh、cae-post、test-perf 分别通过 30、31、22、83、46、7 项。按完整差异执行 `cargo test-plan --ci` 选中以上六包。格式、差异空白、链接与锚点检查通过。

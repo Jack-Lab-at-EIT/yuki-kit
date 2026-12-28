@@ -22,4 +22,4 @@
 - 行为与结构只读评审确认错误顺序和符号零处理，建议补测长公共前缀。倒数第二点错位时逐个比较有额外开销，改为每 256 个节点归约，并增加跨块插值测试。复测见[基准](../benchmark/cae-post/README.md#曲线建表与同轴对齐)，保留错位回退数据。未测峰值内存。
 - 临时驱动和记录位于忽略目录 target/verify069。以种子 69 对照 10,000 组曲线，长度 1 至 4097，包含非有限输入、重复和错位节点、正负零、极值及次正规样本。构造错误、采样和对齐错误均一致，成功输出逐位相同。
 - `cargo test-plan`、`cargo verify-changed`、`cargo quality`、`cargo ub-check cae-post`（42 项）、`cargo +1.100.0 test --locked -p cae-post` 和 `cargo check --locked -p cae-post --all-targets --target x86_64-pc-windows-msvc` 通过。未运行 Windows 实机测试与远程 CI。
-- 性能评审核对首三轮数据及实现，建议补充短曲线平移回退。已追加三轮复测并单列六轮汇总。独立终审覆盖全部 22 个文件，未发现阻断问题。完整差异执行 `cargo test-plan --ci` 选中五库和 test-perf，格式、链接、锚点与差异空白检查通过。
+- 性能评审核对首三轮数据及实现，建议补充短曲线平移回退。已追加三轮复测并单列六轮汇总。完整差异执行 `cargo test-plan --ci` 选中五库和 test-perf，格式、链接、锚点与差异空白检查通过。

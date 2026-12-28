@@ -30,4 +30,4 @@
 - 停止构建和 Miri 后执行[五库合成复测](https://github.com/Jack-Lab-at-EIT/yuki-kit/blob/79cdf14d4014fb624a27323c72643fa65d5a6140/ai-docs/benchmark/test-perf/suite.md#全工作区逐库复测)，另复测高重复方差分析、批量阈值和黏度。七库原始证据、测试修复和三库追加复测均经只读复核。三目标分层另做同进程对照，未修改该路径。
 - `cargo test-plan`、`cargo verify-changed`、`cargo quality`、`cargo dependency-audit`、`cargo coverage` 通过，工作区行覆盖率 94.5%。六个库通过 `cargo +1.100.0 test --locked`、`cargo check --locked --target x86_64-pc-windows-msvc --all-targets` 与设置 RUSTDOCFLAGS=-D warnings 的 `cargo doc --locked --no-deps`，均以 -p 指定包。网格测试修复后重跑选测、质量、覆盖率、网格最低版本测试及交叉编译通过。
 - 分包运行 `cargo ub-check`，cae-doe、cae-fit、cae-material、cae-post、test-perf 通过 31、32、23、47、8 项。网格测试修复后以 `cargo +nightly-2026-11-19 miri test --locked -p cae-mesh --lib` 分组重跑，80 项及 4 个耗时用例分别通过，按用例名核对与完整 84 项一致。静态检查覆盖格式、差异空白、相对链接、锚点和完整路径的 CI 选测范围。
-- 补录五库复测后，独立终审覆盖全部 38 个文件，复算追加数据并确认网格 Miri 全部通过，无阻断发现。终版选测与差异空白检查通过。
+- 补录五库复测后，终审复算追加数据并确认网格 Miri 全部通过。终版选测与差异空白检查通过。

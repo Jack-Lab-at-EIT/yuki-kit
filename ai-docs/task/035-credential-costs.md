@@ -32,4 +32,4 @@
 - Linux 固定 crypto-rust。系统链接需要 pkg-config 与 libdbus-1-dev，运行增加 libdbus-1.so.3（libdbus-1-3）。两者共有 libgcc_s.so.1、libc.so.6、ld-linux-x86-64.so.2。独立 Ubuntu 24.04 非 root 容器没有开发头文件，使用 dbus-daemon 与 gnome-keyring，在无会话时返回 Unavailable，隔离会话创建、读取、替换与删除均通过。可搬迁分发未承诺管理该共享库，保留 vendored。
 - Windows 不再编译 regex 链，精确条目名称和清零实现未改。双向临时写入、读取、替换、交叉删除、缺失、Unicode、无效标识及超长输入均通过。拒绝访问通过注入覆盖，未修改系统权限。默认 feature 无凭据依赖。
 - 本次测量结束后移除临时 workflow、脚本和消费程序。保留常规三平台回归。分领域检查核对依赖、上游源码、隔离、脚本与测量范围。模型和推理强度未知。
-- 终审核对最终 6 个文件、两平台实测日志与临时文件清理，无新增阻断。复跑 cargo test-plan、cargo verify-changed、git diff 88bec06 --check 通过。
+- 终审核对两平台实测日志与临时文件清理。复跑 cargo test-plan、cargo verify-changed、git diff 88bec06 --check 通过。

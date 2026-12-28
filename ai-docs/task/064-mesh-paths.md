@@ -22,10 +22,10 @@
 
 - 主代理优化建图。初测 grid(25) 的边界、建图、连通、查询中位数为 7.60、16.19、0.98、5.04 ms。尝试在共享展开函数内单独处理单项，改为仅在距离计算中推迟展开，保留通用展开的行为。提前读取共享面坐标没有额外稳定收益，撤回该改动。
 - 临时驱动对照 d2c2cce 的面心到单元中心距离。100 万组有限输入均分为普通小数、平移、混合指数、次正规范围和极大尺度，成功值按位一致，失败诊断一致。回归测试覆盖首次舍入位置和多尺度相消。
-- 数值分域只读检查核对加法顺序、缩放、展开容量、错误和取消路径，未发现阻断问题。代理实际模型及推理强度未知。
+- 数值分域只读检查核对加法顺序、缩放、展开容量、错误和取消路径。
 - 实施代理在原线程预算内并行汇总质量分布。38.4 万个扰动单元、4 线程的完整耗时降低约 6%。三组路径流程中位数下降约 7% 至 11%。见[实测范围与波动](../benchmark/cae-mesh/README.md#路径建图与质量汇总)。
 - 并发分域只读检查核对预算、回收、串行回退、首错及并列首项，已同步架构说明。未注入操作系统线程创建失败。
 - `cargo test-plan`、`cargo verify-changed`、`cargo quality`、`cargo dependency-audit`、`cargo coverage` 通过。工作区行覆盖率 94.0%，cae-mesh 95.1%。完整差异经 `cargo test-plan --ci` 选中 cae-mesh 和 test-perf。
 - `cargo +1.100.0 test --locked -p cae-mesh`、`cargo check --locked --target x86_64-pc-windows-msvc -p cae-mesh --all-targets` 和设置 `RUSTDOCFLAGS=-D warnings` 的 `cargo doc --locked --no-deps -p cae-mesh` 通过。未运行 Windows 测试或远程 CI。
 - 性能与文档分域只读检查按三轮原始记录复核两张表和架构说明，未发现阻断问题。阈值探索中的 10,368 和 16,464 单元两组未保留原始计时，无法独立复核。已检查相对链接和差异空白。
-- `cargo ub-check cae-mesh test-perf` 通过 79 + 7 项，含并行汇总回归。独立终审覆盖全部 9 个文件，未发现阻断问题。各阶段代理的实际模型和推理强度均未知。
+- `cargo ub-check cae-mesh test-perf` 通过 79 + 7 项，含并行汇总回归。分域检查与终审的模型和推理强度均未知。
