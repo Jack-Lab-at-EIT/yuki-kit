@@ -103,6 +103,7 @@
 | 097 | [精简任务验收记录](task/097-task-review-notes.md) | done | 096 |
 | 098 | [物性表单次查询](task/098-table-single-query.md) | done | 097 |
 | 099 | [有序表单查与计算内核复测](task/099-cae-query-kernels.md) | done | 098 |
+| 100 | [F 分布逆分位求值](task/100-fisher-quantiles.md) | done | 099 |
 
 ## 状态
 
