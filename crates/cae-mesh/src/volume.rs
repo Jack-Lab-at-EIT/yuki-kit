@@ -80,15 +80,20 @@ fn volume_threads(cells: usize, budget: NonZeroUsize) -> usize {
 
 #[inline(always)]
 fn cell_volume(points: &[Point], nodes: Tet, cell: usize) -> Result<f64, MeshError> {
-    // 直接行列式仅接受最大边分量在 2⁻³⁰⁰ 到 2³⁰⁰ 之间、超过误差界的结果。
-    // 此时正行列式大于 2⁻⁹⁴⁴，除以六仍为正规数。其余情况沿用完整校验及缩放。
-    if let [Some(&o), Some(&a), Some(&b), Some(&c)] = nodes.map(|id| points.get(id as usize))
-        && let Some(det) = direct_determinant([sub(a, o), sub(b, o), sub(c, o)])
-        && det > 0.
-    {
+    let [Some(&o), Some(&a), Some(&b), Some(&c)] = nodes.map(|id| points.get(id as usize)) else {
+        return restore_volume(determinant(points, nodes, cell)?, cell);
+    };
+    // 可靠的直接行列式绝对值大于 2⁻⁹⁴⁴，除以六仍为正规数。
+    let edges = [sub(a, o), sub(b, o), sub(c, o)];
+    if let Some(det) = direct_determinant(edges) {
+        if det < 0. {
+            return Err(MeshError::InvalidTet { cell });
+        }
         return Ok(det / 6.);
     }
-    let det = determinant(points, nodes, cell)?;
+    // 缩放复用已计算的边。失败时按原节点顺序核对非有限坐标。
+    let det = crate::scaled_cell_determinant([a, b, c], edges, cell)
+        .or_else(|_| determinant(points, nodes, cell))?;
     restore_volume(det, cell)
 }
 
@@ -282,6 +287,20 @@ mod tests {
         let tiny = cell_volumes_by(&axes(f64::from_bits(6), 1., 1.), &[CELL], |t| *t)?;
         assert_eq!(tiny[0], f64::from_bits(1));
         Ok(())
+    }
+
+    #[test]
+    fn extreme_axis_scales_keep_orientation_and_subnormal_edges() {
+        // 右手系，三个轴向边的长度乘积恰为 2⁻⁵¹。
+        let points = axes(binary_scale(1023), f64::from_bits(1), 1.);
+        assert_eq!(
+            cell_volumes_by(&points, &[CELL], |t| *t),
+            Ok(vec![binary_scale(-51) / 6.])
+        );
+        assert_eq!(
+            cell_volumes_by(&points, &[CELL, [0, 2, 1, 3]], |t| *t),
+            Err(MeshError::InvalidTet { cell: 1 })
+        );
     }
 
     #[test]

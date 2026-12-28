@@ -86,20 +86,32 @@ pub fn design(factors: &[f64], width: usize) -> Result<Vec<f64>, Error> {
         .ok_or(Error::Capacity)?;
     validate(factors)?;
     let mut matrix = reserve(len)?;
-    let rows = factors.chunks_exact(width);
-    // 短行的分段开销超过复制收益，宽行按连续的线性项、平方项和交叉项批量写入。
-    if width < 4 {
-        for row in rows {
-            basis(row).for_each(|v| matrix.push(v));
+    // 常见低维试验一次写入一整行，避免逐项检查剩余容量。
+    match width {
+        1 => {
+            for &x in factors {
+                matrix.extend_from_slice(&[1., x, x * x]);
+            }
         }
-        return Ok(matrix);
-    }
-    for row in rows {
-        matrix.push(1.);
-        matrix.extend_from_slice(row);
-        matrix.extend(row.iter().map(|x| x * x));
-        for (i, &x) in row.iter().enumerate() {
-            matrix.extend(row[i + 1..].iter().map(|y| x * y));
+        2 => {
+            for &[x, y] in factors.as_chunks::<2>().0 {
+                matrix.extend_from_slice(&[1., x, y, x * x, y * y, x * y]);
+            }
+        }
+        3 => {
+            for &[x, y, z] in factors.as_chunks::<3>().0 {
+                matrix.extend_from_slice(&[1., x, y, z, x * x, y * y, z * z, x * y, x * z, y * z]);
+            }
+        }
+        _ => {
+            for row in factors.chunks_exact(width) {
+                matrix.push(1.);
+                matrix.extend_from_slice(row);
+                matrix.extend(row.iter().map(|x| x * x));
+                for (i, &x) in row.iter().enumerate() {
+                    matrix.extend(row[i + 1..].iter().map(|y| x * y));
+                }
+            }
         }
     }
     Ok(matrix)
@@ -134,8 +146,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn wide_rows_match_single_terms_and_keep_error_priority() -> Result<(), Error> {
-        for width in [3, 4, 5, 8, 17] {
+    fn batch_rows_match_single_terms_and_keep_error_priority() -> Result<(), Error> {
+        for width in [1, 2, 3, 4, 5, 8, 17] {
             let factors: Vec<_> = (0..3 * width)
                 .map(|i| if i % 5 == 0 { -0. } else { i as f64 - 9. })
                 .collect();

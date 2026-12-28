@@ -382,7 +382,31 @@ impl LeastSquares {
 
     /// 按样本顺序返回帽子矩阵的对角元，不构造方形投影矩阵。
     pub fn leverages(&self) -> impl ExactSizeIterator<Item = f64> + '_ {
-        (0..self.rows).map(|i| self.q[i..].iter().step_by(self.rows).map(|x| x * x).sum())
+        // 同时累加相邻行，逐列连续读取 Q。nth 可跳过块首，按块号检查缓存。
+        const BLOCK: usize = 16;
+        fn block(q: &[f64], rows: usize, start: usize) -> [f64; BLOCK] {
+            let mut sums = [0.; BLOCK];
+            for column in q.chunks_exact(rows) {
+                let values = &column[start..start + BLOCK];
+                for r in 0..BLOCK {
+                    sums[r] += values[r] * values[r];
+                }
+            }
+            sums
+        }
+        let mut sums = [0.; BLOCK];
+        let mut cached = None;
+        (0..self.rows).map(move |i| {
+            let start = i / BLOCK * BLOCK;
+            if self.rows - start < BLOCK {
+                return self.q[i..].iter().step_by(self.rows).map(|x| x * x).sum();
+            }
+            if cached != Some(start) {
+                sums = block(&self.q, self.rows, start);
+                cached = Some(start);
+            }
+            sums[i % BLOCK]
+        })
     }
 }
 
@@ -521,6 +545,35 @@ mod tests {
         );
         close(&fit.solve(&[6., 4., 2.])?, &[4., -1.]);
         assert_eq!(fit.solve(&[0.; 3])?, [0.; 2]);
+        Ok(())
+    }
+
+    #[test]
+    fn leverages_keep_row_order_across_blocks_skips_and_tail() -> Result<(), Error> {
+        // 无量纲网格。按列累加顺序不变，每行结果应逐位一致。
+        let factors: Vec<_> = (0..51)
+            .flat_map(|i| [(i % 7) as f64, (i / 7) as f64])
+            .collect();
+        let fit = LeastSquares::new(&quadratic::design(&factors, 2)?, 6, 1e-12)?;
+        let expected: Vec<_> = (0..51)
+            .map(|i| {
+                fit.q
+                    .chunks_exact(fit.rows)
+                    .map(|col| col[i] * col[i])
+                    .sum::<f64>()
+                    .to_bits()
+            })
+            .collect();
+        assert!(
+            fit.leverages()
+                .map(f64::to_bits)
+                .eq(expected.iter().copied())
+        );
+        let mut iter = fit.leverages();
+        assert_eq!(iter.nth(7).map(f64::to_bits), Some(expected[7]));
+        assert_eq!(iter.nth(34).map(f64::to_bits), Some(expected[42]));
+        assert_eq!(iter.len(), 8);
+        assert!(iter.map(f64::to_bits).eq(expected[43..].iter().copied()));
         Ok(())
     }
 

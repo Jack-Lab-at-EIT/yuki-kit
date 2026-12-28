@@ -38,6 +38,31 @@ impl CrossWlf {
         pressure_pa: f64,
         shear_rate_per_s: f64,
     ) -> Result<f64, MaterialError> {
+        self.prepare(temperature_k, pressure_pa, shear_rate_per_s)?
+            .evaluate(shear_rate_per_s)
+    }
+
+    /// 为同一温度（K）和压力（Pa）下的多次剪切黏度查询准备曲线。
+    ///
+    /// # Errors
+    /// 返回 [Self::viscosity] 的状态和参数错误。结果范围在给定剪切速率后检查。
+    #[inline]
+    pub fn at_state(
+        &self,
+        temperature_k: f64,
+        pressure_pa: f64,
+    ) -> Result<ShearCurve, MaterialError> {
+        // 零剪切率始终合法，曲线只缓存与速率无关的项。
+        self.prepare(temperature_k, pressure_pa, 0.)
+    }
+
+    #[inline]
+    fn prepare(
+        &self,
+        temperature_k: f64,
+        pressure_pa: f64,
+        rate: f64,
+    ) -> Result<ShearCurve, MaterialError> {
         check_state(temperature_k, pressure_pa)?;
         positive_parameter("d1_pa_s", self.d1_pa_s)?;
         parameter("d2_k", self.d2_k)?;
@@ -59,13 +84,7 @@ impl CrossWlf {
             let shifted = self.d3_k_per_pa.mul_add(-pressure_pa, delta);
             -self.a1 * (shifted / denominator)
         };
-        cross(
-            self.d1_pa_s,
-            exponent,
-            self.n,
-            self.tau_star_pa,
-            shear_rate_per_s,
-        )
+        ShearCurve::new(self.d1_pa_s, exponent, self.n, self.tau_star_pa, rate)
     }
 }
 
@@ -96,6 +115,31 @@ impl ModifiedCross {
         pressure_pa: f64,
         shear_rate_per_s: f64,
     ) -> Result<f64, MaterialError> {
+        self.prepare(temperature_k, pressure_pa, shear_rate_per_s)?
+            .evaluate(shear_rate_per_s)
+    }
+
+    /// 为同一温度（K）和压力（Pa）下的多次剪切黏度查询准备曲线。
+    ///
+    /// # Errors
+    /// 返回 [Self::viscosity] 的状态和参数错误。结果范围在给定剪切速率后检查。
+    #[inline]
+    pub fn at_state(
+        &self,
+        temperature_k: f64,
+        pressure_pa: f64,
+    ) -> Result<ShearCurve, MaterialError> {
+        // 零剪切率始终合法，曲线只缓存与速率无关的项。
+        self.prepare(temperature_k, pressure_pa, 0.)
+    }
+
+    #[inline]
+    fn prepare(
+        &self,
+        temperature_k: f64,
+        pressure_pa: f64,
+        rate: f64,
+    ) -> Result<ShearCurve, MaterialError> {
         check_state(temperature_k, pressure_pa)?;
         positive_parameter("b_pa_s", self.b_pa_s)?;
         positive_parameter("tb_k", self.tb_k)?;
@@ -103,29 +147,62 @@ impl ModifiedCross {
         let exponent = self
             .d_per_pa
             .mul_add(pressure_pa, self.tb_k / temperature_k);
-        cross(
-            self.b_pa_s,
-            exponent,
-            self.n,
-            self.tau_star_pa,
-            shear_rate_per_s,
-        )
+        ShearCurve::new(self.b_pa_s, exponent, self.n, self.tau_star_pa, rate)
     }
 }
 
-#[inline]
-fn cross(scale: f64, exponent: f64, n: f64, tau: f64, rate: f64) -> Result<f64, MaterialError> {
-    if !(n > 0. && n <= 1.) {
-        return Err(MaterialError::InvalidParameter("n"));
+/// 固定温压的剪切黏度曲线，保留原始指数供极端剪切比回退。
+#[derive(Debug, Clone, Copy)]
+pub struct ShearCurve {
+    scale: f64,
+    exponent: f64,
+    zero: f64,
+    n: f64,
+    tau: f64,
+}
+
+impl ShearCurve {
+    #[inline]
+    fn new(scale: f64, exponent: f64, n: f64, tau: f64, rate: f64) -> Result<Self, MaterialError> {
+        if !(n > 0. && n <= 1.) {
+            return Err(MaterialError::InvalidParameter("n"));
+        }
+        positive_parameter("tau_star_pa", tau)?;
+        check_rate(rate)?;
+        // η₀ 超出正规数范围时，剪切后的结果仍可能可表示。
+        let zero = if exponent.abs() <= DIRECT_EXP_LIMIT {
+            scale * exponent.exp()
+        } else {
+            0.
+        };
+        Ok(Self {
+            scale,
+            exponent,
+            zero,
+            n,
+            tau,
+        })
     }
-    positive_parameter("tau_star_pa", tau)?;
-    if !rate.is_finite() || rate < 0. {
-        return Err(MaterialError::InvalidInput("shear_rate_per_s"));
+
+    /// 按剪切速率（s⁻¹）返回黏度（Pa·s）。
+    ///
+    /// # Errors
+    /// 剪切速率为负、非有限或计算结果越界时返回错误。
+    #[inline]
+    pub fn viscosity(&self, rate: f64) -> Result<f64, MaterialError> {
+        check_rate(rate)?;
+        self.evaluate(rate)
     }
-    // 常规尺度直接计算，避免每次查询都在对数和指数之间往返。
-    // 比值的分子也要检查，次正规乘积再除以很小的 τ 会放大舍入误差。
-    if exponent.abs() <= DIRECT_EXP_LIMIT {
-        let zero = scale * exponent.exp();
+
+    #[inline]
+    fn evaluate(&self, rate: f64) -> Result<f64, MaterialError> {
+        let Self {
+            scale,
+            exponent,
+            zero,
+            n,
+            tau,
+        } = *self;
         if zero.is_normal() {
             if n == 1. {
                 return Ok(zero * 0.5);
@@ -133,14 +210,22 @@ fn cross(scale: f64, exponent: f64, n: f64, tau: f64, rate: f64) -> Result<f64, 
             if rate == 0. {
                 return Ok(zero);
             }
+            // 次正规乘积再除以很小的 τ 会放大舍入误差。
             let product = zero * rate;
             let ratio = product / tau;
             if product.is_normal() && ratio.is_normal() {
                 return positive_result(zero / (1. + ratio.powf(1. - n)));
             }
         }
+        log_cross(scale.ln() + exponent, n, tau, rate)
     }
-    log_cross(scale.ln() + exponent, n, tau, rate)
+}
+
+fn check_rate(rate: f64) -> Result<(), MaterialError> {
+    if !rate.is_finite() || rate < 0. {
+        return Err(MaterialError::InvalidInput("shear_rate_per_s"));
+    }
+    Ok(())
 }
 
 #[cold]
@@ -206,6 +291,38 @@ mod tests {
     }
 
     #[test]
+    fn curves_reuse_state_across_shear_extremes() -> Result<(), MaterialError> {
+        let wlf = WLF.at_state(400., 1e8)?;
+        let modified = MODIFIED.at_state(400., 1e8)?;
+        for rate in [-1., f64::NAN] {
+            for curve in [wlf, modified] {
+                assert_eq!(
+                    curve.viscosity(rate),
+                    Err(MaterialError::InvalidInput("shear_rate_per_s"))
+                );
+            }
+        }
+        // 两次独立的指数与幂运算允许有末位舍入差异。
+        for rate in [-0., f64::from_bits(1), 1., 100., f64::MAX] {
+            close(wlf.viscosity(rate)?, WLF.viscosity(400., 1e8, rate)?);
+            close(
+                modified.viscosity(rate)?,
+                MODIFIED.viscosity(400., 1e8, rate)?,
+            );
+        }
+        let bad = CrossWlf { n: 0., ..WLF };
+        assert_eq!(
+            bad.at_state(200., 0.).err(),
+            Some(MaterialError::WlfDenominator)
+        );
+        assert_eq!(
+            bad.viscosity(400., 0., -1.),
+            Err(MaterialError::InvalidParameter("n"))
+        );
+        Ok(())
+    }
+
+    #[test]
     fn unit_exponent_includes_zero_rate() -> Result<(), MaterialError> {
         let model = CrossWlf { n: 1., ..WLF };
         for rate in [0., 1., f64::MAX] {
@@ -224,7 +341,9 @@ mod tests {
             ..MODIFIED
         };
         // η₀ = exp(1000) 无法表示，单位剪切下 η = exp(250)/(1 + exp(−750))。
-        close(model.viscosity(400., 0., 1.)?, 250_f64.exp());
+        let curve = model.at_state(400., 0.)?;
+        close(curve.viscosity(1.)?, 250_f64.exp());
+        assert_eq!(curve.viscosity(0.), Err(MaterialError::NumericRange));
         assert_eq!(
             model.viscosity(400., 0., 0.),
             Err(MaterialError::NumericRange)

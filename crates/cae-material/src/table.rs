@@ -42,7 +42,7 @@ impl<'a> PropertyTable<'a> {
     /// 与先调用 [Self::new] 再调用 [Self::value] 相同，表错误优先于非有限查询坐标。
     #[inline(always)]
     pub fn value_once(knots: &'a [f64], values: &'a [f64], x: f64) -> Result<f64, MaterialError> {
-        // 短表在校验两列时同步统计严格小于查询坐标的节点数。
+        // 短表分开归约校验和计数，便于独立向量化。
         // 校验失败时复用常规路径，保留列与下标的报错次序。
         if let [value] = values
             && knots.len() <= 1
@@ -54,16 +54,30 @@ impl<'a> PropertyTable<'a> {
         }
         if (2..=48).contains(&knots.len()) && knots.len() == values.len() {
             let last = knots.len() - 1;
-            let mut valid = knots[0].is_finite()
+            let valid = knots[0].is_finite()
                 & knots[last].is_finite()
                 & values[last].is_finite()
                 & x.is_finite();
-            let mut right = usize::from(knots[last] < x);
-            for (pair, value) in knots.windows(2).zip(values) {
-                valid &= (pair[0] < pair[1]) & value.is_finite();
-                right += usize::from(pair[0] < x);
+            #[inline(always)]
+            fn scan(knots: &[f64], values: &[f64], x: f64) -> (bool, usize) {
+                let mut valid = true;
+                let right = knots.iter().filter(|&&k| k < x).count();
+                for (pair, value) in knots.windows(2).zip(values) {
+                    valid &= (pair[0] < pair[1]) & (value.abs() <= f64::MAX);
+                }
+                (valid, right)
             }
-            if valid {
+            // 固定短切片长度，避免动态循环的向量尾部处理。
+            macro_rules! scan_short {
+                ($($n:literal),*) => {
+                    match knots.len() {
+                        $($n => scan(&knots[..$n], &values[..$n], x),)*
+                        _ => scan(knots, values, x),
+                    }
+                };
+            }
+            let (ordered, right) = scan_short!(2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16);
+            if valid & ordered {
                 return Ok(Self {
                     knots,
                     values,
@@ -698,6 +712,24 @@ mod tests {
             ),
         ] {
             assert_eq!(PropertyTable::value_once(&xs, &ys, -1.), Err(error));
+        }
+    }
+
+    #[test]
+    fn clamping_checks_every_short_table_value() {
+        for n in 2..=17 {
+            let knots: Vec<_> = (0..n).map(f64::from).collect();
+            let mut values = knots.clone();
+            for index in 0..values.len() {
+                values[index] = f64::NAN;
+                for x in [-1., 20.] {
+                    assert_eq!(
+                        PropertyTable::value_once(&knots, &values, x),
+                        Err(MaterialError::InvalidValue { index })
+                    );
+                }
+                values[index] = knots[index];
+            }
         }
     }
 

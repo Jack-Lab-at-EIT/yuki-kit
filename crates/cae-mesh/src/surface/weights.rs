@@ -152,13 +152,19 @@ impl<'a> SurfaceWeights<'a> {
         let faces = &self.faces[first..];
         let values = &values[first..];
         let areas = &self.areas[first..];
-        // 指数在 [-200, 200] 时，乘积及其余项都是 2⁻⁵⁰⁴ 的整数倍。
-        // 至多 2⁶⁴ 项，面积和小于 2²⁶⁵，乘积绝对值和小于 2⁴⁶⁶。
-        // 节点归一化的二次幂因子在 [2⁻²⁶⁷, 2¹⁹⁷]，不会改变舍入或触及
-        // 次正规范围。省去分子分母的共同因子即可在同一轮按原顺序累加。
-        let regular = |x: f64| (x >= binary_scale(-200)) & (x < binary_scale(201));
-        if all_match(values, |x| !x.is_finite() | (x == 0.) | regular(x.abs()))
-            && all_match(areas, regular)
+        // 面积、非零面值的指数绝对值上限 A、V 满足 2A + V ≤ 832。
+        // 至多 2⁶⁴ 项，节点归一化因子在 [2⁻⁽ᴬ⁺⁶⁷⁾, 2ᴬ⁻³]。
+        // 缩放后乘积与余项都是 2⁻¹⁰⁰³ 的整数倍，乘积绝对值和小于 2⁸⁹⁵。
+        // 省去共同的二次幂不会改变舍入，分子分母可在同一轮按面序累加。
+        let regular =
+            |x: f64, limit: i32| (x >= binary_scale(-limit)) & (x < binary_scale(limit + 1));
+        let direct = |limit| {
+            all_match(values, |x| {
+                !x.is_finite() | (x == 0.) | regular(x.abs(), limit)
+            })
+        };
+        if direct(432) && all_match(areas, |a| regular(a, 200))
+            || direct(704) && all_match(areas, |a| regular(a, 64))
         {
             for ((face, &area), &value) in faces.iter().zip(areas).zip(values) {
                 if !value.is_finite() {
@@ -354,11 +360,7 @@ struct FieldSum {
 
 impl FieldSum {
     fn normalized(area: f64, total: f64) -> f64 {
-        // 正规二次幂的倒数仍能精确表示。最大指数对应次正规倒数。
-        let inverse = match binary_exponent(total) {
-            1023 => f64::MIN_POSITIVE * 0.5,
-            exponent => binary_scale(-exponent),
-        };
+        let inverse = crate::inverse_scale(binary_exponent(total));
         area * inverse * 0.125
     }
 
@@ -670,6 +672,30 @@ mod tests {
                 if value > 0. {
                     assert!(single[0] > 0.);
                 }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn wide_field_exponents_preserve_cancellation_and_rounding() -> Result<(), MeshError> {
+        // 同一三角形重复入射。两个大项相消，最小乘积及其余项决定均值。
+        let faces = [[0, 1, 2]; 3];
+        for (a, v) in [(200, 432), (64, 704)] {
+            let large_area = binary_scale(a);
+            let large = binary_scale(v + 1).next_down();
+            let small = binary_scale(-v).next_up();
+            let weights = SurfaceWeights::from_areas(
+                3,
+                &faces,
+                vec![large_area, binary_scale(-a).next_up(), large_area],
+            )?;
+            for x in [small, binary_scale(-v).next_down(), large, large.next_up()] {
+                let field = [large, x, -large];
+                let single = weights.average_to_points(&field)?;
+                let pair = weights.average_fields_to_points(&[&field, &field])?;
+                assert_eq!(single, pair[0]);
+                assert!(single[0] > 0.);
             }
         }
         Ok(())
