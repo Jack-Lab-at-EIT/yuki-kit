@@ -94,6 +94,7 @@
 | 088 | [加权拟合、体积与材料表查询](task/088-cae-hot-loops.md) | done | 082, 083, 086 |
 | 089 | [网格采样、物性表构造与拟合复测](task/089-cae-sampling.md) | done | 088 |
 | 090 | [上游计时、平台工具与按需 Miri](task/090-upstream-perf.md) | done | 089 |
+| 091 | [按宿主合并质量作业并复核拟合与截面](task/091-group-quality.md) | done | 090 |
 
 ## 状态
 

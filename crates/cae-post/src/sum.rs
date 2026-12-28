@@ -8,11 +8,12 @@ pub(super) struct Sum {
 impl Sum {
     pub(super) fn add(&mut self, value: f64) {
         let next = self.hi + value;
-        self.lo += if self.hi.abs() >= value.abs() {
-            (self.hi - next) + value
+        let (large, small) = if self.hi.abs() >= value.abs() {
+            (self.hi, value)
         } else {
-            (value - next) + self.hi
+            (value, self.hi)
         };
+        self.lo += (large - next) + small;
         self.hi = next;
     }
     // 归一化数据用 TwoSum 回收低位，不需比较两项大小。
@@ -31,6 +32,17 @@ impl Sum {
 #[cfg(test)]
 mod tests {
     use super::Sum;
+
+    #[test]
+    fn unscaled_sum_keeps_small_terms_across_extreme_cancellation() {
+        for terms in [[f64::MAX, 1., -f64::MAX], [1., -f64::MAX, f64::MAX]] {
+            let mut sum = Sum::default();
+            for term in terms {
+                sum.add(term);
+            }
+            assert_eq!(sum.value(), 1.);
+        }
+    }
 
     #[test]
     fn normalized_sum_recovers_both_orders_of_cancellation() {

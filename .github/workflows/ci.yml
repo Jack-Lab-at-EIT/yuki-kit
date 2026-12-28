@@ -44,7 +44,7 @@ jobs:
       - uses: Yuki-Nagori/yuki-kit/.github/actions/project-toolchain@062d71e5af5fd088141829ed5a54e9a0571c85ff
       - uses: Yuki-Nagori/yuki-kit/.github/actions/rust-deps-cache@062d71e5af5fd088141829ed5a54e9a0571c85ff
         with:
-          profile: ci-check
+          profile: ci-workspace
       - id: plan
         shell: bash
         env:
@@ -58,12 +58,13 @@ jobs:
           fi
 
   check:
+    needs: scope
     strategy:
       fail-fast: false
       matrix:
-        runner: &runners ${{ fromJSON(inputs.full-quality && '["ubuntu-24.04","windows-2025","macos-26"]' || '["ubuntu-24.04"]') }}
+        runner: ${{ fromJSON(inputs.full-quality && '["ubuntu-24.04","windows-2025","macos-26"]' || '["ubuntu-24.04"]') }}
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 30
+    timeout-minutes: 60
     steps:
       - &checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -72,11 +73,13 @@ jobs:
       - id: rust
         uses: Yuki-Nagori/yuki-kit/.github/actions/project-toolchain@062d71e5af5fd088141829ed5a54e9a0571c85ff
         with:
-          components: rustfmt
+          components: rustfmt,clippy
       - id: cache
         uses: Yuki-Nagori/yuki-kit/.github/actions/rust-deps-cache@062d71e5af5fd088141829ed5a54e9a0571c85ff
         with:
-          profile: ci-check
+          profile: ci-workspace
+      - id: sccache
+        uses: Yuki-Nagori/yuki-kit/.github/actions/rust-sccache@062d71e5af5fd088141829ed5a54e9a0571c85ff
       - run: cargo format --check
       - run: cargo lint layering --check
       - run: cargo hooks check
@@ -87,6 +90,43 @@ jobs:
           tool: cargo-deny
       - if: runner.os == 'Linux'
         run: cargo dependency-audit
+      - name: Clippy and tests by dependency layer
+        shell: bash
+        env:
+          PACKAGES: ${{ join(fromJSON(needs.scope.outputs.packages), ' ') }}
+          L1: ${{ join(fromJSON(needs.scope.outputs.packages_l1), ' ') }}
+          L2: ${{ join(fromJSON(needs.scope.outputs.packages_l2), ' ') }}
+        run: |
+          # 同层跑完再汇总。Clippy 失败仍执行测试，L1 失败才阻止 L2。
+          run_group() {
+            local phase=$1 package
+            local -a packages
+            read -r -a packages <<< "$2"
+            local result=0
+            for package in "${packages[@]}"; do
+              echo "::group::$phase $package"
+              if [[ "$phase" == clippy ]]; then
+                cargo lint clippy --package "$package" --check || result=1
+              else
+                cargo test-rust "$package" || result=1
+              fi
+              echo "::endgroup::"
+            done
+            return "$result"
+          }
+          failed=0
+          run_group clippy "$PACKAGES" || failed=1
+          if run_group L1 "$L1"; then
+            run_group L2 "$L2" || failed=1
+          else
+            failed=1
+          fi
+          exit "$failed"
+      - uses: Yuki-Nagori/yuki-kit/.github/actions/rust-sccache@062d71e5af5fd088141829ed5a54e9a0571c85ff
+        with:
+          mode: save
+          key: ${{ steps.sccache.outputs.key }}
+          cache-hit: ${{ steps.sccache.outputs.cache-hit }}
       - if: runner.os == 'Linux' && github.ref == 'refs/heads/main'
         uses: Yuki-Nagori/yuki-kit/.github/actions/cargo-tool-cache@062d71e5af5fd088141829ed5a54e9a0571c85ff
         with:
@@ -96,89 +136,11 @@ jobs:
       - if: github.ref == 'refs/heads/main'
         uses: Yuki-Nagori/yuki-kit/.github/actions/rust-deps-cache@062d71e5af5fd088141829ed5a54e9a0571c85ff
         with:
-          profile: ci-check
+          profile: ci-workspace
           mode: save
           cache-hit: ${{ steps.cache.outputs.cache-hit }}
           save-downloads: "true"
           downloads-hit: ${{ steps.rust.outputs.download-cache-hit }}
-
-  clippy:
-    needs: scope
-    if: needs.scope.outputs.packages != '[]'
-    strategy:
-      fail-fast: false
-      matrix:
-        runner: *runners
-        package: ${{ fromJSON(needs.scope.outputs.packages) }}
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 30
-    steps:
-      - *checkout
-      - uses: Yuki-Nagori/yuki-kit/.github/actions/project-toolchain@062d71e5af5fd088141829ed5a54e9a0571c85ff
-        with:
-          components: clippy
-      - id: cache
-        uses: Yuki-Nagori/yuki-kit/.github/actions/rust-deps-cache@062d71e5af5fd088141829ed5a54e9a0571c85ff
-        with:
-          profile: ci-lint
-      - run: cargo lint clippy --package "${{ matrix.package }}" --check
-      # 每周诊断全量矩阵中仅由仓库 CLI 发布每个宿主的缓存。
-      - if: github.ref == 'refs/heads/main' && matrix.package == 'xtask'
-        uses: Yuki-Nagori/yuki-kit/.github/actions/rust-deps-cache@062d71e5af5fd088141829ed5a54e9a0571c85ff
-        with:
-          profile: ci-lint
-          mode: save
-          cache-hit: ${{ steps.cache.outputs.cache-hit }}
-
-  test-l1:
-    needs: scope
-    if: needs.scope.outputs.packages_l1 != '[]'
-    strategy:
-      fail-fast: false
-      matrix:
-        runner: *runners
-        package: ${{ fromJSON(needs.scope.outputs.packages_l1) }}
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 45
-    steps: &tests
-      - *checkout
-      - uses: Yuki-Nagori/yuki-kit/.github/actions/project-toolchain@062d71e5af5fd088141829ed5a54e9a0571c85ff
-      - id: cache
-        uses: Yuki-Nagori/yuki-kit/.github/actions/rust-deps-cache@062d71e5af5fd088141829ed5a54e9a0571c85ff
-        with:
-          profile: ci-test
-      - id: sccache
-        uses: Yuki-Nagori/yuki-kit/.github/actions/rust-sccache@062d71e5af5fd088141829ed5a54e9a0571c85ff
-        with:
-          selection: ${{ matrix.package }}
-      - run: cargo test-rust "${{ matrix.package }}"
-      - uses: Yuki-Nagori/yuki-kit/.github/actions/rust-sccache@062d71e5af5fd088141829ed5a54e9a0571c85ff
-        with:
-          mode: save
-          key: ${{ steps.sccache.outputs.key }}
-          cache-hit: ${{ steps.sccache.outputs.cache-hit }}
-      - if: github.ref == 'refs/heads/main' && matrix.package == 'xtask'
-        uses: Yuki-Nagori/yuki-kit/.github/actions/rust-deps-cache@062d71e5af5fd088141829ed5a54e9a0571c85ff
-        with:
-          profile: ci-test
-          mode: save
-          cache-hit: ${{ steps.cache.outputs.cache-hit }}
-
-  test-l2:
-    needs: [scope, test-l1]
-    if: >-
-      !cancelled() && needs.scope.result == 'success' &&
-      (needs.test-l1.result == 'success' ||
-       (needs.scope.outputs.packages_l1 == '[]' && needs.test-l1.result == 'skipped')) &&
-      needs.scope.outputs.packages_l2 != '[]'
-    strategy:
-      fail-fast: false
-      matrix:
-        runner: *runners
-        package: ${{ fromJSON(needs.scope.outputs.packages_l2) }}
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 45
-    steps: *tests
 
   miri:
     needs: scope

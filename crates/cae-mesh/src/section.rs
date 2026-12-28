@@ -6,6 +6,8 @@ use std::collections::{HashMap, HashSet};
 #[cfg(test)]
 mod tests;
 
+const SNAP_FACTOR: f64 = 16. * f64::EPSILON;
+
 /// 截面中一个沿请求法向定向的三角形。
 #[derive(Debug, Clone, PartialEq)]
 pub struct TetSectionTriangle {
@@ -86,10 +88,14 @@ pub fn section_tet_mesh_by<T>(
         return Err(MeshError::Cancelled);
     }
 
-    let mut distances = plane_distances(points, normal, fraction, &cancelled)?;
+    let (mut distances, snap_bound) = plane_distances(points, normal, fraction, &cancelled)?;
     // 节点只在所有邻接单元的容差内才共面。任一单元超限即置位，无需保存最小容差。
     let mut crossing = 0usize;
-    let mut outside = vec![0u64; points.len().div_ceil(64)];
+    let mut outside = if snap_bound > 0. {
+        vec![0u64; points.len().div_ceil(64)]
+    } else {
+        Vec::new()
+    };
     for (index, item) in cells.iter().enumerate() {
         if index.is_multiple_of(256) && cancelled() {
             return Err(MeshError::Cancelled);
@@ -103,7 +109,12 @@ pub fn section_tet_mesh_by<T>(
         if !span.is_finite() || (span == 0. && d[0] == 0.) {
             return Err(MeshError::NumericRange);
         }
-        let threshold = span * (16. * f64::EPSILON);
+        // 全网格无需吸附，或单元完全落在容差带之外，均可跳过节点标记。
+        if snap_bound == 0. || low > snap_bound || high < -snap_bound {
+            crossing += usize::from(low < 0. && high > 0.);
+            continue;
+        }
+        let threshold = span * SNAP_FACTOR;
         crossing += usize::from(low < -threshold && high > threshold);
         for (node, offset) in cell.into_iter().zip(d) {
             let n = node as usize;
@@ -115,7 +126,7 @@ pub fn section_tet_mesh_by<T>(
     for (chunk, mask) in distances.chunks_mut(64).zip(outside) {
         if mask != u64::MAX {
             for (i, d) in chunk.iter_mut().enumerate() {
-                if mask & (1u64 << i) == 0 {
+                if mask & (1u64 << i) == 0 && d.abs() <= snap_bound {
                     *d = 0.;
                 }
             }
@@ -237,7 +248,7 @@ fn plane_distances(
     normal: Point,
     fraction: f64,
     cancelled: &dyn Fn() -> bool,
-) -> Result<Vec<f64>, MeshError> {
+) -> Result<(Vec<f64>, f64), MeshError> {
     // 轴向截面只需比较对应坐标，仍须校验所有分量。
     let axis = match normal {
         [_, 0., 0.] => Some(0),
@@ -295,6 +306,8 @@ fn plane_distances(
         }
     }
     let plane = dot(residual, normal);
+    let mut nearest = f64::INFINITY;
+    let mut farthest = 0.0_f64;
     let mut distances = Vec::with_capacity(points.len());
     for (node, &point) in points.iter().enumerate() {
         if node.is_multiple_of(4096) && cancelled() {
@@ -307,9 +320,17 @@ fn plane_distances(
         if !distance.is_finite() {
             return Err(MeshError::NumericRange);
         }
+        let magnitude = distance.abs();
+        if magnitude != 0. {
+            nearest = nearest.min(magnitude);
+            farthest = farthest.max(magnitude);
+        }
         distances.push(distance);
     }
-    Ok(distances)
+    // 所有单元的跨度都不超过最大绝对距离的两倍。最近的非零距离也超出容差上界时，
+    // 只有原本距离为零的节点共面，无需位图。上界溢出时仍按单元判定。
+    let bound = (farthest + farthest) * SNAP_FACTOR;
+    Ok((distances, if nearest <= bound { bound } else { 0. }))
 }
 
 fn two_sum(a: f64, b: f64) -> (f64, f64) {
