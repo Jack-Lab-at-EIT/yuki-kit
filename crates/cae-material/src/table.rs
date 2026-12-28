@@ -109,15 +109,15 @@ impl<'a> PropertyTable<'a> {
     }
 
     // 表内查询统一返回首个不小于 x 的节点下标，估算与计数共用一次插值。
-    #[inline]
+    #[inline(always)]
     fn sorted_right(knots: &[f64], x: f64) -> usize {
         let last = knots.len() - 1;
-        // 长表先看中间节点是否在跨度中点附近（两个平均步长内），
+        // 长表先看中间节点是否在跨度中点附近（八个平均步长内），
         // 避免为明显不等距的表做除法和额外的随机访问。
         if last >= 128 {
             let span = knots[last] - knots[0];
             let offset = knots[last / 2] - knots[0] - span * 0.5;
-            if offset.abs() * last as f64 <= span * 2. {
+            if offset.abs() * last as f64 <= span * 8. {
                 // 估算可能舍入、溢出或偏离实际分布，必须用原坐标核对。
                 let i = (((x - knots[0]) * (last as f64 / span)) as usize).min(last - 1);
                 if (knots[i] <= x) & (x <= knots[i + 1]) {
@@ -127,13 +127,18 @@ impl<'a> PropertyTable<'a> {
                     }
                     return i + 1;
                 }
+                // 估算位置略有偏差时，先用原坐标框住查询点，再计数内部节点。
+                let center = i.clamp(8, last - 8);
+                if (knots[center - 8] < x) & (x <= knots[center + 8]) {
+                    return center - 7
+                        + knots[center - 7..center + 8]
+                            .iter()
+                            .filter(|&&k| k < x)
+                            .count();
+                }
             }
         }
-        if last == 1 {
-            1
-        } else {
-            1 + Self::count_smaller(&knots[1..last], x)
-        }
+        1 + Self::count_smaller(&knots[1..last], x)
     }
 
     // 首尾各取 W 个内部节点。两窗之间至多漏掉一个节点，用首窗后的
@@ -149,9 +154,26 @@ impl<'a> PropertyTable<'a> {
             5..=9 => window::<4>(knots, x),
             10..=17 => window::<8>(knots, x),
             18..=33 => window::<16>(knots, x),
-            34..=65 => window::<32>(knots, x),
-            _ => knots.partition_point(|&k| k < x),
+            _ => Self::binary_right(knots, x),
         }
+    }
+
+    // 长表二分至多剩 16 项后，统一计数，省去末尾几次依赖上次结果的访存。
+    // 严格小于 x 的节点数始终在闭区间 [start, start + len] 内。
+    #[inline]
+    fn binary_right(knots: &[f64], x: f64) -> usize {
+        let mut start = 0;
+        let mut len = knots.len();
+        while len > 16 {
+            let half = len / 2;
+            if knots[start + half - 1] < x {
+                start += half;
+            }
+            len -= half;
+        }
+        // 靠近末端时把窗口左移，补进来的节点都严格小于 x。
+        let start = start.min(knots.len() - 16);
+        start + knots[start..start + 16].iter().filter(|&&k| k < x).count()
     }
 
     fn check_shape(knots: &[f64], values: &[f64]) -> Result<(), MaterialError> {
@@ -238,23 +260,24 @@ impl<'a> PropertyTable<'a> {
     }
 
     // 只在表内调用。倒数乘法可能舍入到邻区间，跨度也可能溢出。
-    // 以原始节点确认首个不小于 x 的位置，未命中回退二分。
-    #[inline]
+    // 同时比较估算区间两端，得到该区间或邻区间的右端下标。
+    // 用原坐标核对，未命中时与未缓存步长的表共用内部节点计数。
+    #[inline(always)]
     fn locate(&self, x: f64) -> usize {
+        if x <= self.knots[0] {
+            return 0;
+        }
         if self.inverse_step != 0. {
             let i = (((x - self.knots[0]) * self.inverse_step) as usize).min(self.knots.len() - 2);
-            // 节点偏移可能使估算跨过一条边界，先核对估算区间和邻区间。
-            if x <= self.knots[i] {
-                if i == 0 || self.knots[i - 1] < x {
-                    return i;
-                }
-            } else if x <= self.knots[i + 1] {
-                return i + 1;
-            } else if i + 2 < self.knots.len() && x <= self.knots[i + 2] {
-                return i + 2;
+            let right = i + usize::from(self.knots[i] < x) + usize::from(self.knots[i + 1] < x);
+            if right > 0
+                && right < self.knots.len()
+                && (self.knots[right - 1] < x) & (x <= self.knots[right])
+            {
+                return right;
             }
         }
-        self.knots.partition_point(|&k| k < x)
+        Self::sorted_right(self.knots, x)
     }
 
     /// 定位插值区间，命中表中坐标时直接返回原值。
@@ -266,15 +289,10 @@ impl<'a> PropertyTable<'a> {
         if !x.is_finite() {
             return Err(MaterialError::InvalidInput("x"));
         }
-        // 没有步长估算时，至多 33 个内部节点只需一个至多 16 项的窗口。
-        // 批量查询仍可沿用相邻区间，积分保留原定位方式。
-        if self.inverse_step == 0. && self.knots.len() <= 35 {
-            return Self::value_sorted(self.knots, self.values, x);
-        }
         Ok(self.finite_value(x))
     }
 
-    #[inline]
+    #[inline(always)]
     fn finite_value(&self, x: f64) -> f64 {
         if self.values.len() == 1 || x <= self.knots[0] {
             return self.values[0];
@@ -283,8 +301,7 @@ impl<'a> PropertyTable<'a> {
         if x >= self.knots[last] {
             return self.values[last];
         }
-        let right = self.locate(x);
-        self.sample_interior(x, right)
+        self.sample_interior(x, self.locate(x))
     }
 
     /// 按输入顺序批量查询并写入等长输出，不分配堆内存。坐标可无序或重复。
@@ -363,8 +380,8 @@ impl<'a> PropertyTable<'a> {
     }
 
     fn binary_batch(&self, queries: &[f64], output: &mut [f64]) {
-        let (xs, tail) = queries.as_chunks::<4>();
-        let (ys, rest) = output.as_chunks_mut::<4>();
+        let (xs, tail) = queries.as_chunks::<8>();
+        let (ys, rest) = output.as_chunks_mut::<8>();
         for (x, y) in xs.iter().zip(ys) {
             // 远跳后若进入表外常量段，直接沿用单点的端点判断。
             if x[0] <= self.knots[0] || x[0] >= self.knots[self.knots.len() - 1] {
@@ -373,13 +390,13 @@ impl<'a> PropertyTable<'a> {
                 }
                 continue;
             }
-            let mut base = [0; 4];
+            let mut base = [0; 8];
             // 首个不小于查询值的下标在 [base, base + size) 内，包含表外的 n。
-            // 四次二分共用步长，奇数长度时左侧保留一个额外候选。
+            // 八次二分共用步长，奇数长度时左侧保留一个额外候选。
             let mut size = self.knots.len() + 1;
             while size > 1 {
                 let half = size / 2;
-                for j in 0..4 {
+                for j in 0..8 {
                     let mid = base[j] + half;
                     if self.knots[mid - 1] < x[j] {
                         base[j] = mid;
@@ -387,7 +404,7 @@ impl<'a> PropertyTable<'a> {
                 }
                 size -= half;
             }
-            for j in 0..4 {
+            for j in 0..8 {
                 y[j] = self.sample(x[j], base[j]);
             }
         }
@@ -498,7 +515,7 @@ impl<'a> PropertyTable<'a> {
     }
 
     // 调用方保证 1 <= right < self.knots.len()，且 right 是首个不小于 x 的节点下标。
-    #[inline]
+    #[inline(always)]
     fn sample_interior(&self, x: f64, right: usize) -> f64 {
         let (lo, hi) = (self.knots[right - 1], self.knots[right]);
         if hi == x {
@@ -588,13 +605,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn short_query_counts_only_smaller_knots() -> Result<(), MaterialError> {
-        for n in (2..=68).chain([128, 129, 130]) {
+    fn query_counts_only_smaller_knots() -> Result<(), MaterialError> {
+        for n in (2..=68).chain([128, 129, 130, 257, 1025]) {
             let mut xs: Vec<_> = (0..n).map(|i| f64::from(i * i)).collect();
             let mut ys: Vec<_> = xs.iter().map(|x| -x).collect();
             ys[n as usize / 2] = -0.;
             let table = PropertyTable::new(&xs, &ys)?;
-            for &k in &xs {
+            // 长表覆盖首尾和内部区间，避免对每个节点都重复校验整表。
+            for &k in xs.iter().step_by(if n > 130 { 16 } else { 1 }) {
                 for q in [k.next_down(), k, k.next_up()] {
                     // 用原始节点的二分结果独立核对两种单点入口。
                     let right = xs.partition_point(|&k| k < q);
@@ -604,10 +622,10 @@ mod tests {
                         PropertyTable::value_sorted(&xs, &ys, q)?.to_bits(),
                         expected
                     );
-                    assert_eq!(
-                        PropertyTable::value_once(&xs, &ys, q)?.to_bits(),
-                        table.value(q)?.to_bits()
-                    );
+                    // 长表单查每次都要重新校验两列，只在中点重复检查该入口。
+                    if n <= 130 || k == xs[xs.len() / 2] {
+                        assert_eq!(PropertyTable::value_once(&xs, &ys, q)?.to_bits(), expected);
+                    }
                 }
             }
             ys[0] = f64::INFINITY;
@@ -667,6 +685,25 @@ mod tests {
                     PropertyTable::value_once(xs, ys, x)?.to_bits(),
                     table.value(x)?.to_bits()
                 );
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn estimated_window_checks_both_edges_before_counting() -> Result<(), MaterialError> {
+        // 中点恰好命中。两侧区间分别偏移到窗口边缘和窗口外。
+        let knots = std::array::from_fn::<_, 257, _>(|i| {
+            let j = (i % 128) as f64;
+            i as f64 + j.min(128. - j) * 0.25
+        });
+        let table = PropertyTable::new(&knots, &knots)?;
+        assert_eq!(table.inverse_step, 0.);
+        for &k in &knots[1..256] {
+            for x in [k.next_down(), k, k.next_up()] {
+                let right = knots.partition_point(|&t| t < x);
+                assert_eq!(table.locate(x), right);
+                assert_eq!(PropertyTable::sorted_right(&knots, x), right);
             }
         }
         Ok(())
@@ -823,7 +860,7 @@ mod tests {
     fn batch_queries_preserve_scalar_bits_and_order() -> Result<(), MaterialError> {
         let xs = [0., 1., 2., 3., 4., 5., 6., 100.];
         let ys = [-0., -f64::MAX, f64::MAX, 3., 4., 5., 6., 7.];
-        // 先沿相邻区间往返，再远跳两次，覆盖四路查找、表外、重复及尾部。
+        // 先沿相邻区间往返，再远跳两次，覆盖八路查找、表外、重复及尾部。
         let queries = [
             0.5, 1.5, 1., 5., 1., 1., -1., 0., 101., 1.5, 3.5, 100., 5.5, 2.,
         ];

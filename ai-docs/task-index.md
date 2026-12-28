@@ -116,6 +116,7 @@
 | 110 | [正权重扫描和短表查询](task/110-weighted-scan.md) | done | 109 |
 | 111 | [拟合调度和残差输出](task/111-alignment-dispatch.md) | done | 110 |
 | 112 | [独立拟合调度与短表查询](task/112-fit-scheduling.md) | done | 111 |
+| 113 | [残差输出与批量查表](task/113-residual-table-batches.md) | done | 112 |
 
 ## 状态
 
