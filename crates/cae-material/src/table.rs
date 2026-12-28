@@ -38,8 +38,43 @@ impl<'a> PropertyTable<'a> {
     ///
     /// # Errors
     /// 与先调用 [Self::new] 再调用 [Self::value] 相同，表错误优先于非有限查询坐标。
-    #[inline]
+    #[inline(always)]
     pub fn value_once(knots: &'a [f64], values: &'a [f64], x: f64) -> Result<f64, MaterialError> {
+        // 短表在校验两列时同步统计严格小于查询坐标的节点数。
+        // 校验失败时复用常规路径，保留列与下标的报错次序。
+        if let [value] = values
+            && knots.len() <= 1
+            && knots.first().is_none_or(|k| k.is_finite())
+            && value.is_finite()
+            && x.is_finite()
+        {
+            return Ok(*value);
+        }
+        if (2..=48).contains(&knots.len()) && knots.len() == values.len() {
+            let last = knots.len() - 1;
+            let mut valid = knots[0].is_finite()
+                & knots[last].is_finite()
+                & values[last].is_finite()
+                & x.is_finite();
+            let mut right = usize::from(knots[last] < x);
+            for (pair, value) in knots.windows(2).zip(values) {
+                valid &= (pair[0] < pair[1]) & value.is_finite();
+                right += usize::from(pair[0] < x);
+            }
+            if valid {
+                return Ok(Self {
+                    knots,
+                    values,
+                    inverse_step: 0.,
+                }
+                .sample(x, right));
+            }
+        }
+        Self::checked_value(knots, values, x)
+    }
+
+    // 长表与短表的错误定位共用完整校验，避免将分块扫描内联到每个调用点。
+    fn checked_value(knots: &'a [f64], values: &'a [f64], x: f64) -> Result<f64, MaterialError> {
         Self::build::<false>(knots, values)?.value(x)
     }
 
@@ -160,10 +195,7 @@ impl<'a> PropertyTable<'a> {
                 inverse_step = inv;
             }
         }
-        // 单次查询的短表先归约有限性，只有失败时才逐个定位。
-        let checked =
-            !PREPARE && values.len() <= 16 && values.iter().fold(true, |ok, v| ok & v.is_finite());
-        if !checked && let Some(index) = first_non_finite(values) {
+        if let Some(index) = first_non_finite(values) {
             return Err(MaterialError::InvalidValue { index });
         }
         Ok(Self {
@@ -505,6 +537,57 @@ fn roundoff(a: f64, b: f64, sum: f64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn short_query_counts_only_smaller_knots() -> Result<(), MaterialError> {
+        for n in [2, 7, 31, 32, 33, 47, 48, 49] {
+            let mut xs: Vec<_> = (0..n).map(|i| f64::from(i * i)).collect();
+            let mut ys: Vec<_> = xs.iter().map(|x| -x).collect();
+            ys[n as usize / 2] = -0.;
+            let table = PropertyTable::new(&xs, &ys)?;
+            for &k in &xs {
+                for q in [k.next_down(), k, k.next_up()] {
+                    assert_eq!(
+                        PropertyTable::value_once(&xs, &ys, q)?.to_bits(),
+                        table.value(q)?.to_bits()
+                    );
+                }
+            }
+            ys[0] = f64::INFINITY;
+            let last = xs.len() - 1;
+            xs[last] = xs[last - 1];
+            assert_eq!(
+                PropertyTable::value_once(&xs, &ys, f64::NAN),
+                Err(MaterialError::InvalidKnot { index: last })
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn short_query_validates_beyond_clamped_endpoint() {
+        let knots = [0., 1., 2., 3.];
+        let values = [1., 2., 3., 4.];
+        for (xs, ys, error) in [
+            (
+                knots,
+                [1., 2., 3., f64::NAN],
+                MaterialError::InvalidValue { index: 3 },
+            ),
+            (
+                [0., 1., 1., 3.],
+                values,
+                MaterialError::InvalidKnot { index: 2 },
+            ),
+            (
+                [0., 1., 2., f64::INFINITY],
+                values,
+                MaterialError::InvalidKnot { index: 3 },
+            ),
+        ] {
+            assert_eq!(PropertyTable::value_once(&xs, &ys, -1.), Err(error));
+        }
+    }
 
     #[test]
     fn single_query_matches_prepared_bits() -> Result<(), MaterialError> {
