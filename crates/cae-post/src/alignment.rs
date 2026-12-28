@@ -214,35 +214,51 @@ pub fn fit(
     let Some(weights) = weights else {
         return equal();
     };
+    // 正权重除以同一个最大值，最小正权重归一化后为正规数即可排除整组下溢。
+    // 样本错误仍优先于数值范围错误。
+    let check_range = |min: f64, max: f64| {
+        if (min / max).is_normal() {
+            Ok(())
+        } else {
+            Err(diagnose(points.len(), Error::NumericRange))
+        }
+    };
     let weighted = samples.clone().zip(weights).map(|((p, u), &w)| (p, u, w));
     if let Some((min, max)) = dense_range(weights) {
         // 相同的正权重归一化后全为 1，首点即锚点。
         if min == max {
             return equal();
         }
+        check_range(min, max)?;
         if let Some(i) = weights.iter().position(|&w| w == max) {
             let anchor = (points[i], displacements[i], max);
             return solve(weighted, Some(anchor), mode).map_err(|e| diagnose(points.len(), e));
         }
     }
+    let mut min_bits = u64::MAX;
     let mut peak = 0_f64;
     let mut peak_index = 0;
     let mut dense = true;
+    // 先处理两种符号的零。其余权重与 dense_range 使用相同的位序判定。
     for (i, &w) in weights.iter().enumerate() {
         if w == 0. {
             dense = false;
             // 零权重点不参加求解，仍须当场检查。
             check_sample(points[i], displacements[i], i).map_err(|e| diagnose(i, e))?;
-        } else if !w.is_finite() || w < 0. {
+        } else if w.to_bits() >= f64::INFINITY.to_bits() {
             return Err(diagnose(i + 1, Error::InvalidWeight { index: i }));
-        } else if w > peak {
-            peak_index = i;
-            peak = w;
+        } else {
+            min_bits = min_bits.min(w.to_bits());
+            if w > peak {
+                peak_index = i;
+                peak = w;
+            }
         }
     }
     if peak == 0. {
         return Err(Error::Degenerate);
     }
+    check_range(f64::from_bits(min_bits), peak)?;
     let anchor = (points[peak_index], displacements[peak_index], peak);
     let result = if dense {
         solve(weighted.clone(), Some(anchor), mode)
@@ -283,16 +299,18 @@ fn solve(
         .ok_or(Error::Degenerate)?;
     let offsets = |(p, u, w): Sample| (sub(p, anchor), sub(u, anchor_shift), w / max_weight);
     let mut total = Sum::default();
+    let mut count = 0usize;
     let mut center = [Sum::default(); 3];
     let mut shift = [Sum::default(); 3];
     let (mut sx, mut sy) = (0_f64, 0_f64);
     for sample in samples.clone() {
         let (p, u, w) = offsets(sample);
-        // 正权重若在归一化中下溢，远处样本对二阶矩的贡献可能被抹去。
-        if !w.is_normal() {
-            return Err(Error::NumericRange);
+        // 无权重锚点时每项权重均为 1，直接计数，避免重复做补偿加法。
+        if weighted_anchor.is_none() {
+            count += 1;
+        } else {
+            total.add_normalized(w);
         }
-        total.add_normalized(w);
         for i in 0..3 {
             center[i].add(p[i] * w);
             shift[i].add(u[i] * w);
@@ -306,7 +324,12 @@ fn solve(
     if sx == 0. || sy == 0. {
         return Err(Error::Degenerate);
     }
-    let mean = |s: Sum| s.value() / total.value();
+    let total = if weighted_anchor.is_none() {
+        count as f64
+    } else {
+        total.value()
+    };
+    let mean = |s: Sum| s.value() / total;
     let center = finite(center.map(mean))?;
     let shift = finite(shift.map(mean))?;
     let mut covariance = [[Sum::default(); 3]; 3];
@@ -648,6 +671,36 @@ mod tests {
                 fit(&points, &u, Some(&weights), Mode::Rigid).err(),
                 Some(Error::InvalidSample { index: 67 })
             );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn smallest_positive_weight_controls_range_after_input_validation() -> Result<(), Error> {
+        let p: [Vector; 72] = std::array::from_fn(|i| [2, 3, 5].map(|m| (i % m) as f64));
+        for n in [63, 64, 72] {
+            for first in [1., 0., -0.] {
+                let mut w = [1.; 72];
+                w[0] = first;
+                w[2] = 2.;
+                w[4] = 2. * f64::MIN_POSITIVE;
+                let mut u = [[0.; 3]; 72];
+                let solve = |w: &[f64; 72], u: &[Vector; 72]| {
+                    fit(&p[..n], &u[..n], Some(&w[..n]), Mode::Similarity)
+                };
+                solve(&w, &u)?;
+                w[4] = f64::MIN_POSITIVE;
+                assert_eq!(solve(&w, &u).err(), Some(Error::NumericRange));
+                w[n - 1] = -f64::from_bits(1);
+                assert_eq!(
+                    solve(&w, &u).err(),
+                    Some(Error::InvalidWeight { index: n - 1 })
+                );
+                u[6][0] = f64::NAN;
+                assert_eq!(solve(&w, &u).err(), Some(Error::InvalidSample { index: 6 }));
+                w[n - 1] = 1.;
+                assert_eq!(solve(&w, &u).err(), Some(Error::InvalidSample { index: 6 }));
+            }
         }
         Ok(())
     }
