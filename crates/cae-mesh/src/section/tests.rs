@@ -495,3 +495,56 @@ fn shared_face_only_reached_by_snapping_is_emitted_once() -> Result<(), MeshErro
     assert_eq!(section.triangles[0].source_tetrahedron, 0);
     Ok(())
 }
+
+#[test]
+fn sparse_candidates_keep_sources_and_check_empty_blocks() -> Result<(), MeshError> {
+    use std::cell::Cell;
+    let (mut points, _) = fixture(false);
+    points[3][2] = 0.25;
+    let mut cells = vec![[0, 1, 2, 3]; 513];
+    for index in [63, 64, 512] {
+        let start = points.len() as u32;
+        points.extend(fixture(false).0);
+        cells[index] = [start, start + 1, start + 2, start + 3];
+    }
+    let reads = Cell::new(0);
+    let nodes = |cell: &Tet| {
+        reads.set(reads.get() + 1);
+        *cell
+    };
+    let axis = [0., 0., 1.];
+    let cut = section_tet_mesh_by(&points, &cells, axis, 0.5, || false, nodes)?;
+    let sources: Vec<_> = cut.triangles.iter().map(|t| t.source_tetrahedron).collect();
+    assert_eq!(sources, [63, 64, 512]);
+    assert_eq!(reads.get(), cells.len() + 3);
+
+    // 第二轮在 512 处取消。若跳过 256 处的空块检查，就会错误地访问最后一个单元。
+    reads.set(0);
+    let polls = Cell::new(0);
+    let cancel = || {
+        if reads.get() >= cells.len() {
+            polls.set(polls.get() + 1);
+        }
+        polls.get() == 3
+    };
+    let result = section_tet_mesh_by(&points, &cells, axis, 0.5, cancel, nodes);
+    assert_eq!(result, Err(MeshError::Cancelled));
+    assert_eq!(reads.get(), cells.len() + 2);
+    assert_eq!(polls.get(), 3);
+    Ok(())
+}
+
+#[test]
+fn oversized_tagged_slice_reports_first_cell_error_before_allocating_all_blocks() {
+    let (points, _) = fixture(false);
+    let records = vec![(); usize::MAX];
+    let cut = section_tet_mesh_by(
+        &points,
+        &records,
+        [0., 0., 1.],
+        0.5,
+        || false,
+        |_| [0, 1, 4, 5],
+    );
+    assert_eq!(cut, Err(MeshError::MissingNode { cell: 0, node: 4 }));
+}

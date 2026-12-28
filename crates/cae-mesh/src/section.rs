@@ -66,7 +66,8 @@ pub fn section_tet_mesh(
     section_tet_mesh_by(points, cells, normal, fraction, cancelled, |cell| *cell)
 }
 
-/// 借用带标签的单元切片计算截面。两次遍历中 `nodes` 须为同一单元返回相同索引。
+/// 借用带标签的单元切片计算截面。验证遍历访问全部单元，求交遍历仅访问可能相交的单元。
+/// `nodes` 须为同一单元返回相同索引。
 ///
 /// # Errors
 /// 输入、数值与取消错误同 [section_tet_mesh]。
@@ -106,7 +107,9 @@ fn section_impl<const CHECK_SHARING: bool, T>(
     }
 
     let (mut distances, snap_bound) = plane_distances(points, normal, fraction, &cancelled)?;
-    // 节点只在所有邻接单元的容差内才共面。任一单元超限即置位，无需保存最小容差。
+    // 每单元一位。只排除完全位于容差带同侧的单元，吸附不会把它们移到平面上。
+    // 逐块写入，零大小记录的切片长度可能远大于可分配的空间。
+    let mut candidates = Vec::new();
     let mut crossing = 0usize;
     // 只有容差带内或跨过平面的单元可能输出交点。遇到重复节点就对整次求交启用全局去重。
     let mut independent = CHECK_SHARING;
@@ -115,48 +118,58 @@ fn section_impl<const CHECK_SHARING: bool, T>(
     } else {
         Vec::new()
     };
+    // 节点只在所有邻接单元的容差内才共面。任一单元超限即置位。
     let mut outside = if snap_bound > 0. {
         vec![0u64; points.len().div_ceil(64)]
     } else {
         Vec::new()
     };
-    for (index, item) in cells.iter().enumerate() {
-        if index.is_multiple_of(256) && cancelled() {
+    for (block, chunk) in cells.chunks(64).enumerate() {
+        if block.is_multiple_of(4) && cancelled() {
             return Err(MeshError::Cancelled);
         }
-        let cell = nodes(item);
-        validate_cell(points, cell, index)?;
-        let d = cell.map(|i| distances[i as usize]);
-        let high = d.into_iter().fold(f64::NEG_INFINITY, f64::max);
-        let low = d.into_iter().fold(f64::INFINITY, f64::min);
-        let span = high - low;
-        if !span.is_finite() || (span == 0. && d[0] == 0.) {
-            return Err(MeshError::NumericRange);
-        }
-        if independent && low <= snap_bound && high >= -snap_bound {
-            for node in cell {
-                let word = &mut seen[node as usize / 64];
-                let bit = 1u64 << (node % 64);
-                if *word & bit != 0 {
-                    independent = false;
-                    break;
+        let mut mask = 0u64;
+        for (bit, item) in chunk.iter().enumerate() {
+            let index = block * 64 + bit;
+            let cell = nodes(item);
+            validate_cell(points, cell, index)?;
+            let d = cell.map(|i| distances[i as usize]);
+            let high = d.into_iter().fold(f64::NEG_INFINITY, f64::max);
+            let low = d.into_iter().fold(f64::INFINITY, f64::min);
+            let span = high - low;
+            if !span.is_finite() || (span == 0. && d[0] == 0.) {
+                return Err(MeshError::NumericRange);
+            }
+            if low > snap_bound || high < -snap_bound {
+                continue;
+            }
+            mask |= 1u64 << bit;
+            if independent {
+                for node in cell {
+                    let word = &mut seen[node as usize / 64];
+                    let bit = 1u64 << (node % 64);
+                    if *word & bit != 0 {
+                        independent = false;
+                        break;
+                    }
+                    *word |= bit;
                 }
-                *word |= bit;
+            }
+            // 没有非零距离需要吸附时，跳过节点标记。
+            if snap_bound == 0. {
+                crossing += usize::from(low < 0. && high > 0.);
+                continue;
+            }
+            let threshold = span * SNAP_FACTOR;
+            crossing += usize::from(low < -threshold && high > threshold);
+            for (node, offset) in cell.into_iter().zip(d) {
+                let n = node as usize;
+                if offset.abs() > threshold {
+                    outside[n / 64] |= 1u64 << (n % 64);
+                }
             }
         }
-        // 全网格无需吸附，或单元完全落在容差带之外，均可跳过节点标记。
-        if snap_bound == 0. || low > snap_bound || high < -snap_bound {
-            crossing += usize::from(low < 0. && high > 0.);
-            continue;
-        }
-        let threshold = span * SNAP_FACTOR;
-        crossing += usize::from(low < -threshold && high > threshold);
-        for (node, offset) in cell.into_iter().zip(d) {
-            let n = node as usize;
-            if offset.abs() > threshold {
-                outside[n / 64] |= 1u64 << (n % 64);
-            }
-        }
+        candidates.push(mask);
     }
     drop(seen);
     for (chunk, mask) in distances.chunks_mut(64).zip(outside) {
@@ -183,77 +196,76 @@ fn section_impl<const CHECK_SHARING: bool, T>(
 
     // 平面与单元至多交于四点，所有候选单元复用同一缓冲区。
     let mut polygon = Vec::with_capacity(4);
-    for (source_tetrahedron, item) in cells.iter().enumerate() {
-        if source_tetrahedron.is_multiple_of(256) && cancelled() {
+    // 每四个字仍检查一次取消，包括连续空块。由低位到高位保留首次来源。
+    for (block, mut mask) in candidates.into_iter().enumerate() {
+        if block.is_multiple_of(4) && cancelled() {
             return Err(MeshError::Cancelled);
         }
-        // 外部访问器可能具有内部状态，第二次读取仍需防止越界。
-        let cell = nodes(item);
-        let [a, b, c, d] = cell.map(|node| {
-            distances
-                .get(node as usize)
-                .copied()
-                .ok_or(MeshError::MissingNode {
-                    cell: source_tetrahedron,
-                    node,
-                })
-        });
-        let offsets = [a?, b?, c?, d?];
-        // 每组比较四个距离，避免按节点短路。零距离仍参与求交。
-        let [a, b, c, d] = offsets;
-        if ((a > 0.) & (b > 0.) & (c > 0.) & (d > 0.))
-            || ((a < 0.) & (b < 0.) & (c < 0.) & (d < 0.))
-        {
-            continue;
-        }
-
-        let vertices = cell.map(|node| points[node as usize]);
-        intersect_tet(cell, offsets, vertices, &mut polygon)?;
-        if polygon.len() < 3 {
-            continue;
-        }
-        if polygon.len() == 4 {
-            order_quad(&mut polygon)?;
-        }
-        let mut local_ids = [None; 4];
-        for (i, pair) in polygon[1..].windows(2).enumerate() {
-            let [first, second, third] = [polygon[0], pair[0], pair[1]];
-            let orientation =
-                triangle_orientation(first.position, second.position, third.position, normal)?;
-            if orientation == 0.0 {
+        while mask != 0 {
+            let source_tetrahedron = block * 64 + mask.trailing_zeros() as usize;
+            mask &= mask - 1;
+            let item = &cells[source_tetrahedron];
+            // 外部访问器可能具有内部状态，第二次读取仍需防止越界。
+            let cell = nodes(item);
+            let offset = |node: u32| {
+                distances
+                    .get(node as usize)
+                    .copied()
+                    .ok_or(MeshError::MissingNode {
+                        cell: source_tetrahedron,
+                        node,
+                    })
+            };
+            let [a, b, c, d] = cell;
+            let offsets = [offset(a)?, offset(b)?, offset(c)?, offset(d)?];
+            let vertices = cell.map(|node| points[node as usize]);
+            intersect_tet(cell, offsets, vertices, &mut polygon)?;
+            if polygon.len() < 3 {
                 continue;
             }
-            // 四边形的两片共用对角线。按首个有效三角形的访问次序编号。
-            let mut nodes = if independent {
-                [0, i + 1, i + 2].map(|j| {
-                    *local_ids[j].get_or_insert_with(|| {
-                        section.points.push(polygon[j].position);
-                        section.points.len() - 1
-                    })
-                })
-            } else {
-                [first, second, third].map(|point| {
-                    *point_ids.entry(point.key).or_insert_with(|| {
-                        let id = section.points.len();
-                        section.points.push(point.position);
-                        id
-                    })
-                })
-            };
-            if !independent {
-                let mut key = nodes;
-                key.sort_unstable();
-                if !triangles.insert(key) {
+            if polygon.len() == 4 {
+                order_quad(&mut polygon)?;
+            }
+            let mut local_ids = [None; 4];
+            for (i, pair) in polygon[1..].windows(2).enumerate() {
+                let [first, second, third] = [polygon[0], pair[0], pair[1]];
+                let orientation =
+                    triangle_orientation(first.position, second.position, third.position, normal)?;
+                if orientation == 0.0 {
                     continue;
                 }
+                // 四边形的两片共用对角线。按首个有效三角形的访问次序编号。
+                let mut nodes = if independent {
+                    [0, i + 1, i + 2].map(|j| {
+                        *local_ids[j].get_or_insert_with(|| {
+                            section.points.push(polygon[j].position);
+                            section.points.len() - 1
+                        })
+                    })
+                } else {
+                    [first, second, third].map(|point| {
+                        *point_ids.entry(point.key).or_insert_with(|| {
+                            let id = section.points.len();
+                            section.points.push(point.position);
+                            id
+                        })
+                    })
+                };
+                if !independent {
+                    let mut key = nodes;
+                    key.sort_unstable();
+                    if !triangles.insert(key) {
+                        continue;
+                    }
+                }
+                if orientation < 0.0 {
+                    nodes.swap(1, 2);
+                }
+                section.triangles.push(TetSectionTriangle {
+                    nodes,
+                    source_tetrahedron,
+                });
             }
-            if orientation < 0.0 {
-                nodes.swap(1, 2);
-            }
-            section.triangles.push(TetSectionTriangle {
-                nodes,
-                source_tetrahedron,
-            });
         }
     }
     if cancelled() {
