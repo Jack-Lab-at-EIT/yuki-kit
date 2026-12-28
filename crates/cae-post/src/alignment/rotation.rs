@@ -46,7 +46,15 @@ pub(super) fn solve(mut m: Matrix, max: f64, mode: Mode) -> Result<Matrix, Error
                 continue;
             }
             let d = (bb - aa) * 0.5;
-            let t = ab / (d + d.hypot(ab).copysign(d));
+            // 矩阵已按最大分量归一化。平方和为正规数时直接开方，
+            // 两列都很小时沿用 hypot，避免平方下溢丢失旋转角。
+            let squared = d * d + ab * ab;
+            let length = if squared.is_normal() {
+                squared.sqrt()
+            } else {
+                d.hypot(ab)
+            };
+            let t = ab / (d + length.copysign(d));
             let c = (1. + t * t).sqrt().recip();
             rotate_columns(&mut m, i, j, c, t * c);
             rotate_columns(&mut v, i, j, c, t * c);
@@ -86,4 +94,17 @@ pub(super) fn solve(mut m: Matrix, max: f64, mode: Mode) -> Result<Matrix, Error
     Ok(std::array::from_fn(|r| {
         std::array::from_fn(|c| dot(column(u, r), column(v, c)))
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tiny_correlated_columns_still_converge_before_rank_check() {
+        // 两个短列的内积可表示，但其平方已下溢。
+        let e = 1e-98;
+        let matrix = [[e, e, 0.], [0., e, 0.], [0., 0., 1.]];
+        assert_eq!(solve(matrix, 1., Mode::Similarity), Err(Error::Degenerate));
+    }
 }

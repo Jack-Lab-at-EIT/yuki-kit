@@ -673,7 +673,7 @@ mod tests {
         }
     }
 
-    // 两次独立正交化的 hypot 末位可能不同。块序另用整数区间精确检查。
+    // 两次独立正交化的末位可能不同。块序另用整数区间精确检查。
     fn close_motion(a: Fit, b: Fit) {
         for (left, right) in a.rotation().into_iter().zip(b.rotation()) {
             close(left, right);
@@ -1010,7 +1010,7 @@ mod tests {
             let explicit = fit(&points[..n], &u[..n], Some(&weights[..n]), Mode::Similarity)?;
             assert_eq!(equal.center, explicit.center);
             assert_eq!(equal.shift, explicit.shift);
-            // 位移对应两倍缩放和固定平移。正交迭代中的 hypot 允许末位舍入差异。
+            // 位移对应两倍缩放和固定平移。正交迭代允许末位舍入差异。
             for motion in [equal, explicit] {
                 assert!((motion.scale() - 2.).abs() < 1e-12);
                 for (i, row) in motion.rotation().into_iter().enumerate() {
