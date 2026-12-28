@@ -240,19 +240,28 @@ pub fn fit(
     let mut peak_index = 0;
     let mut dense = true;
     // 先处理两种符号的零。其余权重与 dense_range 使用相同的位序判定。
-    for (i, &w) in weights.iter().enumerate() {
-        if w == 0. {
-            dense = false;
-            // 零权重点不参加求解，仍须当场检查。
-            check_sample(points[i], displacements[i], i).map_err(|e| diagnose(i, e))?;
-        } else if w.to_bits() >= f64::INFINITY.to_bits() {
-            return Err(diagnose(i + 1, Error::InvalidWeight { index: i }));
-        } else {
-            min_bits = min_bits.min(w.to_bits());
-            if w > peak {
-                peak_index = i;
-                peak = w;
+    // 短块内汇总零权重样本的有限性，出错时只需复核已处理的前缀。
+    const BLOCK: usize = 128;
+    for (block, chunk) in weights.chunks(BLOCK).enumerate() {
+        let start = block * BLOCK;
+        let mut invalid = false;
+        for (j, &w) in chunk.iter().enumerate() {
+            let i = start + j;
+            if w == 0. {
+                dense = false;
+                invalid |= check_sample(points[i], displacements[i], i).is_err();
+            } else if w.to_bits() >= f64::INFINITY.to_bits() {
+                return Err(diagnose(i + 1, Error::InvalidWeight { index: i }));
+            } else {
+                min_bits = min_bits.min(w.to_bits());
+                if w > peak {
+                    peak_index = i;
+                    peak = w;
+                }
             }
+        }
+        if invalid {
+            return Err(diagnose(start + chunk.len(), Error::Degenerate));
         }
     }
     if peak == 0. {
@@ -315,8 +324,17 @@ fn solve(
             center[i].add(p[i] * w);
             shift[i].add(u[i] * w);
         }
-        sx = sx.max(max_abs(p));
-        sy = sy.max(max_abs(std::array::from_fn(|i| p[i] + u[i])));
+        // 两侧逐轴同步更新。NaN 不参与比较，样本错误由求解失败后的回查报告。
+        for i in 0..3 {
+            let x = p[i].abs();
+            let y = (p[i] + u[i]).abs();
+            if x > sx {
+                sx = x;
+            }
+            if y > sy {
+                sy = y;
+            }
+        }
     }
     if !sx.is_finite() || !sy.is_finite() {
         return Err(Error::NumericRange);
@@ -477,6 +495,21 @@ mod tests {
         );
         for weights in [[0.; 3], [1., -1., 2.], [1., 0., -1.]] {
             assert_eq!(error(weights), Some(Error::InvalidSample { index: 1 }));
+        }
+    }
+
+    #[test]
+    fn zero_weight_errors_across_block_boundaries_keep_the_first_index() {
+        for index in [127, 128, 129] {
+            let mut weights = [1.; 132];
+            weights[index] = -0.;
+            weights[index + 1] = -1.;
+            let mut points = [[0.; 3]; 132];
+            points[index][0] = f64::NAN;
+            assert_eq!(
+                fit(&points, &[[0.; 3]; 132], Some(&weights), Mode::Rigid).err(),
+                Some(Error::InvalidSample { index })
+            );
         }
     }
 
