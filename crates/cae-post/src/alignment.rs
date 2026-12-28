@@ -249,13 +249,14 @@ pub fn fit_with_threads(
             .zip(&weights[r])
             .map(|((p, u), &w)| (p, u, w))
     };
-    if let Some((min, max)) = dense_range(weights) {
+    if let Some((min, max, start)) = dense_range(weights) {
         // 相同的正权重归一化后全为 1，首点即锚点。
         if min == max {
             return equal();
         }
         check_range(min, max)?;
-        if let Some(i) = weights.iter().position(|&w| w == max) {
+        if let Some(offset) = weights[start..].iter().position(|&w| w == max) {
+            let i = start + offset;
             let anchor = (points[i], displacements[i], max);
             return plan
                 .solve(weighted, Some(anchor), mode)
@@ -316,16 +317,28 @@ pub fn fit_with_threads(
 
 // 小数组或开头已有零权重时，直接用逐项扫描，避免稀疏输入多读一遍。
 // 正有限数的位序和数值顺序一致。负数、负零和非有限值的位模式都不小于正无穷。
-// 只归约值，随后单独找首个最大值，避免在归约中同时维护下标。
-fn dense_range(weights: &[f64]) -> Option<(f64, f64)> {
+// 块内只归约值。仅在最大值严格增大时记录块首下标，回查首个峰值至多读一块。
+fn dense_range(weights: &[f64]) -> Option<(f64, f64, usize)> {
     if weights.len() < 64 || weights[..64].contains(&0.) {
         return None;
     }
-    let (min, max) = weights.iter().fold((u64::MAX, 0_u64), |(lo, hi), w| {
-        (lo.min(w.to_bits()), hi.max(w.to_bits()))
-    });
-    (min != 0 && max < f64::INFINITY.to_bits())
-        .then_some((f64::from_bits(min), f64::from_bits(max)))
+    const BLOCK: usize = 1024;
+    let (mut min, mut max, mut start) = (u64::MAX, 0_u64, 0);
+    for (i, chunk) in weights.chunks(BLOCK).enumerate() {
+        let (lo, hi) = chunk.iter().fold((u64::MAX, 0_u64), |(lo, hi), w| {
+            (lo.min(w.to_bits()), hi.max(w.to_bits()))
+        });
+        min = min.min(lo);
+        if hi > max {
+            max = hi;
+            start = i * BLOCK;
+        }
+    }
+    (min != 0 && max < f64::INFINITY.to_bits()).then_some((
+        f64::from_bits(min),
+        f64::from_bits(max),
+        start,
+    ))
 }
 
 type Sample = (Vector, Vector, f64);
@@ -1396,6 +1409,27 @@ mod tests {
                 Some(Error::InvalidSample { index: 67 })
             );
         }
+        Ok(())
+    }
+
+    #[test]
+    fn dense_peak_preserves_ties_across_blocks() -> Result<(), Error> {
+        let points: Vec<Vector> = (0..2051)
+            .map(|i| [i as f64, (i % 5) as f64, (i % 7) as f64])
+            .collect();
+        let shifts = vec![[0.; 3]; points.len()];
+        let mut weights = vec![1.; points.len()];
+        weights[2047] = 2.;
+        weights[2048] = 2.;
+        let solve = |w: &[f64]| fit(&points, &shifts, Some(w), Mode::Rigid);
+        assert_eq!(solve(&weights)?.anchor, points[2047]);
+        weights[2050] = 3.;
+        assert_eq!(solve(&weights)?.anchor, points[2050]);
+        weights[2049] = f64::NAN;
+        assert_eq!(
+            solve(&weights).err(),
+            Some(Error::InvalidWeight { index: 2049 })
+        );
         Ok(())
     }
 

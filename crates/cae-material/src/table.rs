@@ -155,7 +155,11 @@ impl<'a> PropertyTable<'a> {
     }
 
     fn check_shape(knots: &[f64], values: &[f64]) -> Result<(), MaterialError> {
-        if values.len() != knots.len().max(1) {
+        // 先处理省略坐标的常量表，让后续索引可以直接利用两列等长的条件。
+        if knots.is_empty() && values.len() == 1 {
+            return Ok(());
+        }
+        if knots.len() != values.len() || knots.is_empty() {
             return Err(MaterialError::TableLength {
                 knots: knots.len(),
                 values: values.len(),
