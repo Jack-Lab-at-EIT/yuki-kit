@@ -110,24 +110,47 @@ impl<'a> SurfaceWeights<'a> {
     /// 字段长度不等于面数，或参与平均的面积总和溢出时返回错误。
     pub fn average_to_points(&self, values: &[f64]) -> Result<Vec<f64>, MeshError> {
         check_length(self.faces.len(), values.len())?;
-        // 两轮累加共用首个有效面。全缺测时只分配输出，省去逐节点补偿量。
+        // 从首个有效面开始。全缺测时只分配输出，省去逐节点补偿量。
         let Some(first) = values.iter().position(|x| x.is_finite()) else {
             return Ok(vec![f64::NAN; self.point_count]);
         };
         let mut result = vec![0.; self.point_count];
-        let valid = self
-            .faces
+        let mut sums = vec![FieldSum::default(); self.point_count];
+        let faces = &self.faces[first..];
+        let values = &values[first..];
+        let areas = &self.areas[first..];
+        // 指数在 [-200, 200] 时，乘积及其余项都是 2⁻⁵⁰⁴ 的整数倍。
+        // 至多 2⁶⁴ 项，面积和小于 2²⁶⁵，乘积绝对值和小于 2⁴⁶⁶。
+        // 节点归一化的二次幂因子在 [2⁻²⁶⁷, 2¹⁹⁷]，不会改变舍入或触及
+        // 次正规范围。省去分子分母的共同因子即可在同一轮按原顺序累加。
+        let regular = |x: f64| (x >= binary_scale(-200)) & (x < binary_scale(201));
+        if all_match(values, |x| (x == 0.) | regular(x.abs())) && all_match(areas, regular) {
+            for ((face, &area), &value) in faces.iter().zip(areas).zip(values) {
+                let product = FieldSum::direct_product(value, area);
+                for &node in face {
+                    result[node as usize] += area;
+                    sums[node as usize].accumulate(product);
+                }
+            }
+            for (weight, sum) in result.iter_mut().zip(&sums) {
+                *weight = if *weight == 0. {
+                    f64::NAN
+                } else {
+                    (sum.sum + sum.correction) / *weight
+                };
+            }
+            return Ok(result);
+        }
+        let valid = faces
             .iter()
-            .zip(&self.areas)
+            .zip(areas)
             .zip(values)
-            .skip(first)
             .filter(|(_, value)| value.is_finite());
         for ((face, &area), _) in valid.clone() {
             for &node in face {
                 result[node as usize] += area;
             }
         }
-        let mut sums = vec![FieldSum::default(); self.point_count];
         for ((face, &area), &value) in valid {
             let ids = face.map(|i| i as usize);
             let [a, b, c] = ids.map(|i| result[i]);
@@ -165,10 +188,7 @@ impl<'a> SurfaceWeights<'a> {
             !self.faces.is_empty() && self.point_count <= self.faces.len().saturating_mul(3);
         let complete = |values: &&[f64]| {
             // 分块检查，遇缺测时尽早退回逐列计算，保持各列的有效面积独立。
-            values.len() == self.faces.len()
-                && values
-                    .chunks(128)
-                    .all(|block| block.iter().fold(true, |ok, x| ok & x.is_finite()))
+            values.len() == self.faces.len() && all_match(values, f64::is_finite)
         };
         let mut result = Vec::with_capacity(fields.len());
         for pair in fields.chunks(2) {
@@ -234,15 +254,22 @@ impl<'a> SurfaceWeights<'a> {
     /// 字段长度不等于节点数，或参与平均的面积总和溢出时返回错误。
     pub fn mean(&self, values: &[f64]) -> Result<Option<f64>, MeshError> {
         check_length(self.point_count, values.len())?;
+        // 完整字段可直接累加缓存面积。若节点数超过面角数，逐面检查可少读孤立点。
+        let complete = self.point_count <= self.faces.len().saturating_mul(3)
+            && all_match(values, f64::is_finite);
         let valid = self
             .faces
             .iter()
             .zip(&self.areas)
             .filter_map(|(face, &area)| {
                 let v = face.map(|node| values[node as usize]);
-                v.iter().all(|x| x.is_finite()).then_some((area, v))
+                (complete || v.iter().fold(true, |ok, x| ok & x.is_finite())).then_some((area, v))
             });
-        let weight = valid.clone().map(|(area, _)| area).sum::<f64>();
+        let weight = if complete {
+            self.areas.iter().sum::<f64>()
+        } else {
+            valid.clone().map(|(area, _)| area).sum::<f64>()
+        };
         if weight == 0. {
             return Ok(None);
         }
@@ -250,8 +277,9 @@ impl<'a> SurfaceWeights<'a> {
         for (area, v) in valid {
             // 三个节点分别贡献面积的三分之一。最后再除以三，避免面内
             // 均值提前舍入，丢失跨面相消后仍应保留的小项。
+            let factor = FieldSum::factor(area, weight)?;
             for value in v {
-                sum.add(value, area, weight)?;
+                sum.add_scaled(value, area, weight, factor);
             }
         }
         Ok(Some(sum.value(weight, 3.)))
@@ -264,6 +292,12 @@ fn same_scale(a: f64, b: f64, c: f64) -> bool {
     ((a.to_bits() ^ b.to_bits()) | (a.to_bits() ^ c.to_bits())) >> 52 == 0
 }
 
+fn all_match(values: &[f64], test: impl Fn(f64) -> bool) -> bool {
+    values
+        .chunks(128)
+        .all(|block| block.iter().fold(true, |ok, &x| ok & test(x)))
+}
+
 fn check_length(expected: usize, actual: usize) -> Result<(), MeshError> {
     if expected == actual {
         Ok(())
@@ -273,7 +307,7 @@ fn check_length(expected: usize, actual: usize) -> Result<(), MeshError> {
 }
 
 // 权重按总面积的二次幂缩放，使三次累加的总权重不超过 3/4，避免与大场值相乘时溢出。
-// Neumaier 补偿保留异号大数之间的小贡献。每节点仅需两个累加量。
+// TwoSum 补偿保留异号大数之间的小贡献。每节点仅需两个累加量。
 #[derive(Clone, Copy, Default)]
 struct FieldSum {
     sum: f64,
@@ -317,18 +351,20 @@ impl FieldSum {
             };
             (term, 0.)
         } else {
-            let term = value * factor;
-            (term, value.mul_add(factor, -term))
+            Self::direct_product(value, factor)
         }
+    }
+
+    fn direct_product(value: f64, factor: f64) -> (f64, f64) {
+        let term = value * factor;
+        (term, value.mul_add(factor, -term))
     }
 
     fn accumulate(&mut self, (term, residual): (f64, f64)) {
         let next = self.sum + term;
-        let error = if self.sum.abs() >= term.abs() {
-            (self.sum - next) + term
-        } else {
-            (term - next) + self.sum
-        };
+        // TwoSum 复原两项相加时各自舍去的低位，不必按绝对值排序。
+        let rounded = next - self.sum;
+        let error = (self.sum - (next - rounded)) + (term - rounded);
         self.correction += error + residual;
         self.sum = next;
     }
@@ -505,6 +541,42 @@ mod tests {
     }
 
     #[test]
+    fn single_and_paired_projections_match_across_scale_limits() -> Result<(), MeshError> {
+        // XY 平面的直角三角形，底长 2 mm，面积数值等于高。两大项相消后
+        // 仍应保留小项。最后一个节点孤立，用于核对 NaN 的位模式。
+        let low = binary_scale(-200);
+        let high = binary_scale(201).next_down();
+        let faces = [[0, 1, 2], [0, 1, 3], [0, 1, 2]];
+        for height in [low.next_down(), low, high, high.next_up()] {
+            let points = [
+                [0.; 3],
+                [2., 0., 0.],
+                [0., height, 0.],
+                [0., -low, 0.],
+                [5.; 3],
+            ];
+            let weights = SurfaceWeights::new(&points, &faces)?;
+            for value in [low.next_down(), low, -0., high, high.next_up()] {
+                let field = [binary_scale(200), value, -binary_scale(200)];
+                let single = weights.average_to_points(&field)?;
+                let batch = weights.average_fields_to_points(&[&field, &[0.; 3]])?;
+                assert!(
+                    single
+                        .iter()
+                        .zip(&batch[0])
+                        .all(|(a, b)| a.to_bits() == b.to_bits())
+                );
+                assert_eq!(single[3], value);
+                assert!(single[4].is_nan());
+                if value > 0. {
+                    assert!(single[0] > 0.);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
     fn repeated_large_faces_overflow_point_shares() -> Result<(), MeshError> {
         let points = [[0.; 3], [f64::MAX, 0., 0.], [0., 2., 0.]];
         let faces = [[0, 1, 2]; 4];
@@ -550,6 +622,25 @@ mod tests {
         assert_eq!(empty.mean(&[0.; 5])?, None);
         assert_eq!(empty.point_areas()?, [0.; 5]);
         assert!(empty.average_to_points(&[])?.iter().all(|x| x.is_nan()));
+        Ok(())
+    }
+
+    #[test]
+    fn mean_ignores_isolated_values_and_excludes_missing_faces() -> Result<(), MeshError> {
+        // 同一对三角面，分别触发整列检查和逐面检查。
+        for count in [5, 32] {
+            let mut points = POINTS.to_vec();
+            points.resize(count, [5.; 3]);
+            let weights = SurfaceWeights::new(&points, &FACES)?;
+            let mut values = vec![0.; count];
+            values[2] = 6.;
+            values[3] = 30.;
+            assert_eq!(weights.mean(&values)?, Some(8.));
+            values[count - 1] = f64::NAN;
+            assert_eq!(weights.mean(&values)?, Some(8.));
+            values[2] = f64::INFINITY;
+            assert_eq!(weights.mean(&values)?, Some(10.));
+        }
         Ok(())
     }
 

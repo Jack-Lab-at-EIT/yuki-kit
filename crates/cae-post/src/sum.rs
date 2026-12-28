@@ -24,6 +24,11 @@ impl Sum {
         self.lo += (self.hi - (next - delta)) + (value - delta);
         self.hi = next;
     }
+    // 分块归并时分别累加主项与低位，避免在块边界提前舍入。
+    pub(super) fn merge(&mut self, other: Self) {
+        self.add(other.hi);
+        self.add(other.lo);
+    }
     pub(super) fn value(self) -> f64 {
         self.hi + self.lo
     }

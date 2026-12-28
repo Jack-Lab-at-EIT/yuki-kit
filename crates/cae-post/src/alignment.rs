@@ -1,7 +1,7 @@
 //! 加权三维位移拟合。输入为一一对应的参考点和位移，不需要单元或表面信息。
 mod rotation;
 use crate::sum::Sum;
-use std::fmt;
+use std::{fmt, num::NonZeroUsize, ops::Range};
 
 /// 三维直角坐标，分量依次为 x、y、z。
 pub type Vector = [f64; 3];
@@ -194,21 +194,41 @@ pub fn fit(
     weights: Option<&[f64]>,
     mode: Mode,
 ) -> Result<Fit, Error> {
+    fit_with_threads(points, displacements, weights, mode, NonZeroUsize::MIN)
+}
+
+/// 与 [fit] 求解相同的加权最小二乘问题，预算包含调用线程。
+/// 大样本且预算大于一时，按固定块序合并补偿和，末位舍入可能与串行不同。
+/// 工作线程启动失败时，其余分块由调用线程处理。
+///
+/// # Errors
+/// 与 [fit] 相同，样本和权重错误均使用原始下标。
+pub fn fit_with_threads(
+    points: &[Vector],
+    displacements: &[Vector],
+    weights: Option<&[f64]>,
+    mode: Mode,
+    threads: NonZeroUsize,
+) -> Result<Fit, Error> {
     if points.len() != displacements.len() || weights.is_some_and(|w| w.len() != points.len()) {
         return Err(Error::LengthMismatch);
     }
-    let samples = points.iter().copied().zip(displacements.iter().copied());
+    let plan = Plan::new(points.len(), threads);
+    let samples = |r: Range<usize>| {
+        points[r.clone()]
+            .iter()
+            .copied()
+            .zip(displacements[r].iter().copied())
+    };
     // 参与求解的非有限分量会传入均值，失败时再按输入顺序恢复首错。
     let diagnose = |len: usize, error| {
-        samples
-            .clone()
-            .take(len)
+        samples(0..len)
             .enumerate()
             .find_map(|(i, (p, u))| check_sample(p, u, i).err())
             .unwrap_or(error)
     };
     let equal = || {
-        solve(samples.clone().map(|(p, u)| (p, u, 1.)), None, mode)
+        plan.solve(|r| samples(r).map(|(p, u)| (p, u, 1.)), None, mode)
             .map_err(|e| diagnose(points.len(), e))
     };
     let Some(weights) = weights else {
@@ -223,7 +243,11 @@ pub fn fit(
             Err(diagnose(points.len(), Error::NumericRange))
         }
     };
-    let weighted = samples.clone().zip(weights).map(|((p, u), &w)| (p, u, w));
+    let weighted = |r: Range<usize>| {
+        samples(r.clone())
+            .zip(&weights[r])
+            .map(|((p, u), &w)| (p, u, w))
+    };
     if let Some((min, max)) = dense_range(weights) {
         // 相同的正权重归一化后全为 1，首点即锚点。
         if min == max {
@@ -232,13 +256,15 @@ pub fn fit(
         check_range(min, max)?;
         if let Some(i) = weights.iter().position(|&w| w == max) {
             let anchor = (points[i], displacements[i], max);
-            return solve(weighted, Some(anchor), mode).map_err(|e| diagnose(points.len(), e));
+            return plan
+                .solve(weighted, Some(anchor), mode)
+                .map_err(|e| diagnose(points.len(), e));
         }
     }
     let mut min_bits = u64::MAX;
     let mut peak = 0_f64;
     let mut peak_index = 0;
-    let mut dense = true;
+    let mut zero_count = 0;
     // 先处理两种符号的零。其余权重与 dense_range 使用相同的位序判定。
     // 短块内汇总零权重样本的有限性，出错时只需复核已处理的前缀。
     const BLOCK: usize = 128;
@@ -248,7 +274,7 @@ pub fn fit(
         for (j, &w) in chunk.iter().enumerate() {
             let i = start + j;
             if w == 0. {
-                dense = false;
+                zero_count += 1;
                 invalid |= check_sample(points[i], displacements[i], i).is_err();
             } else if w.to_bits() >= f64::INFINITY.to_bits() {
                 return Err(diagnose(i + 1, Error::InvalidWeight { index: i }));
@@ -269,11 +295,17 @@ pub fn fit(
     }
     check_range(f64::from_bits(min_bits), peak)?;
     let anchor = (points[peak_index], displacements[peak_index], peak);
-    let result = if dense {
-        solve(weighted.clone(), Some(anchor), mode)
+    let result = if zero_count == 0 {
+        plan.solve(weighted, Some(anchor), mode)
     } else {
-        solve(
-            weighted.clone().filter(|&(_, _, w)| w > 0.),
+        // 大部分样本不参与求解时，分派开销可能超过有效计算量。
+        let plan = if weights.len() - zero_count < Plan::MIN_PARALLEL {
+            Plan::new(points.len(), NonZeroUsize::MIN)
+        } else {
+            plan
+        };
+        plan.solve(
+            |r| weighted(r).filter(|&(_, _, w)| w > 0.),
             Some(anchor),
             mode,
         )
@@ -297,25 +329,141 @@ fn dense_range(weights: &[f64]) -> Option<(f64, f64)> {
 
 type Sample = (Vector, Vector, f64);
 
-fn solve(
-    samples: impl Iterator<Item = Sample> + Clone,
-    weighted_anchor: Option<Sample>,
-    mode: Mode,
-) -> Result<Fit, Error> {
-    // 先平移到最大权重点附近，分别对参考坐标与位移求均值。
-    let (anchor, anchor_shift, max_weight) = weighted_anchor
-        .or_else(|| samples.clone().next())
-        .ok_or(Error::Degenerate)?;
-    let offsets = |(p, u, w): Sample| (sub(p, anchor), sub(u, anchor_shift), w / max_weight);
+#[derive(Clone, Copy)]
+struct Plan {
+    len: usize,
+    blocks: usize,
+    workers: usize,
+}
+
+impl Plan {
+    // 分开实例化两条路径，串行直接消费迭代器，让编译器把相邻的补偿累加向量化。
+    #[inline(always)]
+    fn solve<I: Iterator<Item = Sample> + Clone>(
+        self,
+        make: impl Fn(Range<usize>) -> I + Sync,
+        anchor: Option<Sample>,
+        mode: Mode,
+    ) -> Result<Fit, Error> {
+        let input = make(0..self.len);
+        if self.blocks == 1 {
+            solve::<false, _>(input, self, make, anchor, mode)
+        } else {
+            solve::<true, _>(input, self, make, anchor, mode)
+        }
+    }
+
+    const MAX_BLOCKS: usize = 8;
+    // 解释器下同步缩小分块和夹具，仍覆盖并行工作与不等长尾块。
+    const BLOCK: usize = if cfg!(all(test, miri)) { 16 } else { 16_384 };
+    const MIN_PARALLEL: usize = 3 * Self::BLOCK;
+
+    fn new(len: usize, threads: NonZeroUsize) -> Self {
+        let blocks = if threads.get() == 1 || len < Self::MIN_PARALLEL {
+            1
+        } else {
+            (len / Self::BLOCK).clamp(1, Self::MAX_BLOCKS)
+        };
+        Self {
+            len,
+            blocks,
+            workers: threads.get().min(blocks),
+        }
+    }
+
+    // 块界只取决于输入长度。各线程写独立槽，归并顺序不随调度变化。
+    fn reduce<T: Send + Default>(
+        self,
+        work: impl Fn(Range<usize>) -> T + Sync,
+        merge: impl Fn(&mut T, T),
+    ) -> T {
+        self.reduce_with(work, merge, |_| true)
+    }
+
+    fn reduce_with<T: Send + Default>(
+        self,
+        work: impl Fn(Range<usize>) -> T + Sync,
+        merge: impl Fn(&mut T, T),
+        can_spawn: impl Fn(usize) -> bool,
+    ) -> T {
+        let mut slots: [T; Self::MAX_BLOCKS] = std::array::from_fn(|_| T::default());
+        let width = self.len / self.blocks;
+        let run = |first: usize, out: &mut [T]| {
+            for (offset, slot) in out.iter_mut().enumerate() {
+                let i = first + offset;
+                let end = if i + 1 == self.blocks {
+                    self.len
+                } else {
+                    (i + 1) * width
+                };
+                *slot = work(i * width..end);
+            }
+        };
+        let pending = std::thread::scope(|scope| {
+            let mut rest = &mut slots[..self.blocks];
+            let mut first = 0;
+            for left in (2..=self.workers).rev() {
+                let count = rest.len().div_ceil(left);
+                let (part, tail) = rest.split_at_mut(count);
+                let job = &run;
+                if !can_spawn(first)
+                    || std::thread::Builder::new()
+                        .spawn_scoped(scope, move || job(first, part))
+                        .is_err()
+                {
+                    // 启动失败时不再尝试创建线程。
+                    return first;
+                }
+                first += count;
+                rest = tail;
+            }
+            run(first, rest);
+            self.blocks
+        });
+        if pending < self.blocks {
+            run(pending, &mut slots[pending..self.blocks]);
+        }
+        let mut parts = slots.into_iter().take(self.blocks);
+        let mut result = parts.next().unwrap_or_default();
+        for part in parts {
+            merge(&mut result, part);
+        }
+        result
+    }
+}
+
+#[derive(Default)]
+struct Means {
+    total: Sum,
+    count: usize,
+    center: [Sum; 3],
+    shift: [Sum; 3],
+    sx: f64,
+    sy: f64,
+}
+
+#[derive(Default)]
+struct Moments {
+    covariance: [[Sum; 3]; 3],
+    spread: Sum,
+    deformed_spread: Sum,
+}
+
+#[inline(always)]
+fn means(
+    input: impl Iterator<Item = Sample>,
+    offsets: impl Fn(Sample) -> Sample,
+    equal: bool,
+) -> Means {
     let mut total = Sum::default();
     let mut count = 0usize;
     let mut center = [Sum::default(); 3];
     let mut shift = [Sum::default(); 3];
     let (mut sx, mut sy) = (0_f64, 0_f64);
-    for sample in samples.clone() {
+    for sample in input {
         let (p, u, w) = offsets(sample);
         // 无权重锚点时每项权重均为 1，直接计数，避免重复做补偿加法。
-        if weighted_anchor.is_none() {
+        if equal {
             count += 1;
         } else {
             total.add_normalized(w);
@@ -336,24 +484,28 @@ fn solve(
             }
         }
     }
-    if !sx.is_finite() || !sy.is_finite() {
-        return Err(Error::NumericRange);
+    Means {
+        total,
+        count,
+        center,
+        shift,
+        sx,
+        sy,
     }
-    if sx == 0. || sy == 0. {
-        return Err(Error::Degenerate);
-    }
-    let total = if weighted_anchor.is_none() {
-        count as f64
-    } else {
-        total.value()
-    };
-    let mean = |s: Sum| s.value() / total;
-    let center = finite(center.map(mean))?;
-    let shift = finite(shift.map(mean))?;
+}
+#[inline(always)]
+fn moments(
+    input: impl Iterator<Item = Sample>,
+    offsets: impl Fn(Sample) -> Sample,
+    center: Vector,
+    shift: Vector,
+    sx: f64,
+    sy: f64,
+) -> Moments {
     let mut covariance = [[Sum::default(); 3]; 3];
     let mut spread = Sum::default();
     let mut deformed_spread = Sum::default();
-    for (p, u, w) in samples.map(offsets) {
+    for (p, u, w) in input.map(offsets) {
         let x = sub(p, center);
         let change = sub(u, shift);
         // 每个分量都进入平方和，非有限值由循环后的 bound 检查统一报告。
@@ -369,6 +521,87 @@ fn solve(
             }
         }
     }
+    Moments {
+        covariance,
+        spread,
+        deformed_spread,
+    }
+}
+fn solve<const PARALLEL: bool, I: Iterator<Item = Sample> + Clone>(
+    input: I,
+    plan: Plan,
+    samples: impl Fn(Range<usize>) -> I + Sync,
+    weighted_anchor: Option<Sample>,
+    mode: Mode,
+) -> Result<Fit, Error> {
+    // 先平移到最大权重点附近，分别对参考坐标与位移求均值。
+    let (anchor, anchor_shift, max_weight) = weighted_anchor
+        .or_else(|| input.clone().next())
+        .ok_or(Error::Degenerate)?;
+    let offsets = |(p, u, w): Sample| (sub(p, anchor), sub(u, anchor_shift), w / max_weight);
+    let Means {
+        total,
+        count,
+        center,
+        shift,
+        sx,
+        sy,
+    } = if !PARALLEL {
+        means(input.clone(), offsets, weighted_anchor.is_none())
+    } else {
+        plan.reduce(
+            |range| means(samples(range), offsets, weighted_anchor.is_none()),
+            |a, b| {
+                a.total.merge(b.total);
+                a.count += b.count;
+                for i in 0..3 {
+                    a.center[i].merge(b.center[i]);
+                    a.shift[i].merge(b.shift[i]);
+                }
+                a.sx = a.sx.max(b.sx);
+                a.sy = a.sy.max(b.sy);
+            },
+        )
+    };
+    // |u| 至多为 |p| 与 |p+u| 之和。若块内或跨块累加可能溢出，
+    // 沿用原输入顺序，以免相反符号抵消的位置改变求解结果。
+    if PARALLEL && sx.max(sy) > f64::MAX / (4. * plan.len as f64) {
+        return solve::<false, _>(input, plan, samples, weighted_anchor, mode);
+    }
+    if !sx.is_finite() || !sy.is_finite() {
+        return Err(Error::NumericRange);
+    }
+    if sx == 0. || sy == 0. {
+        return Err(Error::Degenerate);
+    }
+    let total = if weighted_anchor.is_none() {
+        count as f64
+    } else {
+        total.value()
+    };
+    let mean = |s: Sum| s.value() / total;
+    let center = finite(center.map(mean))?;
+    let shift = finite(shift.map(mean))?;
+    let Moments {
+        covariance,
+        spread,
+        deformed_spread,
+    } = if !PARALLEL {
+        moments(input, offsets, center, shift, sx, sy)
+    } else {
+        plan.reduce(
+            |range| moments(samples(range), offsets, center, shift, sx, sy),
+            |a, b| {
+                a.spread.merge(b.spread);
+                a.deformed_spread.merge(b.deformed_spread);
+                for (row, other) in a.covariance.iter_mut().zip(b.covariance) {
+                    for (entry, sum) in row.iter_mut().zip(other) {
+                        entry.merge(sum);
+                    }
+                }
+            },
+        )
+    };
     let covariance = covariance.map(|row| row.map(Sum::value));
     let spread = spread.value();
     // 两侧都有空间跨度时，互协方差仍可能完全抵消。避免把舍入误差放大为旋转。
@@ -421,6 +654,108 @@ mod tests {
             max_abs(sub(actual, expected)) < 1e-12,
             "{actual:?} vs {expected:?}"
         );
+    }
+
+    #[test]
+    fn unfinished_blocks_are_recovered_in_order() {
+        let plan = Plan {
+            len: 13,
+            blocks: 4,
+            workers: 3,
+        };
+        for limit in [0, 2, 4] {
+            let indices = plan.reduce_with(
+                |r| r.collect::<Vec<_>>(),
+                |out, part| out.extend(part),
+                |first| first < limit,
+            );
+            assert_eq!(indices, (0..13).collect::<Vec<_>>());
+        }
+    }
+
+    // 两次独立正交化的 hypot 末位可能不同。块序另用整数区间精确检查。
+    fn close_motion(a: Fit, b: Fit) {
+        for (left, right) in a.rotation().into_iter().zip(b.rotation()) {
+            close(left, right);
+        }
+        assert!((a.scale() - b.scale()).abs() < 1e-12);
+    }
+
+    #[test]
+    fn block_cancellation_preserves_serial_overflow() -> Result<(), Error> {
+        let n = Plan::BLOCK * 3;
+        let mut p = vec![[0.; 3]; n];
+        let u = vec![[0.; 3]; n];
+        let a = 0.75 * f64::MAX;
+        p[2][1] = a;
+        p[3][2] = a;
+        p[Plan::BLOCK][0] = a;
+        let solve =
+            |p: &[Vector]| fit_with_threads(p, &u, None, Mode::Similarity, NonZeroUsize::MAX);
+        p[1][0] = -a;
+        p[Plan::BLOCK + 1][0] = a;
+        close_motion(solve(&p)?, fit(&p, &u, None, Mode::Similarity)?);
+        p[1][0] = a;
+        p[Plan::BLOCK + 1][0] = -a;
+        assert_eq!(
+            fit(&p, &u, None, Mode::Similarity).err(),
+            Some(Error::NumericRange)
+        );
+        assert_eq!(solve(&p).err(), Some(Error::NumericRange));
+        Ok(())
+    }
+
+    #[test]
+    fn parallel_moments_keep_block_order_and_sample_indices() -> Result<(), Error> {
+        let n = Plan::BLOCK * 4 + 3;
+        let p: Vec<_> = (0..n)
+            .map(|i| [37, 23, 7].map(|m| (i % m) as f64))
+            .collect();
+        let mut u: Vec<_> = p
+            .iter()
+            .map(|&[x, y, z]| {
+                [
+                    1. - x - 1.2 * y,
+                    1.2 * x - y + 0.00001 * x * z,
+                    0.2 * z + 3.,
+                ]
+            })
+            .collect();
+        let mut w: Vec<_> = (0..n).map(|i| (i % 17) as f64).collect();
+        let budget = |k| NonZeroUsize::new(k).unwrap_or(NonZeroUsize::MIN);
+        let solve = |u: &[Vector], w: Option<&[f64]>, k| {
+            fit_with_threads(&p, u, w, Mode::Similarity, budget(k))
+        };
+        let serial = fit(&p, &u, Some(&w), Mode::Similarity)?;
+        let two = solve(&u, Some(&w), 2)?;
+        let many = solve(&u, Some(&w), usize::MAX)?;
+        close_motion(two, many);
+        let batch = two.residuals(&p, &u, Frame::Deformed)?;
+        for ((&x, &v), r) in p.iter().zip(&u).zip(batch) {
+            close(r, serial.residual(x, v, Frame::Deformed)?);
+            close(r, many.residual(x, v, Frame::Deformed)?);
+            assert_eq!(
+                r.map(f64::to_bits),
+                two.residual(x, v, Frame::Deformed)?.map(f64::to_bits)
+            );
+        }
+        w.fill(1.);
+        let implicit = solve(&u, None, 3)?;
+        let explicit = solve(&u, Some(&w), 2)?;
+        close_motion(implicit, explicit);
+        let index = 2 * Plan::BLOCK + 1;
+        u[index][1] = f64::NAN;
+        assert_eq!(
+            solve(&u, Some(&w), 3).err(),
+            Some(Error::InvalidSample { index })
+        );
+        w[index] = 0.;
+        w[n - 1] = -1.;
+        assert_eq!(
+            solve(&u, Some(&w), 3).err(),
+            Some(Error::InvalidSample { index })
+        );
+        Ok(())
     }
 
     #[test]
