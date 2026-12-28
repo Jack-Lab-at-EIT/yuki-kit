@@ -464,6 +464,8 @@ fn dispatch<T: Send>(
 
 #[derive(Default)]
 struct Means {
+    // 参考点偏移与位移偏移各分量的加权绝对值之和，仅用于判断相消。
+    magnitude: [Vector; 2],
     total: Sum,
     count: usize,
     center: [Sum; 3],
@@ -523,13 +525,19 @@ impl Moments {
 
 #[derive(Default)]
 struct MomentGroup {
+    p: Vector,
+    u: Vector,
     xx: f64,
     yy: f64,
     xy: [Vector; 3],
 }
 
 impl MomentGroup {
-    fn flush(self, raw: &mut Moments) {
+    fn flush(self, raw: &mut Moments, center: &mut [Sum; 3], shift: &mut [Sum; 3]) {
+        for i in 0..3 {
+            center[i].add_normalized(self.p[i]);
+            shift[i].add_normalized(self.u[i]);
+        }
         raw.spread.add_kahan(self.xx);
         raw.deformed_spread.add_kahan(self.yy);
         for (row, v) in raw.covariance.iter_mut().zip(self.xy) {
@@ -553,7 +561,7 @@ fn means<const FUSED: bool, const PARALLEL: bool>(
     let mut shift = [Sum::default(); 3];
     let (mut sx, mut sy) = (0_f64, 0_f64);
     // 并行锚点矩先求八项局部和，再补偿累加。尺度与相消检查仍针对整体。
-    // 权重与质心仍逐项补偿，尾组只包含实际读到的样本。
+    let mut magnitude = [[0.; 3]; 2];
     let mut group = MomentGroup::default();
     let mut pending = 0;
     for sample in input {
@@ -566,7 +574,14 @@ fn means<const FUSED: bool, const PARALLEL: bool>(
         }
         for i in 0..3 {
             // 并行路径在归并后检查两侧幅值，若可能溢出会按串行顺序重算。
-            if PARALLEL {
+            if PARALLEL && FUSED {
+                let x = p[i] * w;
+                let d = u[i] * w;
+                group.p[i] += x;
+                group.u[i] += d;
+                magnitude[0][i] += x.abs();
+                magnitude[1][i] += d.abs();
+            } else if PARALLEL {
                 center[i].add_normalized(p[i] * w);
                 shift[i].add_normalized(u[i] * w);
             } else {
@@ -586,7 +601,7 @@ fn means<const FUSED: bool, const PARALLEL: bool>(
 
             pending += 1;
             if pending == 8 {
-                group.flush(&mut raw);
+                group.flush(&mut raw, &mut center, &mut shift);
                 group = MomentGroup::default();
                 pending = 0;
             }
@@ -613,10 +628,11 @@ fn means<const FUSED: bool, const PARALLEL: bool>(
         }
     }
     if FUSED && PARALLEL && pending > 0 {
-        group.flush(&mut raw);
+        group.flush(&mut raw, &mut center, &mut shift);
     }
     (
         Means {
+            magnitude,
             total,
             count,
             center,
@@ -688,6 +704,7 @@ fn solve<const PARALLEL: bool, const FUSED: bool, I: Iterator<Item = Sample> + C
     let collect = |items: I| means::<FUSED, PARALLEL>(items, offsets, weighted_anchor.is_none());
     let (
         Means {
+            magnitude,
             total,
             count,
             center,
@@ -708,6 +725,8 @@ fn solve<const PARALLEL: bool, const FUSED: bool, I: Iterator<Item = Sample> + C
                 a.total.merge(b.total);
                 a.count += b.count;
                 for i in 0..3 {
+                    a.magnitude[0][i] += b.magnitude[0][i];
+                    a.magnitude[1][i] += b.magnitude[1][i];
                     a.center[i].merge(b.center[i]);
                     a.shift[i].merge(b.shift[i]);
                 }
@@ -733,8 +752,33 @@ fn solve<const PARALLEL: bool, const FUSED: bool, I: Iterator<Item = Sample> + C
         total.value()
     };
     let mean = |s: Sum| s.value() / total;
-    let center = finite(center.map(mean))?;
-    let shift = finite(shift.map(mean))?;
+    // 短组内的舍入误差会在正负项抵消时放大。任一轴保留不足
+    // 绝对值和的 1/64 时，仅按原块序逐项补偿重算对应的三维均值。
+    let corrected = |sums: [Sum; 3], abs: Vector, displacements: bool| {
+        if !PARALLEL || !FUSED || (0..3).all(|i| sums[i].value().abs() * 64. >= abs[i]) {
+            return finite(sums.map(mean));
+        }
+        let accurate = plan.reduce(
+            |r| {
+                let mut v = [Sum::default(); 3];
+                for (p, u, w) in samples(r).map(offsets) {
+                    let terms = if displacements { u } else { p };
+                    for (sum, term) in v.iter_mut().zip(terms) {
+                        sum.add_normalized(term * w);
+                    }
+                }
+                v
+            },
+            |a, b| {
+                for (x, y) in a.iter_mut().zip(b) {
+                    x.merge(y);
+                }
+            },
+        );
+        finite(accurate.map(mean))
+    };
+    let center = corrected(center, magnitude[0], false)?;
+    let shift = corrected(shift, magnitude[1], true)?;
     let centered = if FUSED && sx.max(sy) <= 1e60 {
         raw.center(center, shift, total)
     } else {
@@ -893,6 +937,44 @@ mod tests {
         assert_eq!(Plan::new(split, NonZeroUsize::MAX).blocks, 16);
         let plan = Plan::new(16 * Plan::BLOCK, NonZeroUsize::MAX);
         assert_eq!((plan.blocks, plan.workers), (32, 8));
+        Ok(())
+    }
+
+    #[test]
+    fn grouped_means_recover_terms_lost_to_cancellation() -> Result<(), Error> {
+        // 每块中间的小量会被普通加法舍去。参考点与位移在不同轴上相消。
+        let tiny = f64::EPSILON / 4.;
+        for (point, displacement) in [(true, true), (true, false), (false, true)] {
+            let data: [Sample; 16] = std::array::from_fn(|i| {
+                let j = i % 8;
+                let x = [0., 1., tiny, -1., 0., 0., 0., 0.][j];
+                let p = [
+                    if point { x } else { x.abs() },
+                    (j % 3) as f64,
+                    (j / 4) as f64,
+                ];
+                let d = if displacement { x } else { x.abs() };
+                (p, [0., d / 8., 0.], if j == 2 { 0.5 } else { 1. })
+            });
+            let range = |r: Range<usize>| data[r].iter().copied();
+            let plan = Plan {
+                len: data.len(),
+                blocks: 2,
+                workers: 2,
+            };
+            let fit = solve::<true, true, _>(
+                range(0..data.len()),
+                plan,
+                range,
+                Some(data[0]),
+                Mode::Similarity,
+            )?;
+            assert_eq!(fit.center[0], if point { tiny / 15. } else { 4. / 15. });
+            assert_eq!(
+                fit.shift[1],
+                if displacement { tiny / 120. } else { 0.5 / 15. }
+            );
+        }
         Ok(())
     }
 

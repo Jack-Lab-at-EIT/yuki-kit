@@ -512,6 +512,18 @@ impl<'a> PropertyTable<'a> {
         } else {
             (b, a, right_distance)
         };
+        // 跨度溢出时，权重只能是零或 NaN，也会进入缩放路径。
+        let t = offset / width;
+        let delta = end - start;
+        if delta.abs() <= f64::MAX && t >= f64::MIN_POSITIVE {
+            return delta.mul_add(t, start);
+        }
+        Self::scaled_sample(lo, hi, start, end, offset)
+    }
+
+    #[cold]
+    fn scaled_sample(lo: f64, hi: f64, start: f64, end: f64, offset: f64) -> f64 {
+        let width = hi - lo;
         let (offset, span) = if width.is_finite() {
             (offset, width)
         } else {
@@ -1107,6 +1119,12 @@ mod tests {
         const M: f64 = f64::MAX;
         let table = PropertyTable::new(&[-M, M], &[-M, M])?;
         assert_eq!(table.value(0.)?, 0.);
+        // 分别让坐标跨度和物性差溢出，查询点避开跨零区间的中点。
+        let wide = PropertyTable::new(&[-M, M], &[0., 4.])?;
+        assert_eq!(wide.value(-M * 0.5)?, 1.);
+        assert_eq!(wide.value(M * 0.5)?, 3.);
+        let steep = PropertyTable::new(&[0., 4.], &[-M, M])?;
+        assert_eq!(steep.value(1.)?, -M * 0.75 + M * 0.25);
         assert_eq!(table.integral(-M, M)?, 0.);
         assert_eq!(PropertyTable::new(&[], &[0.5])?.integral(-M, M)?, M);
         assert_eq!(PropertyTable::new(&[], &[M])?.integral(0., 1.)?, M);
