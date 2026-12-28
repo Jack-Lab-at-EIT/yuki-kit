@@ -16,8 +16,8 @@ impl Sum {
         self.lo += (large - next) + small;
         self.hi = next;
     }
-    // 归一化数据用 TwoSum 回收低位，不需比较两项大小。
-    // 原始坐标的累加仍用上面的分支，避免反推加数时在极值附近溢出。
+    // 归一化数据和有幅值回退的分块均值用 TwoSum 回收低位。
+    // 串行坐标累加仍用上面的分支，避免反推加数时在极值附近溢出。
     pub(super) fn add_normalized(&mut self, value: f64) {
         let next = self.hi + value;
         let delta = next - self.hi;
