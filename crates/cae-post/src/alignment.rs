@@ -532,8 +532,17 @@ mod tests {
         for n in [63, 64, 72] {
             let equal = fit(&points[..n], &u[..n], None, Mode::Similarity)?;
             let explicit = fit(&points[..n], &u[..n], Some(&weights[..n]), Mode::Similarity)?;
-            assert_eq!(equal.scale(), explicit.scale());
-            assert_eq!(equal.rotation(), explicit.rotation());
+            assert_eq!(equal.center, explicit.center);
+            assert_eq!(equal.shift, explicit.shift);
+            // 位移对应两倍缩放和固定平移。正交迭代中的 hypot 允许末位舍入差异。
+            for motion in [equal, explicit] {
+                assert!((motion.scale() - 2.).abs() < 1e-12);
+                for (i, row) in motion.rotation().into_iter().enumerate() {
+                    let mut axis = [0.; 3];
+                    axis[i] = 1.;
+                    close(row, axis);
+                }
+            }
         }
         weights.fill(1.);
         weights[65] = 2.;

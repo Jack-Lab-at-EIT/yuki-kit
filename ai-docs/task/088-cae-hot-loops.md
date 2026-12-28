@@ -20,3 +20,4 @@
 - macOS arm64，Rust 1.101.0。首轮格式检查失败，格式化后 cargo test-plan、cargo verify-changed、cargo quality、cargo dependency-audit 均通过。三个改动包 Release 测试 192 项通过。基准数据与临时驱动留在 target，无新增依赖或兼容分支。额外用 time -l 各跑一次，拟合、体积、材料进程分别用时 0.47、0.55、1.70 秒，峰值 RSS 约 10.3、96.7、3.75 MiB。进程含两版、输入和校验，不能据此区分单侧资源或推算应用收益。
 - 两位 gpt-6-luna（medium）分别实施网格和材料优化。两位 gpt-6.1-terra（medium）只读复核数值与首错、基准与分层。按意见纠正平方节点公式并补充合成输入和复测方法。
 - gpt-6.2-sol（medium）只读终审核对九个文件，未发现阻塞问题。按建议明确插值下标范围和批量分支条件。链接、索引和差异空白检查通过。
+- 首轮 cargo ub-check 的等权测试因独立正交迭代末位舍入差异失败。改为精确对照中心和位移均值，按已有容差核对解析缩放和旋转。仅修改测试。cargo verify-changed、cargo quality、cae-post Release 测试和 cargo ub-check cae-post test-perf 复验通过。其余四个库在首轮通过。gpt-6.2-sol（medium）独立复核更新后的完整差异，无阻塞问题。
