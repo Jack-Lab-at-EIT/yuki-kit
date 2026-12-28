@@ -43,16 +43,52 @@ impl<'a> PropertyTable<'a> {
         Self::build::<false>(knots, values)?.value(x)
     }
 
-    fn build<const PREPARE: bool>(
-        knots: &'a [f64],
-        values: &'a [f64],
-    ) -> Result<Self, MaterialError> {
+    /// 直接查询已经校验过的有序数据，表外沿用最近端点值。
+    ///
+    /// 调用方须保证坐标严格递增且两列元素均有限。此方法不扫描两列，
+    /// 违反前提时结果无意义。输入未经校验时请使用 [Self::value_once]。
+    /// 单值表允许省略坐标。时间复杂度为 O(log n)，不分配内存。
+    ///
+    /// # Errors
+    /// 先报告列长度错误，再报告非有限查询坐标。
+    #[inline]
+    pub fn value_sorted(knots: &'a [f64], values: &'a [f64], x: f64) -> Result<f64, MaterialError> {
+        Self::check_shape(knots, values)?;
+        if !x.is_finite() {
+            return Err(MaterialError::InvalidInput("x"));
+        }
+        if values.len() == 1 || x <= knots[0] {
+            return Ok(values[0]);
+        }
+        let last = values.len() - 1;
+        if x >= knots[last] {
+            return Ok(values[last]);
+        }
+        // 两端已经排除。即使输入无序，区间下标也始终落在 1..=last。
+        let right = 1 + knots[1..last].partition_point(|&k| k < x);
+        Ok(Self {
+            knots,
+            values,
+            inverse_step: 0.,
+        }
+        .sample_interior(x, right))
+    }
+
+    fn check_shape(knots: &[f64], values: &[f64]) -> Result<(), MaterialError> {
         if values.len() != knots.len().max(1) {
             return Err(MaterialError::TableLength {
                 knots: knots.len(),
                 values: values.len(),
             });
         }
+        Ok(())
+    }
+
+    fn build<const PREPARE: bool>(
+        knots: &'a [f64],
+        values: &'a [f64],
+    ) -> Result<Self, MaterialError> {
+        Self::check_shape(knots, values)?;
         let mut inverse_step = 0.;
         if knots.first().is_some_and(|x| !x.is_finite()) {
             return Err(MaterialError::InvalidKnot { index: 0 });
@@ -467,12 +503,40 @@ mod tests {
             let table = PropertyTable::new(xs, ys)?;
             for x in [-2., 0., 0.5, 1., 1.75, 16384., 40000.25, f64::MAX] {
                 assert_eq!(
+                    PropertyTable::value_sorted(xs, ys, x)?.to_bits(),
+                    table.value(x)?.to_bits()
+                );
+                assert_eq!(
                     PropertyTable::value_once(xs, ys, x)?.to_bits(),
                     table.value(x)?.to_bits()
                 );
             }
         }
         Ok(())
+    }
+
+    #[test]
+    fn sorted_query_checks_shape_before_coordinate() {
+        for (xs, ys) in [
+            (&[][..], &[][..]),
+            (&[], &[1., 2.]),
+            (&[1., 2.], &[1.]),
+            (&[1.], &[1., 2.]),
+        ] {
+            assert_eq!(
+                PropertyTable::value_sorted(xs, ys, f64::NAN),
+                Err(MaterialError::TableLength {
+                    knots: xs.len(),
+                    values: ys.len()
+                })
+            );
+        }
+        for x in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert_eq!(
+                PropertyTable::value_sorted(&[], &[1.], x),
+                Err(MaterialError::InvalidInput("x"))
+            );
+        }
     }
 
     #[test]

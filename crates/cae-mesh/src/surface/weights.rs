@@ -24,9 +24,18 @@ impl<'a> SurfaceWeights<'a> {
             let mut vertices = checked_vertices(points, face, |node| {
                 MeshError::MissingTriangleNode { triangle, node }
             })?;
+            // 轴对齐直角的两条直角边各有一个非零分量，叉积只需一个乘积。
+            if let Some(area) = axis_area(vertices) {
+                areas.push(area);
+                continue;
+            }
             // 以最长边的对顶点为原点，避免从远点观察时短边两端舍入到同一坐标。
             // 用最大坐标差估计边长；先排序使等长时也不依赖输入绕序。
             let less = |a: &Point, b: &Point| {
+                // 已检查有限性。首坐标相等时仍用全序区分带符号的零。
+                if a[0] != b[0] {
+                    return a[0] < b[0];
+                }
                 a[0].total_cmp(&b[0])
                     .then_with(|| a[1].total_cmp(&b[1]))
                     .then_with(|| a[2].total_cmp(&b[2]))
@@ -330,6 +339,38 @@ impl FieldSum {
     }
 }
 
+fn axis_area([a, b, c]: [Point; 3]) -> Option<f64> {
+    let (i, j) = if a[2] == b[2] && b[2] == c[2] {
+        (0, 1)
+    } else if a[0] == b[0] && b[0] == c[0] {
+        (1, 2)
+    } else if a[1] == b[1] && b[1] == c[1] {
+        (2, 0)
+    } else {
+        return None;
+    };
+    // 同一对顶点若在两个轴上都重合，则该面退化，交给原路径诊断。
+    let side = |k: usize| {
+        if a[k] == b[k] {
+            Some((0, c[k] - a[k]))
+        } else if a[k] == c[k] {
+            Some((1, b[k] - a[k]))
+        } else if b[k] == c[k] {
+            Some((2, b[k] - a[k]))
+        } else {
+            None
+        }
+    };
+    let (x, dx) = side(i)?;
+    let (y, dy) = side(j)?;
+    if x == y {
+        return None;
+    }
+    let product = dx * dy;
+    let squared = product * product;
+    squared.is_normal().then(|| squared.sqrt() * 0.5)
+}
+
 fn area_normal(u: Point, v: Point) -> Point {
     // 对近乎平行的边，两个乘积的舍入可能抹去整个叉积分量。
     std::array::from_fn(|i| {
@@ -382,6 +423,31 @@ mod tests {
     // 右手系，坐标单位 mm。共享 x 轴上的边，两面面积分别为 1、3 mm²。
     const POINTS: [Point; 5] = [[0.; 3], [2., 0., 0.], [0., 1., 0.], [0., 0., 3.], [5.; 3]];
     const FACES: [Face; 2] = [[0, 1, 2], [1, 0, 3]];
+
+    #[test]
+    fn axis_aligned_areas_preserve_winding_and_reject_coincident_vertices() -> Result<(), MeshError>
+    {
+        let faces = [
+            [0, 1, 2],
+            [0, 2, 1],
+            [1, 0, 2],
+            [1, 2, 0],
+            [2, 0, 1],
+            [2, 1, 0],
+        ];
+        for axis in 0..3 {
+            let mut points = [[-1.; 3]; 3];
+            points[1][axis] = 2.;
+            points[2][(axis + 1) % 3] = -5.;
+            assert_eq!(SurfaceWeights::new(&points, &faces)?.areas(), &[6.; 6]);
+            points[2] = points[1];
+            assert_eq!(
+                SurfaceWeights::new(&points, &faces).err(),
+                Some(MeshError::InvalidTriangle { triangle: 0 })
+            );
+        }
+        Ok(())
+    }
 
     #[test]
     fn shares_conserve_area_and_project_piecewise_fields() -> Result<(), MeshError> {

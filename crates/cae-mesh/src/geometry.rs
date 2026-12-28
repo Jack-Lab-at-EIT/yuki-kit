@@ -1,6 +1,7 @@
 //! 曲面与体单元共用的坐标读取、向量运算和稳健定向判定。
 use crate::{MeshError, Point, Tet};
 
+#[inline]
 pub(super) fn sub(a: Point, b: Point) -> Point {
     std::array::from_fn(|i| a[i] - b[i])
 }
@@ -185,7 +186,7 @@ fn scaled_determinant(original: [Point; 3]) -> Result<(f64, i32), MeshError> {
 }
 
 #[inline]
-fn direct_determinant(original: [Point; 3]) -> Option<f64> {
+pub(super) fn direct_determinant(original: [Point; 3]) -> Option<f64> {
     // 常用尺度下直接计算。所有三次积都不会溢出，且判定界限为正规数。
     // 上界取最大边分量的三次方，覆盖按轴归一化时三个二次幂的乘积。
     let [a, b, c] = original;

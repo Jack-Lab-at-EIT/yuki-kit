@@ -1,8 +1,8 @@
 //! 正向四面体的体积与面连通分量代表点。体积单位是输入长度单位的三次方。
 
 use crate::{
-    MeshError, Point, Tet, add_component, binary_scale, indexed_determinant,
-    paths::component_forest, vertices,
+    MeshError, Point, Tet, add_component, binary_scale, direct_determinant, indexed_determinant,
+    paths::component_forest, sub, vertices,
 };
 use std::num::NonZeroUsize;
 
@@ -78,8 +78,16 @@ fn volume_threads(cells: usize, budget: NonZeroUsize) -> usize {
     budget.get().min((cells / CELLS_PER_THREAD).max(1))
 }
 
-#[inline]
+#[inline(always)]
 fn cell_volume(points: &[Point], nodes: Tet, cell: usize) -> Result<f64, MeshError> {
+    // 直接行列式仅接受最大边分量在 2⁻³⁰⁰ 到 2³⁰⁰ 之间、超过误差界的结果。
+    // 此时正行列式大于 2⁻⁹⁴⁴，除以六仍为正规数。其余情况沿用完整校验及缩放。
+    if let [Some(&o), Some(&a), Some(&b), Some(&c)] = nodes.map(|id| points.get(id as usize))
+        && let Some(det) = direct_determinant([sub(a, o), sub(b, o), sub(c, o)])
+        && det > 0.
+    {
+        return Ok(det / 6.);
+    }
     let det = determinant(points, nodes, cell)?;
     restore_volume(det, cell)
 }

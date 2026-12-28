@@ -292,6 +292,26 @@ fn pair_local<T>(
     Ok(Some(count))
 }
 
+// 仅一个编号超过此前最大值时，只有其对面可能共享。若该面至少有一个节点
+// 在前一单元首次出现，且能反向匹配前一单元，就可以排除更早的入射。
+fn adjacent_pair(
+    cell: Tet,
+    previous: Tet,
+    limit: u32,
+    earlier: Option<u32>,
+) -> Option<(usize, usize)> {
+    let side = cell.iter().position(|&id| id > limit)?;
+    let face = oriented_faces(cell)[side];
+    if earlier.is_some_and(|id| face.iter().all(|&node| node <= id)) {
+        return None;
+    }
+    let [x, y, z] = face;
+    let other = oriented_faces(previous)
+        .iter()
+        .position(|f| [[x, z, y], [z, y, x], [y, x, z]].contains(f))?;
+    Some((side, other))
+}
+
 // 直接生成调用方需要的记录，按节点键排序的接口无需为来源信息分配空间。
 fn collect_exterior<T, F>(
     points: &[Point],
@@ -303,20 +323,37 @@ fn collect_exterior<T, F>(
         return Err(MeshError::EmptyMesh);
     }
     let capacity = cells.len().checked_mul(4).ok_or(MeshError::NumericRange)?;
-    // 正向单元的四个节点互异。若至少两个编号超过此前最大值，
-    // 任意面都含新节点。首次无法证明时，完整配对仍须包含此前所有面。
+    let mut masks = Vec::new();
+    let mut count = capacity;
     let mut highest = None;
+    let mut earlier = None;
     let mut checked = 0;
     for (index, item) in cells.iter().enumerate() {
         let cell = nodes(item);
-        if highest.is_some_and(|limit| cell.iter().filter(|&&id| id > limit).count() < 2) {
-            break;
+        // 至少两个新节点时每个面都含新节点，不需要查找。
+        if let Some(limit) = highest
+            && cell.iter().filter(|&&id| id > limit).count() < 2
+        {
+            let Some((side, other)) = adjacent_pair(cell, nodes(&cells[index - 1]), limit, earlier)
+            else {
+                break;
+            };
+            if masks.is_empty() {
+                masks
+                    .try_reserve_exact(cells.len())
+                    .map_err(|_| MeshError::NumericRange)?;
+                masks.resize(cells.len(), 0b1111_u8);
+            }
+            masks[index - 1] &= !(1 << other);
+            masks[index] &= !(1 << side);
+            count -= 2;
         }
         validate_cell(points, cell, index)?;
+        earlier = highest;
         highest = cell.into_iter().max();
         checked += 1;
     }
-    if checked == cells.len() {
+    if checked == cells.len() && masks.is_empty() {
         let mut faces = Vec::new();
         faces
             .try_reserve_exact(capacity)
@@ -328,37 +365,39 @@ fn collect_exterior<T, F>(
         }
         return Ok(faces);
     }
-    let mut masks = Vec::new();
-    // 每个单元用四位记录尚未配对的面。先释放入射表，再顺序写出结果。
-    masks
-        .try_reserve_exact(cells.len())
-        .map_err(|_| MeshError::NumericRange)?;
-    masks.resize(cells.len(), 0b1111_u8);
-    let count = if let Some(count) = pair_local(points, cells, &nodes, &mut checked, &mut masks)? {
-        count
-    } else {
-        pair_faces(
-            points,
-            cells,
-            &nodes,
-            0,
-            || false,
-            |points, cell, index| {
-                if index < checked {
+    if checked < cells.len() {
+        // 无法证明时从头配对，沿用单元校验结果，清空前缀的配对标记。
+        masks.clear();
+        masks
+            .try_reserve_exact(cells.len())
+            .map_err(|_| MeshError::NumericRange)?;
+        masks.resize(cells.len(), 0b1111_u8);
+        count = if let Some(count) = pair_local(points, cells, &nodes, &mut checked, &mut masks)? {
+            count
+        } else {
+            pair_faces(
+                points,
+                cells,
+                &nodes,
+                0,
+                || false,
+                |points, cell, index| {
+                    if index < checked {
+                        Ok(())
+                    } else {
+                        validate_cell(points, cell, index)
+                    }
+                },
+                |_, a, b| {
+                    for slot in [a, b] {
+                        masks[slot.cell()] &= !(1 << slot.side());
+                    }
                     Ok(())
-                } else {
-                    validate_cell(points, cell, index)
-                }
-            },
-            |_, a, b| {
-                for slot in [a, b] {
-                    masks[slot.cell()] &= !(1 << slot.side());
-                }
-                Ok(())
-            },
-        )?
-        .count()
-    };
+                },
+            )?
+            .count()
+        };
+    }
     let mut faces = Vec::with_capacity(count);
     for (cell, mask) in masks.into_iter().enumerate() {
         if mask == 0 {
@@ -524,6 +563,38 @@ mod tests {
         assert_eq!(
             boundary_faces(&points, &[cells[0], [0, 1, 7, 6]]),
             Err(MeshError::InvalidTet { cell: 1 })
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn adjacent_pairs_clear_both_shared_sides_of_the_middle_cell() -> Result<(), MeshError> {
+        let mut points = POINTS.to_vec();
+        points.push(POINTS[5]);
+        points[5] = [-1., 0., 0.];
+        let cells = [CELLS[0], CELLS[1], [0, 2, 4, 5]];
+        let faces = boundary_faces_by(&points, &cells, |cell| *cell)?;
+        let sources: Vec<_> = faces.iter().map(|face| (face.cell, face.side)).collect();
+        assert_eq!(
+            sources,
+            [
+                (0, 0),
+                (0, 1),
+                (0, 2),
+                (1, 0),
+                (1, 1),
+                (2, 0),
+                (2, 1),
+                (2, 2)
+            ]
+        );
+        // 第四个单元再次使用首个共享面，须回退并先报告该错误。
+        assert_eq!(
+            boundary_faces(
+                &points,
+                &[cells[0], cells[1], cells[2], [0, 1, 2, 6], [9; 4]]
+            ),
+            Err(MeshError::InvalidIncidence { face: [0, 1, 2] })
         );
         Ok(())
     }
