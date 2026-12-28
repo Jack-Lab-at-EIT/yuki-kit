@@ -3,7 +3,7 @@ use super::{Error, Mode, Vector, dot};
 
 type Matrix = [Vector; 3];
 
-fn cross([x, y, z]: Vector, [a, b, c]: Vector) -> Vector {
+pub(super) fn cross([x, y, z]: Vector, [a, b, c]: Vector) -> Vector {
     [y * c - z * b, z * a - x * c, x * b - y * a]
 }
 
