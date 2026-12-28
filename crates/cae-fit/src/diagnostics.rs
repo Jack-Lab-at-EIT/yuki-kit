@@ -305,23 +305,50 @@ pub fn cross_validate_with_threads(
     if folds[order[0]] == folds[order[n - 1]] {
         return Err(FitError::InvalidShape.into());
     }
+    if threads.get() == 1 {
+        return predict_folds(
+            design,
+            observed,
+            folds,
+            relative_tolerance,
+            &order,
+            0..n,
+            None,
+        );
+    }
+    schedule_folds(
+        design,
+        observed,
+        folds,
+        relative_tolerance,
+        &order,
+        |count| fold_threads(n, columns, count, threads.get()),
+    )
+}
+
+fn schedule_folds(
+    design: &[f64],
+    observed: &[f64],
+    folds: &[usize],
+    relative_tolerance: f64,
+    order: &[usize],
+    workers_for: impl FnOnce(usize) -> usize,
+) -> Result<Vec<f64>, Error> {
+    let n = observed.len();
     let predict = |range, stop| {
         predict_folds(
             design,
             observed,
             folds,
             relative_tolerance,
-            &order,
+            order,
             range,
             stop,
         )
     };
-    if threads.get() == 1 {
-        return predict(0..n, None);
-    }
     let groups = order.chunk_by(|&i, &j| folds[i] == folds[j]);
     let count = groups.clone().count();
-    let workers = fold_threads(n, columns, count, threads.get());
+    let workers = workers_for(count);
     if workers == 1 {
         return predict(0..n, None);
     }
@@ -693,13 +720,21 @@ mod tests {
     #[test]
     fn parallel_folds_preserve_predictions_and_first_error() -> Result<(), Error> {
         // 十七折大小不等，分成 6、6、5 三组。标识顺序与输入行序相反。
-        let folds: Vec<_> = (0..512).map(|i| usize::MAX - i % 17).collect();
-        let y: Vec<_> = (0..512).map(|i| f64::from(i % 17)).collect();
-        let mut design: Vec<_> = (0..512)
-            .flat_map(|i| [1., f64::from(i % 2), f64::from(i % 3), f64::from(i % 5)])
+        let small = cfg!(miri) && option_env!("YUKI_MIRI_SMALL") == Some("1");
+        let rows = if small { 32 } else { 512 };
+        let folds: Vec<_> = (0..rows).map(|i| usize::MAX - i % 17).collect();
+        let y: Vec<_> = (0..rows).map(|i| (i % 17) as f64).collect();
+        let mut design: Vec<_> = (0..rows)
+            .flat_map(|i| [1., (i % 2) as f64, (i % 3) as f64, (i % 5) as f64])
             .collect();
-        let predict =
-            |x: &[f64]| cross_validate_with_threads(x, 4, &y, &folds, 1e-12, NonZeroUsize::MAX);
+        let predict = |x: &[f64]| {
+            if small {
+                // 小矩阵达不到并行阈值，沿用完整夹具的工作组数。
+                schedule_folds(x, &y, &folds, 1e-12, &group_order(&folds)?, |_| 3)
+            } else {
+                cross_validate_with_threads(x, 4, &y, &folds, 1e-12, NonZeroUsize::MAX)
+            }
+        };
         let serial = cross_validate(&design, 4, &y, &folds, 1e-12)?;
         for (left, right) in predict(&design)?.iter().zip(serial) {
             assert_eq!(left.to_bits(), right.to_bits());

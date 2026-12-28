@@ -6,6 +6,7 @@ use std::collections::{HashMap, HashSet};
 #[cfg(test)]
 mod tests;
 
+const PROJECTION_INTERVAL: usize = crate::workload_size(4096, 32);
 const SNAP_FACTOR: f64 = 16. * f64::EPSILON;
 
 /// 截面中一个沿请求法向定向的三角形。
@@ -259,7 +260,7 @@ fn plane_distances(
     let mut low = points[0];
     let mut high = points[0];
     for (node, &point) in points.iter().enumerate() {
-        if node.is_multiple_of(4096) && cancelled() {
+        if node.is_multiple_of(PROJECTION_INTERVAL) && cancelled() {
             return Err(MeshError::Cancelled);
         }
         if !point.iter().all(|value| value.is_finite()) {
@@ -310,7 +311,7 @@ fn plane_distances(
     let mut farthest = 0.0_f64;
     let mut distances = Vec::with_capacity(points.len());
     for (node, &point) in points.iter().enumerate() {
-        if node.is_multiple_of(4096) && cancelled() {
+        if node.is_multiple_of(PROJECTION_INTERVAL) && cancelled() {
             return Err(MeshError::Cancelled);
         }
         let distance = match axis {

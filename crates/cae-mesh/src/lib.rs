@@ -21,6 +21,17 @@
 
 use std::fmt;
 
+// 只有快速 Miri 单测同步缩小分块和夹具，仍跨越并行和取消边界。
+const fn workload_size(full: usize, quick: usize) -> usize {
+    if cfg!(all(test, miri))
+        && matches!(option_env!("YUKI_MIRI_SMALL"), Some(value) if matches!(value.as_bytes(), b"1"))
+    {
+        quick
+    } else {
+        full
+    }
+}
+
 pub mod boundary;
 pub mod paths;
 pub mod quality;

@@ -83,9 +83,11 @@ pub fn tet_quality_by<T: Sync>(
     summarize(&mut dihedrals, &mut ratios, workers)
 }
 
-// 每个线程至少处理约 512 个单元，调用线程也计入预算。
+const SAMPLES_PER_THREAD: usize = crate::workload_size(512, 16);
+
+// 调用线程也计入预算。
 fn sample_threads(len: usize, budget: usize) -> usize {
-    budget.min((len / 512).max(1))
+    budget.min((len / SAMPLES_PER_THREAD).max(1))
 }
 
 // 两组非空样本按同一单元顺序排列，分位数选择会重排样本，须先记录最差编号。
@@ -154,7 +156,7 @@ fn summarize(
     ))
 }
 
-const PARALLEL_SUMMARY_MIN: usize = 32_768;
+const PARALLEL_SUMMARY_MIN: usize = crate::workload_size(32_768, 128);
 
 fn fill_samples_in_parallel_by<T: Sync, F: Fn(&T) -> Tet + Sync>(
     points: &[Point],

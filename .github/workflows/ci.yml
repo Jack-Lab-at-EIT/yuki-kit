@@ -178,4 +178,21 @@ jobs:
           fi
           args=(--isolated)
           if [[ "$QUICK" == --quick ]]; then args+=(--quick); fi
-          cargo ub-check "${args[@]}" "${packages[@]}"
+          # 每个库单独运行。上游为工具链和 sysroot 初始化加锁。
+          logs=$(mktemp -d)
+          pids=()
+          for i in "${!packages[@]}"; do
+            cargo ub-check "${args[@]}" "${packages[i]}" >"$logs/$i" 2>&1 &
+            pids+=("$!")
+          done
+          failed=0
+          for i in "${!packages[@]}"; do
+            echo "::group::Miri ${packages[i]}"
+            if ! wait "${pids[i]}"; then
+              echo "::error::Miri failed for ${packages[i]}"
+              failed=1
+            fi
+            cat "$logs/$i"
+            echo "::endgroup::"
+          done
+          exit "$failed"
