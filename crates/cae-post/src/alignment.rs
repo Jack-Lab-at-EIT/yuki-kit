@@ -384,14 +384,19 @@ impl Plan {
                 .or_else(|| input.clone().next())
                 .is_some_and(|origin| suitable(probe, origin))
         };
+        // 在进入归约前选定是否分组，避免串行小批量的判断进入并行工作闭包。
         match (self.blocks > 1, fused) {
-            (false, false) => solve::<false, false, _>(input, self, make, anchor, mode),
-            (false, true) => solve::<false, true, _>(input, self, make, anchor, mode),
-            (true, false) => solve::<true, false, _>(input, self, make, anchor, mode),
-            (true, true) => solve::<true, true, _>(input, self, make, anchor, mode),
+            (false, true) if self.len < Self::COMPACT_END => {
+                solve::<false, true, true, _>(input, self, make, anchor, mode)
+            }
+            (false, false) => solve::<false, false, false, _>(input, self, make, anchor, mode),
+            (false, true) => solve::<false, true, false, _>(input, self, make, anchor, mode),
+            (true, false) => solve::<true, false, true, _>(input, self, make, anchor, mode),
+            (true, true) => solve::<true, true, true, _>(input, self, make, anchor, mode),
         }
     }
 
+    const COMPACT_END: usize = 49_152;
     const MAX_BLOCKS: usize = 32;
     // 解释器下同步缩小分块和夹具，仍覆盖并行工作与不等长尾块。
     const BLOCK: usize = if cfg!(all(test, miri)) { 16 } else { 16_384 };
@@ -768,7 +773,12 @@ where
     )
 }
 
-fn solve<const PARALLEL: bool, const FUSED: bool, I: Iterator<Item = Sample> + Clone>(
+fn solve<
+    const PARALLEL: bool,
+    const FUSED: bool,
+    const BLOCKED: bool,
+    I: Iterator<Item = Sample> + Clone,
+>(
     input: I,
     plan: Plan,
     samples: impl Fn(Range<usize>) -> I + Sync,
@@ -781,15 +791,10 @@ fn solve<const PARALLEL: bool, const FUSED: bool, I: Iterator<Item = Sample> + C
         .ok_or(Error::Degenerate)?;
     let offsets = |(p, u, w): Sample| (sub(p, anchor), sub(u, anchor_shift), w / max_weight);
     // 小批量复用分组补偿，不派发线程。大批量串行计算保留逐项顺序。
-    let compact = !PARALLEL && mode == Mode::Similarity && (64..49_152).contains(&plan.len);
-    let grouped = FUSED && (PARALLEL || compact);
-    let collect = |items: I| {
-        if grouped {
-            means::<true, true>(items, offsets, weighted_anchor.is_none())
-        } else {
-            means::<FUSED, PARALLEL>(items, offsets, weighted_anchor.is_none())
-        }
-    };
+    let compact =
+        !PARALLEL && mode == Mode::Similarity && (64..Plan::COMPACT_END).contains(&plan.len);
+    let grouped = FUSED && BLOCKED;
+    let collect = |items: I| means::<FUSED, BLOCKED>(items, offsets, weighted_anchor.is_none());
     let (
         Means {
             magnitude,
@@ -826,7 +831,7 @@ fn solve<const PARALLEL: bool, const FUSED: bool, I: Iterator<Item = Sample> + C
     // |u| 至多为 |p| 与 |p+u| 之和。若块内或跨块累加可能溢出，
     // 沿用原输入顺序，以免相反符号抵消的位置改变求解结果。
     if (grouped || PARALLEL) && sx.max(sy) > f64::MAX / (4. * plan.len as f64) {
-        return solve::<false, false, _>(input, plan, samples, weighted_anchor, mode);
+        return solve::<false, false, false, _>(input, plan, samples, weighted_anchor, mode);
     }
     if !sx.is_finite() || !sy.is_finite() {
         return Err(Error::NumericRange);
@@ -867,7 +872,7 @@ fn solve<const PARALLEL: bool, const FUSED: bool, I: Iterator<Item = Sample> + C
     } else {
         // 抽样充分而整体支撑不足时，恢复逐项均值后再计算中心矩。
         if grouped && !PARALLEL {
-            return solve::<false, false, _>(input, plan, samples, weighted_anchor, mode);
+            return solve::<false, false, false, _>(input, plan, samples, weighted_anchor, mode);
         }
         let result = if PARALLEL {
             plan.reduce(
@@ -994,10 +999,20 @@ mod tests {
         let plan = Plan::new(data.len(), NonZeroUsize::MIN);
         let range = |r: Range<usize>| data[r].iter().copied();
         let anchor = Some(data[0]);
-        let fast =
-            solve::<false, true, _>(range(0..data.len()), plan, range, anchor, Mode::Similarity)?;
-        let full =
-            solve::<false, false, _>(range(0..data.len()), plan, range, anchor, Mode::Similarity)?;
+        let fast = solve::<false, true, false, _>(
+            range(0..data.len()),
+            plan,
+            range,
+            anchor,
+            Mode::Similarity,
+        )?;
+        let full = solve::<false, false, false, _>(
+            range(0..data.len()),
+            plan,
+            range,
+            anchor,
+            Mode::Similarity,
+        )?;
         close_motion(fast, full);
         for (p, u, _) in data {
             close(
@@ -1104,9 +1119,14 @@ mod tests {
             };
             let anchor = Some(data[0]);
             let batch =
-                solve::<true, true, _>(range(0..len), plan, range, anchor, Mode::Similarity)?;
-            let full =
-                solve::<false, false, _>(range(0..len), plan, range, anchor, Mode::Similarity)?;
+                solve::<true, true, true, _>(range(0..len), plan, range, anchor, Mode::Similarity)?;
+            let full = solve::<false, false, false, _>(
+                range(0..len),
+                plan,
+                range,
+                anchor,
+                Mode::Similarity,
+            )?;
             close_motion(batch, full);
         }
         let split = 8 * Plan::BLOCK;
@@ -1145,7 +1165,7 @@ mod tests {
                 blocks: 2,
                 workers: 2,
             };
-            let fit = solve::<true, true, _>(
+            let fit = solve::<true, true, true, _>(
                 data.iter().copied(),
                 plan,
                 range,
@@ -1182,7 +1202,7 @@ mod tests {
         let plan = Plan::new(cube.len(), NonZeroUsize::MIN);
         let run = |data: &[Sample; 8]| {
             let range = |r: Range<usize>| data[r].iter().copied();
-            solve::<false, true, _>(range(0..8), plan, range, None, Mode::Similarity)
+            solve::<false, true, false, _>(range(0..8), plan, range, None, Mode::Similarity)
         };
         let far = cube.map(|([x, y, z], u, w)| ([x + 1e12, y, z], u, w));
         let motion = run(&far)?;
