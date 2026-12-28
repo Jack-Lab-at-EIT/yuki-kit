@@ -562,6 +562,22 @@ impl MomentGroup {
             center[i].add_normalized(self.p[i]);
             shift[i].add_normalized(self.u[i]);
         }
+        self.flush_moments(raw);
+    }
+
+    #[inline(always)]
+    fn add_moments(&mut self, p: Vector, y: Vector, w: f64) {
+        self.xx += w * dot(p, p);
+        self.yy += w * dot(y, y);
+        for (row, yi) in self.xy.iter_mut().zip(y) {
+            for (entry, xi) in row.iter_mut().zip(p) {
+                *entry += (w * yi) * xi;
+            }
+        }
+    }
+
+    #[inline(always)]
+    fn flush_moments(self, raw: &mut Moments) {
         raw.spread.add_kahan(self.xx);
         raw.deformed_spread.add_kahan(self.yy);
         for (row, v) in raw.covariance.iter_mut().zip(self.xy) {
@@ -573,7 +589,7 @@ impl MomentGroup {
 }
 
 #[inline(always)]
-fn means<const FUSED: bool, const PARALLEL: bool>(
+fn means<const FUSED: bool, const BLOCKED: bool>(
     mut input: impl Iterator<Item = Sample>,
     offsets: impl Fn(Sample) -> Sample,
     equal: bool,
@@ -584,16 +600,16 @@ fn means<const FUSED: bool, const PARALLEL: bool>(
     let mut center = [Sum::default(); 3];
     let mut shift = [Sum::default(); 3];
     let (mut sx, mut sy) = (0_f64, 0_f64);
-    // 并行锚点矩先求八项局部和，再补偿累加。尺度与相消检查仍针对整体。
+    // 分组锚点矩先求八项局部和，再补偿累加。尺度与相消检查仍针对整体。
     let mut magnitude = [[0.; 3]; 2];
 
-    // 将整组补偿移出逐点循环。串行和非融合路径仍逐项累加。
-    let width = if FUSED && PARALLEL { 8 } else { 1 };
+    // 将整组补偿移出逐点循环。未分组和非融合路径仍逐项累加。
+    let width = if FUSED && BLOCKED { 8 } else { 1 };
     'groups: loop {
         let mut group = MomentGroup::default();
         for i in 0..width {
             let Some(sample) = input.next() else {
-                if FUSED && PARALLEL && i > 0 {
+                if FUSED && BLOCKED && i > 0 {
                     group.flush(&mut raw, &mut center, &mut shift);
                 }
                 break 'groups;
@@ -606,15 +622,15 @@ fn means<const FUSED: bool, const PARALLEL: bool>(
                 total.add_normalized(w);
             }
             for i in 0..3 {
-                // 并行路径在归并后检查两侧幅值，若可能溢出会按串行顺序重算。
-                if PARALLEL && FUSED {
+                // 分组路径在归并后检查两侧幅值，若可能溢出会按串行顺序重算。
+                if BLOCKED && FUSED {
                     let x = p[i] * w;
                     let d = u[i] * w;
                     group.p[i] += x;
                     group.u[i] += d;
                     magnitude[0][i] += x.abs();
                     magnitude[1][i] += d.abs();
-                } else if PARALLEL {
+                } else if BLOCKED {
                     center[i].add_normalized(p[i] * w);
                     shift[i].add_normalized(u[i] * w);
                 } else {
@@ -622,15 +638,9 @@ fn means<const FUSED: bool, const PARALLEL: bool>(
                     shift[i].add(u[i] * w);
                 }
             }
-            if FUSED && PARALLEL {
+            if FUSED && BLOCKED {
                 let y: Vector = std::array::from_fn(|i| p[i] + u[i]);
-                group.xx += w * dot(p, p);
-                group.yy += w * dot(y, y);
-                for (row, yi) in group.xy.iter_mut().zip(y) {
-                    for (entry, xi) in row.iter_mut().zip(p) {
-                        *entry += (w * yi) * xi;
-                    }
-                }
+                group.add_moments(p, y, w);
             } else if FUSED {
                 let y: Vector = std::array::from_fn(|i| p[i] + u[i]);
                 raw.spread.add_kahan(w * dot(p, p));
@@ -653,7 +663,7 @@ fn means<const FUSED: bool, const PARALLEL: bool>(
                 }
             }
         }
-        if FUSED && PARALLEL {
+        if FUSED && BLOCKED {
             group.flush(&mut raw, &mut center, &mut shift);
         }
     }
@@ -671,7 +681,7 @@ fn means<const FUSED: bool, const PARALLEL: bool>(
     )
 }
 #[inline(always)]
-fn moments(
+fn moments<const GROUP: bool>(
     input: impl Iterator<Item = Sample>,
     offsets: impl Fn(Sample) -> Sample,
     center: Vector,
@@ -679,10 +689,7 @@ fn moments(
     sx: f64,
     sy: f64,
 ) -> Moments {
-    let mut covariance = [[Sum::default(); 3]; 3];
-    let mut spread = Sum::default();
-    let mut deformed_spread = Sum::default();
-    for (p, u, w) in input.map(offsets) {
+    let normalized = input.map(offsets).map(|(p, u, w)| {
         let x = sub(p, center);
         let change = sub(u, shift);
         // 每个分量都进入平方和，非有限值由循环后的 bound 检查统一报告。
@@ -690,19 +697,35 @@ fn moments(
         let pairs: [[f64; 2]; 3] = std::array::from_fn(|i| [x[i] / sx, (x[i] + change[i]) / sy]);
         let x = pairs.map(|v| v[0]);
         let y = pairs.map(|v| v[1]);
-        spread.add_normalized(w * dot(x, x));
-        deformed_spread.add_normalized(w * dot(y, y));
-        for (row, y) in covariance.iter_mut().zip(y) {
+        (x, y, w)
+    });
+    let mut raw = Moments::default();
+    if GROUP {
+        let mut items = normalized;
+        loop {
+            let mut group = MomentGroup::default();
+            for i in 0..8 {
+                let Some((p, y, w)) = items.next() else {
+                    if i > 0 {
+                        group.flush_moments(&mut raw);
+                    }
+                    return raw;
+                };
+                group.add_moments(p, y, w);
+            }
+            group.flush_moments(&mut raw);
+        }
+    }
+    for (x, y, w) in normalized {
+        raw.spread.add_normalized(w * dot(x, x));
+        raw.deformed_spread.add_normalized(w * dot(y, y));
+        for (row, y) in raw.covariance.iter_mut().zip(y) {
             for (entry, x) in row.iter_mut().zip(x) {
                 entry.add_normalized((w * y) * x);
             }
         }
     }
-    Moments {
-        covariance,
-        spread,
-        deformed_spread,
-    }
+    raw
 }
 
 fn suitable(input: impl Iterator<Item = Sample>, (p, u, w): Sample) -> bool {
@@ -757,7 +780,16 @@ fn solve<const PARALLEL: bool, const FUSED: bool, I: Iterator<Item = Sample> + C
         .or_else(|| input.clone().next())
         .ok_or(Error::Degenerate)?;
     let offsets = |(p, u, w): Sample| (sub(p, anchor), sub(u, anchor_shift), w / max_weight);
-    let collect = |items: I| means::<FUSED, PARALLEL>(items, offsets, weighted_anchor.is_none());
+    // 小批量复用分组补偿，不派发线程。大批量串行计算保留逐项顺序。
+    let compact = !PARALLEL && mode == Mode::Similarity && (64..49_152).contains(&plan.len);
+    let grouped = FUSED && (PARALLEL || compact);
+    let collect = |items: I| {
+        if grouped {
+            means::<true, true>(items, offsets, weighted_anchor.is_none())
+        } else {
+            means::<FUSED, PARALLEL>(items, offsets, weighted_anchor.is_none())
+        }
+    };
     let (
         Means {
             magnitude,
@@ -793,7 +825,7 @@ fn solve<const PARALLEL: bool, const FUSED: bool, I: Iterator<Item = Sample> + C
     };
     // |u| 至多为 |p| 与 |p+u| 之和。若块内或跨块累加可能溢出，
     // 沿用原输入顺序，以免相反符号抵消的位置改变求解结果。
-    if PARALLEL && sx.max(sy) > f64::MAX / (4. * plan.len as f64) {
+    if (grouped || PARALLEL) && sx.max(sy) > f64::MAX / (4. * plan.len as f64) {
         return solve::<false, false, _>(input, plan, samples, weighted_anchor, mode);
     }
     if !sx.is_finite() || !sy.is_finite() {
@@ -811,7 +843,7 @@ fn solve<const PARALLEL: bool, const FUSED: bool, I: Iterator<Item = Sample> + C
     // 短组内的舍入误差会在正负项抵消时放大。任一轴保留不足
     // 绝对值和的 1/64 时，仅按原块序逐项补偿重算对应的三维均值。
     let cancelled = |sums: [Sum; 3], abs: Vector| {
-        PARALLEL && FUSED && !(0..3).all(|i| sums[i].value().abs() * 64. >= abs[i])
+        grouped && !(0..3).all(|i| sums[i].value().abs() * 64. >= abs[i])
     };
     let relative = |r| samples(r).map(offsets);
     let [center, shift] = match (
@@ -833,13 +865,32 @@ fn solve<const PARALLEL: bool, const FUSED: bool, I: Iterator<Item = Sample> + C
     let (moments, ratio) = if let Some(result) = centered {
         (result, 1.)
     } else {
-        let result = if !PARALLEL {
-            moments(input, offsets, center, shift, sx, sy)
-        } else {
+        // 抽样充分而整体支撑不足时，恢复逐项均值后再计算中心矩。
+        if grouped && !PARALLEL {
+            return solve::<false, false, _>(input, plan, samples, weighted_anchor, mode);
+        }
+        let result = if PARALLEL {
             plan.reduce(
-                |range| moments(samples(range), offsets, center, shift, sx, sy),
+                |range| moments::<false>(samples(range), offsets, center, shift, sx, sy),
                 Moments::merge,
             )
+        } else {
+            let accurate = || moments::<false>(input.clone(), offsets, center, shift, sx, sy);
+            // 还原尺度时要乘 sy/sx，极端尺度下沿用逐项补偿，避免末位差异跨过溢出边界。
+            if compact && [sx, sy].iter().all(|x| (1e-60..=1e60).contains(x)) {
+                let fast = moments::<true>(input.clone(), offsets, center, shift, sx, sy);
+                // 已经逐点中心化，无须再减质心贡献。以归一化行列式排除
+                // 近奇异、镜像和低相关数据，阈值与最终秩判定分开。
+                let [a, b, c] = fast.covariance.map(|row| row.map(Sum::value));
+                let norm = fast.spread.value().sqrt() * fast.deformed_spread.value().sqrt();
+                if norm > 1e-60 && dot(a, rotation::cross(b, c)) > norm * norm * norm / 1_048_576. {
+                    fast
+                } else {
+                    accurate()
+                }
+            } else {
+                accurate()
+            }
         };
         (result, sy / sx)
     };
@@ -980,6 +1031,59 @@ mod tests {
         assert_eq!(
             solve(&points).err(),
             Some(Error::InvalidSample { index: 504 })
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn compact_extreme_scale_preserves_finite_solution() -> Result<(), Error> {
+        // 分组求和的末位差异可能使最大有限尺度还原时溢出。
+        let mut points = [[0.; 3]; 64];
+        for (axis, value) in [1., 0.30, 0.36].into_iter().enumerate() {
+            points[2 * axis + 1][axis] = value;
+            points[2 * axis + 2][axis] = -value;
+        }
+        let shifts = points.map(|p| p.map(|x| x * f64::MAX));
+        assert_eq!(
+            fit(&points, &shifts, None, Mode::Similarity)?.scale(),
+            f64::MAX
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn compact_centered_groups_preserve_tails_rank_and_orientation() -> Result<(), Error> {
+        // 三轴尺度不同，权重不等。逐项二阶矩作为尾组对照。
+        let data: [Sample; 71] = std::array::from_fn(|i| {
+            let p = [(i % 5) as f64, (i % 7) as f64, (i % 11) as f64 / 16.];
+            (
+                p,
+                [p[2] / 16., -p[0] / 8., p[1] / 4.],
+                (8 - i % 8) as f64 / 8.,
+            )
+        });
+        let points = data.map(|(p, _, _)| p);
+        for len in 63..=71 {
+            let items = data[..len].iter().copied();
+            let center = [2., 3., 0.25];
+            let shift = [0.01, -0.25, 0.75];
+            let grouped = moments::<true>(items.clone(), |s| s, center, shift, 6., 7.);
+            let full = moments::<false>(items, |s| s, center, shift, 6., 7.);
+            for (a, b) in grouped.covariance.into_iter().zip(full.covariance) {
+                close(a.map(Sum::value), b.map(Sum::value));
+            }
+            assert!((grouped.spread.value() - full.spread.value()).abs() < 1e-12);
+            assert!((grouped.deformed_spread.value() - full.deformed_spread.value()).abs() < 1e-12);
+        }
+        let flat = points.map(|[x, y, _]| [x, y, 0.]);
+        assert_eq!(
+            fit(&flat, &[[0.; 3]; 71], None, Mode::Similarity).err(),
+            Some(Error::Degenerate)
+        );
+        let reflected = points.map(|[x, _, _]| [-2. * x, 0., 0.]);
+        assert_eq!(
+            fit(&points, &reflected, None, Mode::Similarity).err(),
+            Some(Error::Reflection)
         );
         Ok(())
     }

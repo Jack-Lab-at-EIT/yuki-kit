@@ -119,6 +119,7 @@
 | 113 | [残差输出与批量查表](task/113-residual-table-batches.md) | done | 112 |
 | 114 | [插值定位、权重扫描与残差输出](task/114-regular-intervals.md) | done | 113 |
 | 115 | [短表、材料模型、几何与拟合性能](task/115-cae-kernels.md) | done | 114 |
+| 116 | [小批量拟合、常规体积和短表查询](task/116-compact-cae.md) | done | 115 |
 
 ## 状态
 
