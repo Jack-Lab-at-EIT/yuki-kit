@@ -69,20 +69,72 @@ pub struct Design<'a> {
     runs: usize,
 }
 
+fn factorial_size(counts: impl ExactSizeIterator<Item = usize>) -> Result<usize, Error> {
+    if counts.len() == 0 {
+        return Err(Error::FactorCount);
+    }
+    let mut runs = 1usize;
+    for (factor, count) in counts.enumerate() {
+        if count < 2 {
+            return Err(Error::TooFewLevels { factor });
+        }
+        runs = runs.checked_mul(count).ok_or(Error::RunCountOverflow)?;
+    }
+    Ok(runs)
+}
+
+// 从末列向首列取混合进制的各位。下标输出和值输出共享同一进位次序。
+fn take_digit(row: &mut usize, base: usize) -> usize {
+    let digit = *row % base;
+    *row /= base;
+    digit
+}
+
+fn binary_digit(row: usize, bit: usize) -> usize {
+    (row >> bit) & 1
+}
+
+/// 逐行生成全因子试验的水平值，末列变化最快。水平按输入顺序使用，不去重。
+/// 可先用迭代器的 `len()` 检查总行数。每次取行才分配该行，不创建中间下标矩阵。
+/// 需要按行号直接访问时使用 [Design::full_factorial]。
+///
+/// # Errors
+/// 无因子、任一因子不足两个水平或行数乘积溢出时，返回与 [Design::full_factorial] 相同的错误。
+///
+/// ```
+/// let levels: &[&[i32]] = &[&[10, 20], &[4, 6, 8]];
+/// let mut rows = cae_doe::factorial_rows(levels)?;
+/// assert_eq!(rows.len(), 6);
+/// assert_eq!(rows.nth(3), Some(vec![20, 4]));
+/// # Ok::<(), cae_doe::Error>(())
+/// ```
+#[inline]
+pub fn factorial_rows<T: Copy>(
+    levels: &[&[T]],
+) -> Result<impl ExactSizeIterator<Item = Vec<T>>, Error> {
+    let runs = factorial_size(levels.iter().map(|column| column.len()))?;
+    let binary = levels.iter().all(|col| col.len() == 2);
+    Ok((0..runs).map(move |mut index| {
+        if binary {
+            return levels
+                .iter()
+                .enumerate()
+                .map(|(i, column)| column[binary_digit(index, levels.len() - 1 - i)])
+                .collect();
+        }
+        let mut row = vec![levels[0][0]; levels.len()];
+        for (slot, column) in row.iter_mut().zip(levels).rev() {
+            *slot = column[take_digit(&mut index, column.len())];
+        }
+        row
+    }))
+}
+
 impl<'a> Design<'a> {
     /// 全因子设计，最后一个因子的水平变化最快。
     /// 至少一个因子，每个因子至少两个水平，总行数必须能用 usize 表示。
     pub fn full_factorial(levels: &'a [usize]) -> Result<Self, Error> {
-        if levels.is_empty() {
-            return Err(Error::FactorCount);
-        }
-        let mut runs = 1usize;
-        for (factor, &count) in levels.iter().enumerate() {
-            if count < 2 {
-                return Err(Error::TooFewLevels { factor });
-            }
-            runs = runs.checked_mul(count).ok_or(Error::RunCountOverflow)?;
-        }
+        let runs = factorial_size(levels.iter().copied())?;
         Ok(Self {
             layout: if levels.iter().all(|&count| count == 2) {
                 Layout::Binary
@@ -176,13 +228,12 @@ impl<'a> Design<'a> {
             Layout::Factorial(levels) => {
                 let mut index = row;
                 for (value, &count) in out.iter_mut().zip(levels).rev() {
-                    *value = index % count;
-                    index /= count;
+                    *value = take_digit(&mut index, count);
                 }
             }
             Layout::Binary => {
                 for (bit, value) in out.iter_mut().rev().enumerate() {
-                    *value = (row >> bit) & 1;
+                    *value = binary_digit(row, bit);
                 }
             }
             Layout::Composite { corners } if row < corners => write_corner(row, out),
