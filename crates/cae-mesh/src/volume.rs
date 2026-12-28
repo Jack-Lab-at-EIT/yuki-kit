@@ -1,8 +1,8 @@
-//! 正向四面体的体积与面连通分量代表点。体积单位是输入长度单位的三次方。
+//! 四面体的体积与面连通分量代表点。体积单位是输入长度单位的三次方。
 
 use crate::{
-    MeshError, Point, Tet, add_component, binary_scale, direct_determinant, indexed_determinant,
-    paths::component_forest, sub, vertices,
+    MeshError, Point, Tet, add_component, binary_scale, cross, direct_determinant, dot,
+    indexed_determinant, paths::component_forest, sub, vertices,
 };
 use std::num::NonZeroUsize;
 
@@ -26,6 +26,14 @@ pub fn cell_volumes_by<T>(
     cells: &[T],
     nodes: impl Fn(&T) -> Tet,
 ) -> Result<Vec<f64>, MeshError> {
+    serial_volumes::<false, _>(points, cells, nodes)
+}
+
+fn serial_volumes<const ABSOLUTE: bool, T>(
+    points: &[Point],
+    cells: &[T],
+    nodes: impl Fn(&T) -> Tet,
+) -> Result<Vec<f64>, MeshError> {
     if cells.is_empty() {
         return Err(MeshError::EmptyMesh);
     }
@@ -34,7 +42,7 @@ pub fn cell_volumes_by<T>(
         .try_reserve_exact(cells.len())
         .map_err(|_| MeshError::NumericRange)?;
     for (cell, item) in cells.iter().enumerate() {
-        volumes.push(cell_volume(points, nodes(item), cell)?);
+        volumes.push(cell_volume::<ABSOLUTE>(points, nodes(item), cell)?);
     }
     Ok(volumes)
 }
@@ -52,9 +60,36 @@ pub fn cell_volumes_by_with_threads<T: Sync>(
     nodes: impl Fn(&T) -> Tet + Sync,
     threads: NonZeroUsize,
 ) -> Result<Vec<f64>, MeshError> {
+    volumes_with_threads::<false, _>(points, cells, nodes, threads)
+}
+
+/// 按输入顺序计算常规尺度四面体的无向体积，允许正向和反向单元混合。
+///
+/// 直接以 f64 计算三重积的绝对值再除以六。无缩放或消去补偿，近共面时可能
+/// 误判退化或产生较大相对误差。需稳健判向时用 [cell_volumes_by_with_threads]。
+/// 线程额度和节点访问器约束与该接口相同。
+///
+/// # Errors
+/// 空输入、非法节点、重复顶点或直接三重积为零时报错。非有限计算结果或
+/// 除以六下溢至零返回 [MeshError::VolumeNumericRange]。线程错误同 [cell_volumes_by_with_threads]。
+pub fn absolute_cell_volumes_by_with_threads<T: Sync>(
+    points: &[Point],
+    cells: &[T],
+    nodes: impl Fn(&T) -> Tet + Sync,
+    threads: NonZeroUsize,
+) -> Result<Vec<f64>, MeshError> {
+    volumes_with_threads::<true, _>(points, cells, nodes, threads)
+}
+
+fn volumes_with_threads<const ABSOLUTE: bool, T: Sync>(
+    points: &[Point],
+    cells: &[T],
+    nodes: impl Fn(&T) -> Tet + Sync,
+    threads: NonZeroUsize,
+) -> Result<Vec<f64>, MeshError> {
     let workers = volume_threads(cells.len(), threads);
     if workers == 1 {
-        return cell_volumes_by(points, cells, nodes);
+        return serial_volumes::<ABSOLUTE, _>(points, cells, nodes);
     }
     let mut volumes = Vec::new();
     volumes
@@ -65,7 +100,7 @@ pub fn cell_volumes_by_with_threads<T: Sync>(
     let blocks = cells.chunks(len).zip(volumes.chunks_mut(len)).enumerate();
     crate::run_blocks(blocks, |(block, (input, output))| {
         for (index, (item, value)) in input.iter().zip(output).enumerate() {
-            *value = cell_volume(points, nodes(item), block * len + index)?;
+            *value = cell_volume::<ABSOLUTE>(points, nodes(item), block * len + index)?;
         }
         Ok(())
     })?;
@@ -78,13 +113,41 @@ fn volume_threads(cells: usize, budget: NonZeroUsize) -> usize {
     budget.get().min((cells / CELLS_PER_THREAD).max(1))
 }
 
+#[cold]
+fn volume_input_error(points: &[Point], nodes: Tet, cell: usize) -> Result<f64, MeshError> {
+    // 非有限分量一定传递到三重积。仅在失败时按原节点顺序复查。
+    let [o, a, b, c] = vertices(points, nodes, cell)?;
+    if o == a || o == b || o == c || a == b || a == c || b == c {
+        Err(MeshError::InvalidTet { cell })
+    } else {
+        Err(MeshError::VolumeNumericRange { cell })
+    }
+}
+
 #[inline(always)]
-fn cell_volume(points: &[Point], nodes: Tet, cell: usize) -> Result<f64, MeshError> {
+fn cell_volume<const ABSOLUTE: bool>(
+    points: &[Point],
+    nodes: Tet,
+    cell: usize,
+) -> Result<f64, MeshError> {
     let [Some(&o), Some(&a), Some(&b), Some(&c)] = nodes.map(|id| points.get(id as usize)) else {
-        return restore_volume(determinant(points, nodes, cell)?, cell);
+        return volume_input_error(points, nodes, cell);
     };
-    // 可靠的直接行列式绝对值大于 2⁻⁹⁴⁴，除以六仍为正规数。
     let edges = [sub(a, o), sub(b, o), sub(c, o)];
+    if ABSOLUTE {
+        let [u, v, w] = edges;
+        let det = dot(u, cross(v, w)).abs();
+        let value = det / 6.;
+        // 前两条或首末两条边相同时，点积消去可能留下非零余量。
+        if value > 0. && value.is_finite() && a != b && a != c {
+            return Ok(value);
+        }
+        if det == 0. {
+            return Err(MeshError::InvalidTet { cell });
+        }
+        return volume_input_error(points, nodes, cell);
+    }
+    // 可靠的直接行列式绝对值大于 2⁻⁹⁴⁴，除以六仍为正规数。
     if let Some(det) = direct_determinant(edges) {
         if det < 0. {
             return Err(MeshError::InvalidTet { cell });
@@ -274,6 +337,63 @@ mod tests {
         );
         assert_eq!(calculate(&[]), Err(MeshError::EmptyMesh));
         Ok(())
+    }
+
+    #[test]
+    fn absolute_volumes_keep_mixed_order_and_first_error() -> Result<(), MeshError> {
+        let mut points = axes(1., 2., 3.).to_vec();
+        points.extend([[0., 0., 6.], [f64::NAN; 3]]);
+        let mut cells = vec![CELL; 2 * CELLS_PER_THREAD + 1];
+        let second = CELLS_PER_THREAD + 1;
+        cells[second] = [0, 2, 1, 4];
+        let calculate = |cells: &[Tet], threads| {
+            absolute_cell_volumes_by_with_threads(&points, cells, |t| *t, threads)
+        };
+        let mut expected = vec![1.; cells.len()];
+        expected[second] = 2.;
+        for threads in [NonZeroUsize::MIN, NonZeroUsize::MAX] {
+            assert_eq!(calculate(&cells, threads)?, expected);
+        }
+        let parallel = |cells: &[Tet]| calculate(cells, NonZeroUsize::MAX);
+        assert_eq!(parallel(&[]), Err(MeshError::EmptyMesh));
+        cells[second] = [0, 2, 3, 4];
+        assert_eq!(
+            parallel(&cells),
+            Err(MeshError::InvalidTet { cell: second })
+        );
+        cells[1] = [0, 5, 2, 6];
+        assert_eq!(parallel(&cells), Err(MeshError::NonFinitePoint { node: 5 }));
+        cells[1] = [0, 6, 2, 5];
+        assert_eq!(
+            parallel(&cells),
+            Err(MeshError::MissingNode { cell: 1, node: 6 })
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn absolute_volumes_check_coincident_points_and_numeric_range() {
+        let calculate = |points: &[Point]| {
+            absolute_cell_volumes_by_with_threads(points, &[CELL], |t| *t, NonZeroUsize::MIN)
+        };
+        // 重合顶点可以有不同编号，三重积舍入后可能非零。
+        let a = [0.1, 0.2, 0.3];
+        let b = [0.7, 0.8, 0.9];
+        for points in [[[0.; 3], a, a, b], [[0.; 3], a, b, a]] {
+            assert_eq!(calculate(&points), Err(MeshError::InvalidTet { cell: 0 }));
+        }
+        for points in [axes(f64::MAX, 2., 1.), axes(f64::from_bits(1), 1., 1.)] {
+            assert_eq!(
+                calculate(&points),
+                Err(MeshError::VolumeNumericRange { cell: 0 })
+            );
+        }
+        for bad in [f64::INFINITY, f64::NEG_INFINITY, f64::NAN] {
+            assert_eq!(
+                calculate(&axes(1., bad, 1.)),
+                Err(MeshError::NonFinitePoint { node: 2 })
+            );
+        }
     }
 
     #[test]

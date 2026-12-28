@@ -115,19 +115,28 @@ impl<'a> PropertyTable<'a> {
             inverse_step: 0.,
             direct: false,
         };
-        Ok(table.sorted_value(x))
+        Ok(table.finite_value(x))
     }
 
     #[inline(always)]
-    fn sorted_value(&self, x: f64) -> f64 {
-        if self.values.len() == 1 || x <= self.knots[0] {
+    fn finite_value(&self, x: f64) -> f64 {
+        if self.knots.len() <= 1 {
             return self.values[0];
         }
-        let last = self.values.len() - 1;
-        if x >= self.knots[last] {
-            return self.values[last];
+        let last = self.knots.len() - 1;
+        // 同时比较两端，延拓时只选择一次下标，保留端点原值的符号位。
+        let low = x <= self.knots[0];
+        if low | (x >= self.knots[last]) {
+            return self.values[if low { 0 } else { last }];
         }
-        self.sample_interior(x, Self::sorted_right(self.knots, x))
+
+        // 至多 17 个内部节点时，一次选窗即可计数。
+        let right = if last <= 18 {
+            Self::sorted_right(self.knots, x)
+        } else {
+            self.locate(x)
+        };
+        self.sample_interior(x, right)
     }
 
     // 表内查询统一返回首个不小于 x 的节点下标，估算与计数共用一次插值。
@@ -163,18 +172,34 @@ impl<'a> PropertyTable<'a> {
         1 + Self::count_smaller(&knots[1..last], x)
     }
 
-    // 首尾各取 W 个内部节点。两窗之间至多漏掉一个节点，用首窗后的
-    // 节点选窗，目标若在窗口右侧，计数自然指向紧随其后的节点。
     #[inline(always)]
     fn count_smaller(knots: &[f64], x: f64) -> usize {
+        // 首尾两窗之间至多漏掉一个节点。用首窗后的节点选窗，
+        // 目标若在窗口右侧，计数自然指向紧随其后的节点。
         fn window<const W: usize>(knots: &[f64], x: f64) -> usize {
             let start = if knots[W] < x { knots.len() - W } else { 0 };
             start + knots[start..start + W].iter().filter(|&&k| k < x).count()
         }
+        // 短表按固定偶数宽度计数，便于向量化。奇数长度单独比较尾项。
+        #[inline(always)]
+        fn count<const N: usize>(knots: &[f64], x: f64) -> usize {
+            let even = N - N % 2;
+            let n = knots[..even].iter().filter(|&&k| k < x).count();
+            n + usize::from(N != even && knots[even] < x)
+        }
         match knots.len() {
-            0..=4 => knots.iter().filter(|&&k| k < x).count(),
-            5..=9 => window::<4>(knots, x),
-            10..=17 => window::<8>(knots, x),
+            0 => 0,
+            1 => usize::from(knots[0] < x),
+            2 => count::<2>(knots, x),
+            3 => count::<3>(knots, x),
+            4 => count::<4>(knots, x),
+            5 => count::<5>(knots, x),
+            6 => count::<6>(knots, x),
+            7 => count::<7>(knots, x),
+            8 => count::<8>(knots, x),
+            9 => count::<9>(knots, x),
+            10 => count::<10>(knots, x),
+            11..=17 => window::<8>(knots, x),
             18..=33 => window::<16>(knots, x),
             _ => Self::binary_right(knots, x),
         }
@@ -316,23 +341,7 @@ impl<'a> PropertyTable<'a> {
         if self.direct {
             return Ok(self.direct_value(x));
         }
-        // 至多 17 个内部节点时，一次选窗即可计数。
-        if self.knots.len() <= 19 {
-            return Ok(self.sorted_value(x));
-        }
         Ok(self.finite_value(x))
-    }
-
-    #[inline(always)]
-    fn finite_value(&self, x: f64) -> f64 {
-        if self.values.len() == 1 || x <= self.knots[0] {
-            return self.values[0];
-        }
-        let last = self.knots.len() - 1;
-        if x >= self.knots[last] {
-            return self.values[last];
-        }
-        self.sample_interior(x, self.locate(x))
     }
 
     /// 按输入顺序批量查询并写入等长输出，不分配堆内存。坐标可无序或重复。
@@ -753,6 +762,30 @@ mod tests {
                 assert_eq!(
                     PropertyTable::value_once(xs, ys, x)?.to_bits(),
                     table.value(x)?.to_bits()
+                );
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn short_regular_tables_keep_endpoint_bits_on_estimate_misses() -> Result<(), MaterialError> {
+        // 等距起始，倒数估算落在相邻区间。对照原坐标二分，覆盖计数和选窗的交界。
+        for n in [7, 10, 12, 13, 19, 20] {
+            let mut xs: Vec<_> = (0..n).map(|i| i as f64).collect();
+            xs[n - 2] += 0.75;
+            let mut ys = xs.clone();
+            ys[0] = -0.;
+            ys[n - 2] = -0.;
+            ys[n - 1] = 0.;
+            let table = PropertyTable::new(&xs, &ys)?;
+            assert!(table.direct);
+            for x in [-1., 0., xs[n - 2] - 0.5, xs[n - 2], xs[n - 1], n as f64] {
+                let expected = table.sample(x, xs.partition_point(|&k| k < x)).to_bits();
+                assert_eq!(table.value(x)?.to_bits(), expected);
+                assert_eq!(
+                    PropertyTable::value_sorted(&xs, &ys, x)?.to_bits(),
+                    expected
                 );
             }
         }
