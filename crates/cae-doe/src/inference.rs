@@ -93,7 +93,7 @@ impl FisherF {
         if f.is_infinite() {
             return Ok(0.);
         }
-        let (upper, log_tail) = self.log_branch(f)?;
+        let (upper, log_tail, _) = self.log_branch(f)?;
         Ok(if upper {
             log_tail.exp()
         } else {
@@ -101,11 +101,11 @@ impl FisherF {
         })
     }
 
-    // 返回连分式所在侧及其对数概率。逆分位直接比较对数，避免接近 1 的尾概率舍入。
-    fn log_branch(&self, f: f64) -> Result<(bool, f64), Error> {
+    // 返回连分式所在侧、对数概率和对数密度因子。逆分位直接比较对数，避免接近 1 的尾概率舍入。
+    fn log_branch(&self, f: f64) -> Result<(bool, f64, f64), Error> {
         let (a, b) = (self.a, self.b);
         if f == 1. && a == b {
-            return Ok((true, -std::f64::consts::LN_2));
+            return Ok((true, -std::f64::consts::LN_2, self.log_norm));
         }
         // x = a/(a+bf)。分母同时缩放，保留 x 和 1−x 中较小的一端。
         let (u, v, delta) = if f > 1. {
@@ -135,7 +135,7 @@ impl FisherF {
         if !log_tail.is_finite() {
             return Err(Error::NumericRange);
         }
-        Ok((direct, log_tail.min(0.)))
+        Ok((direct, log_tail.min(0.), log_factor))
     }
 
     /// 由开区间内的上尾概率反求临界值。极小概率优先直接比较上尾。
@@ -148,21 +148,42 @@ impl FisherF {
     }
 
     fn quantile(&self, log_upper: f64, log_lower: f64) -> Result<f64, Error> {
-        // 正浮点数的位序与数值序一致，最多 63 步即可缩小至相邻浮点数。
+        // 关于 ln(F) 的尾概率导数为 ±exp(log_factor)，可复用连分式前的因子。
+        // 只在括区内尝试有限次牛顿步，随后按正浮点位序二分至相邻浮点数。
         let (mut lo, mut hi) = (0, f64::INFINITY.to_bits());
+        let mut mid = 1_f64.to_bits();
+        let mut remaining = 12;
         while hi - lo > 1 {
-            let mid = lo + (hi - lo) / 2;
-            let (upper, log_tail) = self.log_branch(f64::from_bits(mid))?;
-            let below = if upper {
-                log_tail > log_upper
+            let f = f64::from_bits(mid);
+            let (upper, log_tail, log_factor) = self.log_branch(f)?;
+            let residual = if upper {
+                log_tail - log_upper
             } else {
-                log_tail < log_lower
+                log_lower - log_tail
             };
-            if below {
+            if residual > 0. {
                 lo = mid;
             } else {
                 hi = mid;
             }
+            if remaining > 0 && hi - lo > 1 {
+                remaining -= 1;
+                let step = residual * (log_tail - log_factor).exp();
+                // 限制单步尺度，舍入停滞时检查相邻值。
+                let next = (f * step.clamp(-2., 2.).exp()).to_bits();
+                let next = if next != mid {
+                    next
+                } else if residual > 0. {
+                    mid + 1
+                } else {
+                    mid - 1
+                };
+                if lo < next && next < hi {
+                    mid = next;
+                    continue;
+                }
+            }
+            mid = lo + (hi - lo) / 2;
         }
         if hi == f64::INFINITY.to_bits() || lo == 0 {
             return Err(Error::NumericRange);
@@ -314,6 +335,10 @@ mod tests {
 
     #[test]
     fn asymmetric_and_large_degrees() -> Result<(), Error> {
+        let large = FisherF::new(u32::MAX, u32::MAX - 1)?;
+        let critical = large.critical_value(0.05)?;
+        assert!((1.0..1.001).contains(&critical));
+        assert!((large.survival(critical)? - 0.05).abs() < 1e-10);
         // 独立高精度不完全 Beta 对照，含连分式自变量接近一的情形。
         close(
             FisherF::new(1, u32::MAX)?.survival(3.)?,
@@ -326,6 +351,21 @@ mod tests {
         let f = FisherF::new(7, 11)?;
         for x in [0.1, 0.7, 2., 9.] {
             close(f.survival(x)? + FisherF::new(11, 7)?.survival(1. / x)?, 1.);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn inverse_round_trip_and_order() -> Result<(), Error> {
+        for (n, d) in [(1, 7), (7, 1), (2, 64), (25, 25), (1, 65536), (512, 3)] {
+            let f = FisherF::new(n, d)?;
+            let mut previous = f64::INFINITY;
+            for p in [1e-100, 0.001, 0.05, 0.5, 0.99, 1. - f64::EPSILON] {
+                let x = f.critical_value(p)?;
+                assert!(x > 0. && x < previous);
+                close(f.survival(x)?, p);
+                previous = x;
+            }
         }
         Ok(())
     }
