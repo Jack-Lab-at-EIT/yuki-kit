@@ -8,7 +8,7 @@
 
 沿用[点云相似变换](../geometry-kernels.md#点云相似变换)的合成坐标与位移。右手系，坐标和位移同单位。零基点号 i 对应 (x,y,z) = (i mod 37, i mod 23, i mod 7)，位移为 (1−x−1.2y, 1.2x−y+0.00001xz, 0.2z+3)。混合权重 i mod 17，全正权重 1 + i mod 17，递增权重 i + 1。稀疏组仅 i 为 16 的倍数时权重为 1，其余为 0。等权组传 None。
 
-仓库根目录用 `rustc --edition 2024 -O` 将基线和当前 cae-post 分别编成不同名称的 rlib，与 test-perf 链接进同一临时驱动。单线程，输入经 black_box，计时前逐项核对旋转、缩放和被测坐标系全部输出。用 [compare](../../../crates/test-perf/src/lib.rs) 分别预热一批，再交替先后次序测 21 批。每批 max(1, ⌊16384 / 点数⌋) 次。先运行一次完整驱动预热，随后独立启动五轮。各列分别取五轮批均值中位数和 P95 的中位数，单位 μs。变化为各轮中位耗时相对基线的百分比。
+仓库根目录用 `rustc --edition 2024 -O` 将基线和当前 cae-post 分别编成不同名称的 rlib，与 test-perf 链接进同一临时驱动。单线程，输入经 black_box，计时前逐项核对旋转、缩放和被测坐标系全部输出。用 [compare](https://github.com/Jack-Lab-at-EIT/yuki-kit/blob/79cdf14d4014fb624a27323c72643fa65d5a6140/crates/test-perf/src/lib.rs) 分别预热一批，再交替先后次序测 21 批。每批 max(1, ⌊16384 / 点数⌋) 次。先运行一次完整驱动预热，随后独立启动五轮。各列分别取五轮批均值中位数和 P95 的中位数，单位 μs。变化为各轮中位耗时相对基线的百分比。
 
 - 拟合调用 `fit`，模式为 `Mode::Similarity`，不生成残差。
 - 逐点复用已拟合的 Fit，按输入顺序调用 `residual`，每点结果交给 black_box。计时包含循环与屏障，不分配输出数组。

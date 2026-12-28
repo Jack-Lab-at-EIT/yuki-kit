@@ -17,7 +17,7 @@
 
 round 取最近整数，正半数向上。逐项对照 f64 参考值，跨尺度组最大相对误差 2.20 × 10⁻¹⁶，其他三组为零。两版及两种线程额度输出均与基线串行逐项相等。另对四组分别取前 8191、8192、8193、16383、16384、16385、24576 个单元，额度 1、2、4。每组检查正常输入及六种多错组合，含节点越界、非有限坐标、反向、退化、体积溢出和跨块首错。588 组结果位模式或错误种类与字段均与基线串行一致。
 
-在仓库根目录按[几何计算对照](../geometry-kernels.md)用 `rustc --edition 2024 -O` 将两版 cae-mesh 和 test-perf 编成 rlib，链接同一临时驱动。输入传入 black_box，节点访问器返回单元自身。串行调用 cell_volumes_by，额度 4 调用 cell_volumes_by_with_threads。先核对输出，再用 [compare](../../../crates/test-perf/src/lib.rs) 预热一批、交替先后顺序测 21 批。近共面每批一次，其他每批 49152 / 单元数次。含分配、线程启动回收和结果析构，不含建样。独立进程运行三轮，两列统计分别取三轮中位数。时间单位 μs，变化为该轮中位耗时相对基线的百分比。
+在仓库根目录按[几何计算对照](../geometry-kernels.md)用 `rustc --edition 2024 -O` 将两版 cae-mesh 和 test-perf 编成 rlib，链接同一临时驱动。输入传入 black_box，节点访问器返回单元自身。串行调用 cell_volumes_by，额度 4 调用 cell_volumes_by_with_threads。先核对输出，再用 [compare](https://github.com/Jack-Lab-at-EIT/yuki-kit/blob/79cdf14d4014fb624a27323c72643fa65d5a6140/crates/test-perf/src/lib.rs) 预热一批、交替先后顺序测 21 批。近共面每批一次，其他每批 49152 / 单元数次。含分配、线程启动回收和结果析构，不含建样。独立进程运行三轮，两列统计分别取三轮中位数。时间单位 μs，变化为该轮中位耗时相对基线的百分比。
 
 ## 完整调用
 

@@ -21,7 +21,7 @@
 
 - 主代理实现计时器、批量与交替对照、埋点成本示例和直方图优化。三位实施代理分别负责五库示例、CI 与并发对照。代理实际模型和推理强度未知。
 - 开发依赖仅为工作区五库。上游零依赖规则也拒绝开发边，改用分层白名单和元数据测试核对路径及种类。同步 Miri 及 L2 选测。无接口替换或兼容例外。
-- 运行 [overhead 与 contention](../benchmark/test-perf/README.md) 和 [cae](../benchmark/test-perf/suite.md) 三个优化构建示例。针对等宽直方图复测 5,760 次对照，结果与错误均一致。保留边界复核与二分回退。
+- 运行 [overhead 与 contention](../benchmark/test-perf/README.md) 和 [cae](https://github.com/Jack-Lab-at-EIT/yuki-kit/blob/79cdf14d4014fb624a27323c72643fa65d5a6140/ai-docs/benchmark/test-perf/suite.md) 三个优化构建示例。针对等宽直方图复测 5,760 次对照，结果与错误均一致。保留边界复核与二分回退。
 - 分领域只读检查覆盖计时、并发、依赖、选测及直方图。补充多次批量、panic 展开、极端跨度和实际边界回归，说明计时条件及局限。
 - 追加复核后，开销示例显式消费累计耗时和次数，重新测量三轮。Clippy 首次拒绝非零整数除法中冗余的 get，已去掉并复验。最终独立只读评审覆盖全部 39 个文件，未发现阻断问题。
 - `cargo test-plan`、`cargo verify-changed`、`cargo quality`、`cargo dependency-audit`、`cargo coverage` 均通过。工作区行覆盖率 93.7%，test-perf 98.9%（含内联测试）。`cargo metadata --locked --no-deps --format-version 1` 与 `cargo tree --locked -p test-perf -e features` 核对开发依赖，普通依赖为空。

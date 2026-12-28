@@ -1,6 +1,6 @@
 # 批量计算与工作空间复用
 
-2026-12-27，Apple M4、macOS arm64、Rust 1.101.0。将 `9140d31` 和候选库用 `rustc --edition 2024 -O` 编为不同名的 rlib，在同一驱动内用 [test-perf](../architecture/test-perf.md) 的 `compare` 交替执行。每侧预热一批，计时 21 批，五轮分别取两列的中位数。单元格为批均值的中位数 / P95。除注明额度外均串行，不计合成输入准备。不同候选独立测量，期间有并发任务，小幅差异不作稳定收益判断。RSS 由独立进程的 wait4 取得，含建样，取五次中位数。
+2026-12-27，Apple M4、macOS arm64、Rust 1.101.0。将 `9140d31` 和候选库用 `rustc --edition 2024 -O` 编为不同名的 rlib，在同一驱动内用 [test-perf](https://github.com/Jack-Lab-at-EIT/yuki-kit/blob/79cdf14d4014fb624a27323c72643fa65d5a6140/crates/test-perf/src/lib.rs) 的 `compare` 交替执行。每侧预热一批，计时 21 批，五轮分别取两列的中位数。单元格为批均值的中位数 / P95。除注明额度外均串行，不计合成输入准备。不同候选独立测量，期间有并发任务，小幅差异不作稳定收益判断。RSS 由独立进程的 wait4 取得，含建样，取五次中位数。
 
 ## 共享面配对
 

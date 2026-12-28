@@ -1,12 +1,6 @@
-# 作用域计时开销
+# 作用域计时开销（历史记录）
 
-在工作区根目录运行[计时对照](../../../crates/test-perf/examples/overhead.rs)和[五库示例](suite.md)。
-
-```sh
-cargo run --release --locked -p test-perf --example overhead
-cargo run --release --locked -p test-perf --example contention
-cargo run --release --locked -p test-perf --example cae
-```
+以下记录来自[旧版计时工具](https://github.com/Jack-Lab-at-EIT/yuki-kit/blob/79cdf14d4014fb624a27323c72643fa65d5a6140/crates/test-perf/src/lib.rs)及其示例。当前五库测试见[cae-bench](../cae-bench.md)。
 
 2026-12-27，macOS arm64，Rust 1.101.0。每轮执行 100,000 次，预热一轮后测 21 轮。空操作与关闭、独立计时与锁分别以 `compare` 交替先后顺序，读钟和批量路径分别测量。独立运行三次取三个中位数的中位数。各路径使用 `black_box(1)` 模拟空操作，计时后另消费完整统计。
 
@@ -23,7 +17,7 @@ cargo run --release --locked -p test-perf --example cae
 
 ## 四线程汇总
 
-同机运行 [contention](../../../crates/test-perf/examples/contention.rs)，每线程执行 100,000 次空操作。三条路径各预热一次，循环轮换顺序测 15 轮。每轮核对 400,000 次操作。三次独立运行取中位数的中位数。
+同机原[contention](https://github.com/Jack-Lab-at-EIT/yuki-kit/blob/79cdf14d4014fb624a27323c72643fa65d5a6140/crates/test-perf/examples/contention.rs)，每线程执行 100,000 次空操作。三条路径各预热一次，循环轮换顺序测 15 轮。每轮核对 400,000 次操作。三次独立运行取中位数的中位数。
 
 | 记录方式 | 总墙钟耗时 / 总操作数（ns） |
 | --- | ---: |

@@ -6,7 +6,7 @@
 
 ## 目标与范围
 
-以 b3dcab7 为基线，用 [test-perf](../architecture/test-perf.md) 交替测量 [cae-doe](../architecture/cae-doe.md) 的三目标非支配分层和前沿，减少每次查询扫描的行数。保持方向、并列、顺序、分配错误和线性额外空间，计算库不引入计时依赖。扩展复测范围至 cae-fit、cae-post、cae-material 和 test-perf。
+以 b3dcab7 为基线，用 [test-perf](https://github.com/Jack-Lab-at-EIT/yuki-kit/blob/79cdf14d4014fb624a27323c72643fa65d5a6140/ai-docs/architecture/test-perf.md) 交替测量 [cae-doe](../architecture/cae-doe.md) 的三目标非支配分层和前沿，减少每次查询扫描的行数。保持方向、并列、顺序、分配错误和线性额外空间，计算库不引入计时依赖。扩展复测范围至 cae-fit、cae-post、cae-material 和 test-perf。
 
 ## 实施与验收
 

@@ -18,7 +18,10 @@ llvm = ["yuki-xtask/llvm"]
 qt = ["yuki-xtask/qt"]
 
 [dependencies]
-yuki-xtask = { git = "https://github.com/Yuki-Nagori/yuki-kit", rev = "87d4c45ce5175eebbee6415381dc9d94158e781b", version = "0.1.0" }
+yuki-xtask.workspace = true
+
+[dev-dependencies]
+yuki-platform.workspace = true
 
 [lints]
 workspace = true

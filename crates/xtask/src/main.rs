@@ -4,7 +4,7 @@ use std::env;
 use std::io::{self, BufRead, Write};
 use std::process::ExitCode;
 
-use yuki_xtask::diagnostics::{self, MiriSpec};
+use yuki_xtask::diagnostics::{self, MiriHome, MiriMode, MiriSpec};
 use yuki_xtask::layering::{self, LayerSpec, LayeringPolicy};
 use yuki_xtask::paths::Project;
 use yuki_xtask::{
@@ -54,10 +54,10 @@ const LAYERING_POLICY: LayeringPolicy = LayeringPolicy {
             zero_required_dependencies: true,
         },
         LayerSpec {
-            package: "test-perf",
+            package: "cae-bench",
             rank: 2,
             allowed: CAE_LIBRARIES,
-            // 上游零依赖规则也限制开发依赖，示例边的类型由元数据测试单独核对。
+            // 基准程序的普通依赖由元数据测试单独核对。
             zero_required_dependencies: false,
         },
         LayerSpec {
@@ -70,18 +70,6 @@ const LAYERING_POLICY: LayeringPolicy = LayeringPolicy {
     forbidden_engine_prefixes: &[],
     max_engine_free_rank: 1,
     forbidden_product_prefixes: &[],
-};
-
-const MIRI_SPEC: MiriSpec<'static> = MiriSpec {
-    lib_packages: &[
-        "cae-doe",
-        "cae-fit",
-        "cae-material",
-        "cae-mesh",
-        "cae-post",
-        "test-perf",
-    ],
-    bin_targets: &[],
 };
 
 fn main() -> ExitCode {
@@ -125,6 +113,7 @@ fn dispatch() -> Result {
             ci_test::run_full(&project)?;
             hooks::check_build(&project, XTASK_PACKAGE, HOOK_BINARY, true)
         }
+        Some("provision") => provision(&project, &args[1..]),
         Some("ub-check") => run_miri(&project, &args[1..]),
         Some("coverage") => {
             reject_extra_args("coverage", &args[1..])?;
@@ -241,12 +230,11 @@ fn run_test_plan(project: &Project, args: &[String]) -> Result {
     };
     let mut output = io::stdout().lock();
     let policy = test_scope::CiPolicy {
-        miri_packages: MIRI_SPEC.lib_packages,
+        miri_packages: CAE_LIBRARIES,
         ..Default::default()
     };
     let plan = policy.write_ci_plan(project, &paths, force_full, &mut output)?;
-    let selected = MIRI_SPEC
-        .lib_packages
+    let selected = CAE_LIBRARIES
         .iter()
         .copied()
         .filter(|&name| plan.full_scope || plan.packages.contains(name))
@@ -255,21 +243,49 @@ fn run_test_plan(project: &Project, args: &[String]) -> Result {
     Ok(())
 }
 
+fn provision(project: &Project, args: &[String]) -> Result {
+    let home = MiriHome::Isolated;
+    match args {
+        [flag] if flag == "--miri" => home.prepare(project),
+        [flag, info] if flag == "--miri" && info == "--cache-info" => {
+            let cache = yuki_xtask::provision::Tool::Miri(home)
+                .cache(project)?
+                .ok_or("没有独立缓存")?;
+            let path = cache.directory.strip_prefix(project.root())?;
+            println!("key={}\npath={}", cache.key, path.display());
+            Ok(())
+        }
+        _ => Err(format!("未知 provision 参数：{args:?}").into()),
+    }
+}
+
+fn miri_options(args: &[String]) -> Result<(MiriHome, MiriMode, Vec<&str>)> {
+    let mut home = MiriHome::Shared;
+    let mut mode = MiriMode::Full;
+    let mut packages = Vec::new();
+    for arg in args {
+        match arg.as_str() {
+            "--isolated" if home == MiriHome::Shared => home = MiriHome::Isolated,
+            "--quick" if mode == MiriMode::Full => mode = MiriMode::Quick,
+            name if CAE_LIBRARIES.contains(&name) => {
+                if !packages.contains(&name) {
+                    packages.push(name);
+                }
+            }
+            _ => return Err(format!("未知或重复的 Miri 参数：{arg:?}").into()),
+        }
+    }
+    if packages.is_empty() {
+        packages.extend_from_slice(CAE_LIBRARIES);
+    }
+    Ok((home, mode, packages))
+}
+
 fn run_miri(project: &Project, args: &[String]) -> Result {
-    if args.is_empty() {
-        return diagnostics::miri(project, &MIRI_SPEC);
-    }
-    let mut packages = Vec::with_capacity(args.len());
-    for name in args {
-        if !MIRI_SPEC.lib_packages.contains(&name.as_str()) {
-            return Err(format!("未知 Miri 库：{name:?}").into());
-        }
-        if !packages.contains(&name.as_str()) {
-            packages.push(name.as_str());
-        }
-    }
-    diagnostics::miri(
+    let (home, mode, packages) = miri_options(args)?;
+    home.run(
         project,
+        mode,
         &MiriSpec {
             lib_packages: &packages,
             bin_targets: &[],
@@ -278,11 +294,12 @@ fn run_miri(project: &Project, args: &[String]) -> Result {
 }
 
 fn usage() -> &'static str {
-    "用法：cargo <format|lint|quality|ub-check|coverage|dependency-audit|test-plan|test-rust|verify-changed|ci-test|hooks>\n\
+    "用法：cargo <format|lint|quality|provision|ub-check|coverage|dependency-audit|test-plan|test-rust|verify-changed|ci-test|hooks>\n\
      - cargo format [--check]\n\
      - cargo lint [layering|clippy [--package <pkg>]] --check\n\
      - cargo quality\n\
-     - cargo ub-check [package ...]\n\
+     - cargo provision --miri [--cache-info]\n\
+     - cargo ub-check [--isolated] [--quick] [package ...]\n\
      - cargo coverage\n\
      - cargo dependency-audit\n\
      - cargo test-plan [--base <ref> | --ci [--force-full | --base <ref>]]\n\

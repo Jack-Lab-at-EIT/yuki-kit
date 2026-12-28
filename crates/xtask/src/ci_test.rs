@@ -55,15 +55,20 @@ mod tests {
         let project = super::Project::from_xtask_manifest(env!("CARGO_MANIFEST_DIR"))?;
         let workspace = super::metadata::WorkspaceMetadata::load_no_deps(&project)?;
         for package in &workspace.packages {
-            for dependency in &package.dependencies {
-                if package.name == "test-perf" {
+            if package.name == "cae-bench" {
+                let mut expected = BTreeSet::from_iter(crate::CAE_LIBRARIES.iter().copied());
+                expected.insert("yuki-perf");
+                for dep in &package.dependencies {
                     assert!(
-                        dependency.kind.as_deref() == Some("dev")
-                            && dependency.path.is_some()
-                            && crate::CAE_LIBRARIES.contains(&dependency.name.as_str()),
-                        "test-perf 仅允许示例开发依赖，发现 {dependency:?}"
+                        dep.kind.is_none()
+                            && expected.remove(dep.name.as_str())
+                            && dep.path.is_some() == (dep.name != "yuki-perf"),
+                        "意外的基准依赖 {dep:?}"
                     );
                 }
+                assert!(expected.is_empty(), "缺少基准依赖 {expected:?}");
+            }
+            for dependency in &package.dependencies {
                 if let Some(path) = &dependency.path {
                     assert!(
                         workspace.packages.iter().any(|member| {
@@ -77,6 +82,26 @@ mod tests {
                 }
             }
         }
+        Ok(())
+    }
+
+    #[test]
+    fn miri_selection() -> yuki_xtask::Result {
+        use crate::{CAE_LIBRARIES, MiriHome, MiriMode, miri_options};
+        assert_eq!(
+            miri_options(&[])?,
+            (MiriHome::Shared, MiriMode::Full, CAE_LIBRARIES.to_vec())
+        );
+        let args = ["--isolated", "--quick", "cae-fit", "cae-fit"].map(String::from);
+        assert_eq!(
+            miri_options(&args)?,
+            (MiriHome::Isolated, MiriMode::Quick, vec!["cae-fit"])
+        );
+        for arg in ["--quick", "--isolated", "cae-bench", ""] {
+            assert!(miri_options(&[arg.into(), arg.into()]).is_err());
+        }
+        let project = super::Project::from_xtask_manifest(env!("CARGO_MANIFEST_DIR"))?;
+        assert!(crate::provision(&project, &["--cache-info".into()]).is_err());
         Ok(())
     }
 

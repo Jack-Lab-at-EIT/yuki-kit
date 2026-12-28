@@ -10,7 +10,7 @@
 
 - 平面坐标为 (x,y,0)。平滑曲面改为 (x+0.05 sin y, y+0.05 cos x, sin(x/8) cos(y/4))。起伏曲面保持 x、y 不变，高度为 sin(1.77j) × (j mod 7)²。
 - 缺测组使用平面，仅 (i+k) mod 100 = 0 的面有效，其余为 NaN。孤立组将平面节点总数补至面数的四倍，新增点坐标为 NaN 且没有被任何面引用。
-- 在仓库根目录用 `rustc --edition 2024 -O` 将两版 cae-mesh 编为不同名称的 rlib，与 test-perf 链接同一临时驱动。单线程，先跑一次驱动预热，再起五轮独立进程。每项用 [compare](../../../crates/test-perf/src/lib.rs) 分别预热一批并交替先后顺序测 21 批，每批 max(1, ⌊8192 / 面数⌋) 次。各列分别取五轮批均值中位数和 P95 的中位数，单位 μs。末列为每轮中位耗时相对基线的变化，负值为加快。
+- 在仓库根目录用 `rustc --edition 2024 -O` 将两版 cae-mesh 编为不同名称的 rlib，与 test-perf 链接同一临时驱动。单线程，先跑一次驱动预热，再起五轮独立进程。每项用 [compare](https://github.com/Jack-Lab-at-EIT/yuki-kit/blob/79cdf14d4014fb624a27323c72643fa65d5a6140/crates/test-perf/src/lib.rs) 分别预热一批并交替先后顺序测 21 批，每批 max(1, ⌊8192 / 面数⌋) 次。各列分别取五轮批均值中位数和 P95 的中位数，单位 μs。末列为每轮中位耗时相对基线的变化，负值为加快。
 - 计时含返回值分配和析构，不含建样。构造调用 SurfaceWeights::new，点面积调用 point_areas，单列调用 average_to_points，四列调用 average_fields_to_points，均值调用 mean 并传入预先投影的第一列。分项投影、点面积和均值复用预建权重。完整调用每次新建权重后投影，未包含点面积和均值。
 
 ## 含构造的完整调用

@@ -2,6 +2,7 @@
 format = "run --locked --quiet --package xtask -- format"
 lint = "run --locked --quiet --package xtask -- lint"
 quality = "run --locked --quiet --package xtask -- quality"
+provision = "run --locked --quiet --package xtask -- provision"
 ub-check = "run --locked --quiet --package xtask -- ub-check"
 coverage = "run --locked --quiet --package xtask -- coverage"
 dependency-audit = "run --locked --quiet --package xtask -- dependency-audit"

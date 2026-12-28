@@ -36,7 +36,7 @@
 | cae-mesh | [average_to_points](../../crates/cae-mesh/src/surface/weights.rs) 对全缺测字段仍分配逐点累加器。可先测无贡献时直接返回 NaN 向量。 | 在体网格和紧凑表面分别测零、99% 和全部缺测，核对长度错误、相消、孤立点、峰值与完整调用。 |
 | cae-material | [integrate_segments](../../crates/cae-material/src/table.rs) 在无等距缓存且短跨段时仍全表定位上界。可先查起点之后的局部窗口。 | 用交替 8 和 2 的步长覆盖短跨段及全表、反向、节点相邻浮点，保留补偿次序，对照等距表。 |
 | cae-post | [非等距直方图](../../crates/cae-post/src/distribution.rs) 在样本远多于箱数时可试小型目录缩小二分范围。 | 连同建表成本比较平方、几何及集中边界。核对末箱、首错和分配回退。 |
-| test-perf | [作用域计时](../../crates/test-perf/src/lib.rs) 高频短操作主要受读钟限制。已有 batch 适合测批均值。 | 需要逐次尾延迟时保留逐次测量。未发现新的通用改动理由。 |
+| test-perf | [作用域计时](https://github.com/Jack-Lab-at-EIT/yuki-kit/blob/79cdf14d4014fb624a27323c72643fa65d5a6140/crates/test-perf/src/lib.rs) 高频短操作主要受读钟限制。已有 batch 适合测批均值。 | 需要逐次尾延迟时保留逐次测量。未发现新的通用改动理由。 |
 | xtask | [CI 选测](../../crates/xtask/src/ci_test.rs) 已复用依赖图，[上轮测量](072-workspace-sweep.md)显示主要成本在进程启动和元数据。 | 如需减少重复启动，先测完整作业，保留独立报错、步骤顺序与平台条件。本轮不改 CI。 |
 
 ### 集成与复核
