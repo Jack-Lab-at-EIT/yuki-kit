@@ -101,6 +101,7 @@
 | 095 | [相似拟合的矩累加与残差](task/095-alignment-moments.md) | done | 094 |
 | 096 | [拟合归约开销复核](task/096-alignment-reductions.md) | done | 095 |
 | 097 | [精简任务验收记录](task/097-task-review-notes.md) | done | 096 |
+| 098 | [物性表单次查询](task/098-table-single-query.md) | done | 097 |
 
 ## 状态
 
