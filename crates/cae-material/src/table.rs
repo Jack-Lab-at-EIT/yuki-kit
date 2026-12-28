@@ -132,7 +132,7 @@ impl<'a> PropertyTable<'a> {
             return self.values[last];
         }
         let right = self.locate(x);
-        self.sample(x, right)
+        self.sample_interior(x, right)
     }
 
     /// 按输入顺序批量查询并写入等长输出，不分配堆内存。坐标可无序或重复。
@@ -154,7 +154,15 @@ impl<'a> PropertyTable<'a> {
         if self.values.len() == 1 {
             output.fill(self.values[0]);
         } else if self.inverse_step != 0. {
-            for (&x, y) in queries.iter().zip(output) {
+            // 展开常见定位路径，给独立查询留出交错执行的机会。
+            let (xs, tail) = queries.as_chunks::<4>();
+            let (ys, rest) = output.as_chunks_mut::<4>();
+            for (x, y) in xs.iter().zip(ys) {
+                for j in 0..4 {
+                    y[j] = self.finite_value(x[j]);
+                }
+            }
+            for (&x, y) in tail.iter().zip(rest) {
                 *y = self.finite_value(x);
             }
         } else {
@@ -326,6 +334,7 @@ impl<'a> PropertyTable<'a> {
     }
 
     // right 是首个不小于 x 的坐标下标，查询和积分共用定位结果。
+    #[inline]
     fn sample(&self, x: f64, right: usize) -> f64 {
         if right == 0 {
             return self.values[0];
@@ -333,6 +342,12 @@ impl<'a> PropertyTable<'a> {
         if right == self.knots.len() {
             return self.values[right - 1];
         }
+        self.sample_interior(x, right)
+    }
+
+    // 调用方保证 1 <= right < self.knots.len()，且 right 是首个不小于 x 的节点下标。
+    #[inline]
+    fn sample_interior(&self, x: f64, right: usize) -> f64 {
         let (lo, hi) = (self.knots[right - 1], self.knots[right]);
         if hi == x {
             return self.values[right];
@@ -424,6 +439,43 @@ mod tests {
             }
             table.values_into(&[], &mut [])?;
         }
+        Ok(())
+    }
+
+    #[test]
+    fn unordered_regular_batches_match_scalar_at_boundaries() -> Result<(), MaterialError> {
+        let knots: Vec<_> = (0..257).map(|i| 260. + 0.1 * f64::from(i)).collect();
+        let values: Vec<_> = (0..257)
+            .map(|i| {
+                if i % 3 == 0 {
+                    -0.
+                } else {
+                    f64::from(i) * 1e100
+                }
+            })
+            .collect();
+        let table = PropertyTable::new(&knots, &values)?;
+        assert_ne!(table.inverse_step, 0.);
+        let mut queries = vec![-f64::MAX, f64::MAX];
+        for i in 0..knots.len() {
+            let k = knots[(i * 137) % knots.len()];
+            queries.extend([k, k.next_down(), k.next_up(), k + 0.025]);
+        }
+        for length in [0, 1, 2, 3, 4, 5, 1024, queries.len()] {
+            let mut out = vec![f64::NAN; length];
+            table.values_into(&queries[..length], &mut out)?;
+            for (&x, y) in queries.iter().zip(out) {
+                assert_eq!(y.to_bits(), table.value(x)?.to_bits(), "x={x}");
+            }
+        }
+        let mut out = vec![42.; queries.len()];
+        queries[7] = f64::NAN;
+        queries[1024] = f64::INFINITY;
+        assert_eq!(
+            table.values_into(&queries, &mut out),
+            Err(MaterialError::InvalidQuery { index: 7 })
+        );
+        assert!(out.iter().all(|&x| x == 42.));
         Ok(())
     }
 

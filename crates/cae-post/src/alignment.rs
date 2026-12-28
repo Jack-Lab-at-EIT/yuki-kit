@@ -155,21 +155,33 @@ pub fn fit(
         return Err(Error::LengthMismatch);
     }
     let samples = points.iter().copied().zip(displacements.iter().copied());
-    let Some(weights) = weights else {
-        // 等权时首点就是锚点，样本校验合并到求均值的一遍。
-        return solve(samples.map(|(p, u)| (p, u, 1.)), None, mode);
-    };
-    let weighted = samples.zip(weights).map(|((p, u), &w)| (p, u, w));
-    // 正权重点的每个分量都会进入均值，非有限值必使求解失败。
-    // 仅在失败时回查原始样本，恢复最早的错误和同一位置的样本优先级。
+    // 参与求解的非有限分量会传入均值，失败时再按输入顺序恢复首错。
     let diagnose = |len: usize, error| {
-        weighted
+        samples
             .clone()
             .take(len)
             .enumerate()
-            .find_map(|(i, (p, u, _))| check_sample(p, u, i).err())
+            .find_map(|(i, (p, u))| check_sample(p, u, i).err())
             .unwrap_or(error)
     };
+    let equal = || {
+        solve(samples.clone().map(|(p, u)| (p, u, 1.)), None, mode)
+            .map_err(|e| diagnose(points.len(), e))
+    };
+    let Some(weights) = weights else {
+        return equal();
+    };
+    let weighted = samples.clone().zip(weights).map(|((p, u), &w)| (p, u, w));
+    if let Some((min, max)) = dense_range(weights) {
+        // 相同的正权重归一化后全为 1，首点即锚点。
+        if min == max {
+            return equal();
+        }
+        if let Some(i) = weights.iter().position(|&w| w == max) {
+            let anchor = (points[i], displacements[i], max);
+            return solve(weighted, Some(anchor), mode).map_err(|e| diagnose(points.len(), e));
+        }
+    }
     let mut peak = 0_f64;
     let mut peak_index = 0;
     let mut dense = true;
@@ -201,6 +213,20 @@ pub fn fit(
     result.map_err(|e| diagnose(points.len(), e))
 }
 
+// 小数组或开头已有零权重时，直接用逐项扫描，避免稀疏输入多读一遍。
+// 正有限数的位序和数值顺序一致。负数、负零和非有限值的位模式都不小于正无穷。
+// 只归约值，随后单独找首个最大值，避免在归约中同时维护下标。
+fn dense_range(weights: &[f64]) -> Option<(f64, f64)> {
+    if weights.len() < 64 || weights[..64].contains(&0.) {
+        return None;
+    }
+    let (min, max) = weights.iter().fold((u64::MAX, 0_u64), |(lo, hi), w| {
+        (lo.min(w.to_bits()), hi.max(w.to_bits()))
+    });
+    (min != 0 && max < f64::INFINITY.to_bits())
+        .then_some((f64::from_bits(min), f64::from_bits(max)))
+}
+
 type Sample = (Vector, Vector, f64);
 
 fn solve(
@@ -217,11 +243,7 @@ fn solve(
     let mut center = [Sum::default(); 3];
     let mut shift = [Sum::default(); 3];
     let (mut sx, mut sy) = (0_f64, 0_f64);
-    for (index, sample) in samples.clone().enumerate() {
-        if weighted_anchor.is_none() {
-            let (p, u, _) = sample;
-            check_sample(p, u, index)?;
-        }
+    for sample in samples.clone() {
         let (p, u, w) = offsets(sample);
         // 正权重若在归一化中下溢，远处样本对二阶矩的贡献可能被抹去。
         if !w.is_normal() {
@@ -499,6 +521,40 @@ mod tests {
             fit(&[], &[], None, Mode::Rigid).err(),
             Some(Error::Degenerate)
         );
+        Ok(())
+    }
+
+    #[test]
+    fn dense_weights_keep_first_peak_and_late_errors() -> Result<(), Error> {
+        let points: [Vector; 72] = std::array::from_fn(|i| [2, 3, 5].map(|m| (i % m) as f64));
+        let mut u = points.map(|[x, y, z]| [x + 1., y - 1., z]);
+        let mut weights = [f64::from_bits(1); 72];
+        for n in [63, 64, 72] {
+            let equal = fit(&points[..n], &u[..n], None, Mode::Similarity)?;
+            let explicit = fit(&points[..n], &u[..n], Some(&weights[..n]), Mode::Similarity)?;
+            assert_eq!(equal.scale(), explicit.scale());
+            assert_eq!(equal.rotation(), explicit.rotation());
+        }
+        weights.fill(1.);
+        weights[65] = 2.;
+        weights[68] = 2.;
+        let motion = fit(&points, &u, Some(&weights), Mode::Similarity)?;
+        assert_eq!(motion.anchor, points[65]);
+        for bad in [-1., f64::INFINITY, f64::NAN] {
+            weights[70] = bad;
+            assert_eq!(
+                fit(&points, &u, Some(&weights), Mode::Rigid).err(),
+                Some(Error::InvalidWeight { index: 70 })
+            );
+        }
+        u[67][0] = f64::NAN;
+        for tail in [-0., 0., 1., -1.] {
+            weights[70] = tail;
+            assert_eq!(
+                fit(&points, &u, Some(&weights), Mode::Rigid).err(),
+                Some(Error::InvalidSample { index: 67 })
+            );
+        }
         Ok(())
     }
 

@@ -91,6 +91,7 @@
 | 085 | [面场构造与投影](task/085-projection-cost.md) | done | 081 |
 | 086 | [单调表定位与校验](task/086-table-cost.md) | done | 077 |
 | 087 | [小型设计与重复拟合](task/087-design-cost.md) | done | 077 |
+| 088 | [加权拟合、体积与材料表查询](task/088-cae-hot-loops.md) | done | 082, 083, 086 |
 
 ## 状态
 
