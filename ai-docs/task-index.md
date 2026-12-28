@@ -85,6 +85,12 @@
 | 079 | [四面体体积计算与分块复测](task/079-cell-volumes.md) | done | 078 |
 | 080 | [加权相似拟合与残差输出](task/080-weighted-alignment.md) | done | 079 |
 | 081 | [三角面场投影与面积计算](task/081-surface-projection.md) | done | 080 |
+| 082 | [加权点云扫描](task/082-weighted-scan.md) | done | 080 |
+| 083 | [体积单元校验](task/083-volume-checks.md) | done | 079 |
+| 084 | [外边界输出成本](task/084-exterior-output.md) | done | 078 |
+| 085 | [面场构造与投影](task/085-projection-cost.md) | done | 081 |
+| 086 | [单调表定位与校验](task/086-table-cost.md) | done | 077 |
+| 087 | [小型设计与重复拟合](task/087-design-cost.md) | done | 077 |
 
 ## 状态
 

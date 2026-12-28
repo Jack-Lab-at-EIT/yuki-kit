@@ -1,8 +1,8 @@
 //! 正向四面体的体积与面连通分量代表点。体积单位是输入长度单位的三次方。
 
 use crate::{
-    MeshError, Point, Tet, add_component, binary_scale, cell_determinant, paths::component_forest,
-    vertices,
+    MeshError, Point, Tet, add_component, binary_scale, indexed_determinant,
+    paths::component_forest, vertices,
 };
 use std::num::NonZeroUsize;
 
@@ -78,7 +78,7 @@ fn volume_threads(cells: usize, budget: NonZeroUsize) -> usize {
 
 #[inline]
 fn cell_volume(points: &[Point], nodes: Tet, cell: usize) -> Result<f64, MeshError> {
-    let det = determinant(vertices(points, nodes, cell)?, cell)?;
+    let det = determinant(points, nodes, cell)?;
     restore_volume(det, cell)
 }
 
@@ -101,7 +101,7 @@ pub fn component_seeds_by<T>(
     // 配对时复用定向判定的行列式。体积还原溢出延迟到拓扑检查结束后报告。
     let mut overflow = None;
     let forest = component_forest(points, cells, &nodes, |points, tet, cell| {
-        let det = determinant(vertices(points, tet, cell)?, cell)?;
+        let det = determinant(points, tet, cell)?;
         match restore_volume(det, cell) {
             Ok(v) => volumes.push(v),
             Err(err) => {
@@ -136,8 +136,8 @@ pub fn component_seeds_by<T>(
         .collect()
 }
 
-fn determinant(corners: [Point; 4], cell: usize) -> Result<(f64, i32), MeshError> {
-    cell_determinant(corners, cell).map_err(|err| match err {
+fn determinant(points: &[Point], nodes: Tet, cell: usize) -> Result<(f64, i32), MeshError> {
+    indexed_determinant(points, nodes, cell).map_err(|err| match err {
         MeshError::NumericRange => MeshError::VolumeNumericRange { cell },
         other => other,
     })
@@ -185,6 +185,28 @@ mod tests {
     const CELL: Tet = [0, 1, 2, 3];
     fn axes(x: f64, y: f64, z: f64) -> [Point; 4] {
         [[0.; 3], [x, 0., 0.], [0., y, 0.], [0., 0., z]]
+    }
+
+    #[test]
+    fn nonfinite_vertices_keep_node_order_even_when_an_index_is_missing() {
+        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            for node in 0..4 {
+                for axis in 0..3 {
+                    let mut points = [[0.; 3], [1., 0., 0.], [0., 1., 0.], [0., 0., 1.]];
+                    points[node][axis] = bad;
+                    let check = |tet| cell_volumes_by(&points, &[tet], |t| *t);
+                    let mut tet = [0, 1, 2, 3];
+                    let error = Err(MeshError::NonFinitePoint { node });
+                    assert_eq!(check(tet), error);
+                    if node < 3 {
+                        tet[3] = 7;
+                        assert_eq!(check(tet), error);
+                    }
+                    tet[0] = 8;
+                    assert_eq!(check(tet), Err(MeshError::MissingNode { cell: 0, node: 8 }));
+                }
+            }
+        }
     }
 
     #[test]

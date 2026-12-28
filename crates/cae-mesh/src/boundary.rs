@@ -409,7 +409,12 @@ pub fn boundary_faces_by<T>(
 /// 空网格、非法单元、同向共享面或超过两个单元共享面时返回错误。
 pub fn boundary_faces(points: &[Point], cells: &[Tet]) -> Result<Vec<Face>, MeshError> {
     let mut faces = collect_exterior(points, cells, |cell| *cell, |_, _, face| face)?;
-    faces.sort_unstable_by_key(|face| key(*face));
+    // 先比较最小节点，仅在相同时计算完整面键。
+    faces.sort_unstable_by(|a, b| {
+        let first_a = a[0].min(a[1]).min(a[2]);
+        let first_b = b[0].min(b[1]).min(b[2]);
+        first_a.cmp(&first_b).then_with(|| key(*a).cmp(&key(*b)))
+    });
     Ok(faces)
 }
 
