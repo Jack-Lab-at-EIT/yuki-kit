@@ -11,6 +11,7 @@ build = false
 include = [
     "src/lib.rs",
     "src/alignment.rs",
+    "src/alignment/residuals.rs",
     "src/alignment/rotation.rs",
     "src/distribution.rs",
     "src/history.rs",

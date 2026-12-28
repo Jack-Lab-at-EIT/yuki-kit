@@ -23,6 +23,6 @@
 | [试验设计](cae-doe.md) | `orthogonal::generate_into_with_threads` | 按整行写入正交表 |
 | [拟合](cae-fit.md) | `diagnostics::cross_validate_with_threads` | 各组独立训练，按原行号合并预测 |
 | [网格](cae-mesh.md) | `quality::tet_quality_by`、`quality::tet_quality_with_threads`、`volume::cell_volumes_by_with_threads` | 按单元采样或计算体积，按列汇总质量 |
-| [后处理](cae-post.md) | `distribution::histogram_with_threads` | 分段计数后合并整数箱 |
+| [后处理](cae-post.md) | `distribution::histogram_with_threads`、`alignment::fit_with_threads`、`alignment::Fit::residuals_with_threads` | 分段计数、按块归并拟合矩或按区间写入残差 |
 
 [物性](cae-material.md)支持单点求值和串行批量查表，跨线程由调用方分块。[基准二进制](cae-bench.md)使用上游 yuki-perf 测量五库。比较耗时时保持两版交替执行，避免彼此争用资源。[仓库命令](xtask.md)按检查顺序报告失败，构建与测试的并行度由 Cargo 和测试运行器管理。

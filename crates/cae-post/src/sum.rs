@@ -24,6 +24,13 @@ impl Sum {
         self.lo += (self.hi - (next - delta)) + (value - delta);
         self.hi = next;
     }
+    // Kahan 补偿用于有相消检查的二阶矩，lo 与归并时的低位同号。
+    pub(super) fn add_kahan(&mut self, value: f64) {
+        let adjusted = value + self.lo;
+        let next = self.hi + adjusted;
+        self.lo = (self.hi - next) + adjusted;
+        self.hi = next;
+    }
     // 分块归并时分别累加主项与低位，避免在块边界提前舍入。
     pub(super) fn merge(&mut self, other: Self) {
         self.add(other.hi);

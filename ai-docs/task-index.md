@@ -107,6 +107,7 @@
 | 101 | [相似变换、单次插值和面场投影](task/101-fit-lookup-projection.md) | done | 100 |
 | 102 | [复用三角面积并加速缺测列](task/102-surface-area-reuse.md) | done | 101 |
 | 103 | [短表查询与串行对齐](task/103-compact-kernels.md) | done | 102 |
+| 104 | [加权对齐的分块计算与批量输出](task/104-alignment-batches.md) | done | 103 |
 
 ## 状态
 

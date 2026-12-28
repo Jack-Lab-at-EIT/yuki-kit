@@ -1,4 +1,5 @@
 //! 加权三维位移拟合。输入为一一对应的参考点和位移，不需要单元或表面信息。
+mod residuals;
 mod rotation;
 use crate::sum::Sum;
 use std::{fmt, num::NonZeroUsize, ops::Range};
@@ -346,10 +347,25 @@ impl Plan {
         mode: Mode,
     ) -> Result<Fit, Error> {
         let input = make(0..self.len);
-        if self.blocks == 1 {
-            solve::<false, _>(input, self, make, anchor, mode)
-        } else {
-            solve::<true, _>(input, self, make, anchor, mode)
+        // 先抽查分散在输入各段的少量样本。薄片等容易相消的输入直接
+        // 分两遍处理。抽查仅用于选路，最终判定使用全部有效样本。
+        let fused = mode == Mode::Similarity && self.len >= 2048 && {
+            let stride = self.len / 32;
+            let probe = (0..32).flat_map(|i| {
+                // 段内也错开位置，避免周期网格每次都采到同一行。
+                let offset = (i as u32).wrapping_mul(0x9e37_79b9) as usize;
+                let j = i * stride + offset % stride;
+                make(j..j + 1)
+            });
+            anchor
+                .or_else(|| input.clone().next())
+                .is_some_and(|origin| suitable(probe, origin))
+        };
+        match (self.blocks > 1, fused) {
+            (false, false) => solve::<false, false, _>(input, self, make, anchor, mode),
+            (false, true) => solve::<false, true, _>(input, self, make, anchor, mode),
+            (true, false) => solve::<true, false, _>(input, self, make, anchor, mode),
+            (true, true) => solve::<true, true, _>(input, self, make, anchor, mode),
         }
     }
 
@@ -449,12 +465,55 @@ struct Moments {
     deformed_spread: Sum,
 }
 
+impl Moments {
+    fn merge(&mut self, other: Self) {
+        self.spread.merge(other.spread);
+        self.deformed_spread.merge(other.deformed_spread);
+        for (row, other) in self.covariance.iter_mut().zip(other.covariance) {
+            for (entry, sum) in row.iter_mut().zip(other) {
+                entry.merge(sum);
+            }
+        }
+    }
+
+    // 由锚点矩减去质心贡献。只在尺度适中、没有严重相消且三维支撑充足时使用。
+    fn center(mut self, x: Vector, shift: Vector, weight: f64) -> Option<Self> {
+        let y: Vector = std::array::from_fn(|i| x[i] + shift[i]);
+        let xx = self.spread.value();
+        let yy = self.deformed_spread.value();
+        // 两侧平方和相差至多 16 倍，给后续三次乘积留出指数余量。
+        if !(1e-60..=1e60).contains(&xx) || !(0.0625..=16.).contains(&(yy / xx)) {
+            return None;
+        }
+        self.spread.add(-weight * dot(x, x));
+        self.deformed_spread.add(-weight * dot(y, y));
+        let a = self.spread.value();
+        let b = self.deformed_spread.value();
+        // 至少保留原平方和的八分之一，限制减法对舍入误差的放大。
+        if a < xx / 8. || b < yy / 8. {
+            return None;
+        }
+        for (row, yi) in self.covariance.iter_mut().zip(y) {
+            for (entry, xi) in row.iter_mut().zip(x) {
+                entry.add(-(weight * yi) * xi);
+            }
+        }
+        // 行列式以两侧中心平方和的几何平均值归一化。小行列式包含薄片、
+        // 近共线和低相关样本，这些情况交给原来的中心化归约和秩检查。
+        let [r, s, t] = self.covariance.map(|row| row.map(Sum::value));
+        let determinant = dot(r, rotation::cross(s, t));
+        let norm = (a * b).sqrt();
+        (determinant > (norm * norm * norm) / 2048.).then_some(self)
+    }
+}
+
 #[inline(always)]
-fn means(
+fn means<const FUSED: bool>(
     input: impl Iterator<Item = Sample>,
     offsets: impl Fn(Sample) -> Sample,
     equal: bool,
-) -> Means {
+) -> (Means, Moments) {
+    let mut raw = Moments::default();
     let mut total = Sum::default();
     let mut count = 0usize;
     let mut center = [Sum::default(); 3];
@@ -472,6 +531,16 @@ fn means(
             center[i].add(p[i] * w);
             shift[i].add(u[i] * w);
         }
+        if FUSED {
+            let y: Vector = std::array::from_fn(|i| p[i] + u[i]);
+            raw.spread.add_kahan(w * dot(p, p));
+            raw.deformed_spread.add_kahan(w * dot(y, y));
+            for (row, yi) in raw.covariance.iter_mut().zip(y) {
+                for (entry, xi) in row.iter_mut().zip(p) {
+                    entry.add_kahan((w * yi) * xi);
+                }
+            }
+        }
         // 两侧逐轴同步更新。NaN 不参与比较，样本错误由求解失败后的回查报告。
         for i in 0..3 {
             let x = p[i].abs();
@@ -484,14 +553,17 @@ fn means(
             }
         }
     }
-    Means {
-        total,
-        count,
-        center,
-        shift,
-        sx,
-        sy,
-    }
+    (
+        Means {
+            total,
+            count,
+            center,
+            shift,
+            sx,
+            sy,
+        },
+        raw,
+    )
 }
 #[inline(always)]
 fn moments(
@@ -527,7 +599,19 @@ fn moments(
         deformed_spread,
     }
 }
-fn solve<const PARALLEL: bool, I: Iterator<Item = Sample> + Clone>(
+
+fn suitable(input: impl Iterator<Item = Sample>, (p, u, w): Sample) -> bool {
+    let (mean, raw) = means::<true>(input, |(x, d, v)| (sub(x, p), sub(d, u), v / w), false);
+    let total = mean.total.value();
+    if total <= 0. {
+        return false;
+    }
+    let center = mean.center.map(|s| s.value() / total);
+    let shift = mean.shift.map(|s| s.value() / total);
+    raw.center(center, shift, total).is_some()
+}
+
+fn solve<const PARALLEL: bool, const FUSED: bool, I: Iterator<Item = Sample> + Clone>(
     input: I,
     plan: Plan,
     samples: impl Fn(Range<usize>) -> I + Sync,
@@ -539,19 +623,26 @@ fn solve<const PARALLEL: bool, I: Iterator<Item = Sample> + Clone>(
         .or_else(|| input.clone().next())
         .ok_or(Error::Degenerate)?;
     let offsets = |(p, u, w): Sample| (sub(p, anchor), sub(u, anchor_shift), w / max_weight);
-    let Means {
-        total,
-        count,
-        center,
-        shift,
-        sx,
-        sy,
-    } = if !PARALLEL {
-        means(input.clone(), offsets, weighted_anchor.is_none())
+    let collect = |items: I| means::<FUSED>(items, offsets, weighted_anchor.is_none());
+    let (
+        Means {
+            total,
+            count,
+            center,
+            shift,
+            sx,
+            sy,
+        },
+        raw,
+    ) = if !PARALLEL {
+        collect(input.clone())
     } else {
         plan.reduce(
-            |range| means(samples(range), offsets, weighted_anchor.is_none()),
-            |a, b| {
+            |range| collect(samples(range)),
+            |(a, raw), (b, other)| {
+                if FUSED {
+                    raw.merge(other);
+                }
                 a.total.merge(b.total);
                 a.count += b.count;
                 for i in 0..3 {
@@ -566,7 +657,7 @@ fn solve<const PARALLEL: bool, I: Iterator<Item = Sample> + Clone>(
     // |u| 至多为 |p| 与 |p+u| 之和。若块内或跨块累加可能溢出，
     // 沿用原输入顺序，以免相反符号抵消的位置改变求解结果。
     if PARALLEL && sx.max(sy) > f64::MAX / (4. * plan.len as f64) {
-        return solve::<false, _>(input, plan, samples, weighted_anchor, mode);
+        return solve::<false, false, _>(input, plan, samples, weighted_anchor, mode);
     }
     if !sx.is_finite() || !sy.is_finite() {
         return Err(Error::NumericRange);
@@ -582,26 +673,29 @@ fn solve<const PARALLEL: bool, I: Iterator<Item = Sample> + Clone>(
     let mean = |s: Sum| s.value() / total;
     let center = finite(center.map(mean))?;
     let shift = finite(shift.map(mean))?;
+    let centered = if FUSED && sx.max(sy) <= 1e60 {
+        raw.center(center, shift, total)
+    } else {
+        None
+    };
+    let (moments, ratio) = if let Some(result) = centered {
+        (result, 1.)
+    } else {
+        let result = if !PARALLEL {
+            moments(input, offsets, center, shift, sx, sy)
+        } else {
+            plan.reduce(
+                |range| moments(samples(range), offsets, center, shift, sx, sy),
+                Moments::merge,
+            )
+        };
+        (result, sy / sx)
+    };
     let Moments {
         covariance,
         spread,
         deformed_spread,
-    } = if !PARALLEL {
-        moments(input, offsets, center, shift, sx, sy)
-    } else {
-        plan.reduce(
-            |range| moments(samples(range), offsets, center, shift, sx, sy),
-            |a, b| {
-                a.spread.merge(b.spread);
-                a.deformed_spread.merge(b.deformed_spread);
-                for (row, other) in a.covariance.iter_mut().zip(b.covariance) {
-                    for (entry, sum) in row.iter_mut().zip(other) {
-                        entry.merge(sum);
-                    }
-                }
-            },
-        )
-    };
+    } = moments;
     let covariance = covariance.map(|row| row.map(Sum::value));
     let spread = spread.value();
     // 两侧都有空间跨度时，互协方差仍可能完全抵消。避免把舍入误差放大为旋转。
@@ -622,7 +716,7 @@ fn solve<const PARALLEL: bool, I: Iterator<Item = Sample> + Clone>(
                 .zip(covariance)
                 .map(|(r, c)| dot(r, c))
                 .sum();
-            let scale = (projection / spread) * (sy / sx);
+            let scale = (projection / spread) * ratio;
             if !scale.is_finite() || scale <= 0. {
                 return Err(Error::NumericRange);
             }
@@ -679,6 +773,65 @@ mod tests {
             close(left, right);
         }
         assert!((a.scale() - b.scale()).abs() < 1e-12);
+    }
+
+    #[test]
+    fn anchored_and_two_pass_solutions_agree_on_weighted_motion() -> Result<(), Error> {
+        // 先绕 z 轴旋转，再放大 1.5 倍，叠加局部挠曲。第一项权重最大。
+        let data: [Sample; 32] = std::array::from_fn(|i| {
+            let p: Vector = std::array::from_fn(|j| if i & (1 << j) == 0 { -1. } else { 1. });
+            let [x, y, z] = p;
+            (
+                p,
+                [3. - 1.5 * y - x, 1.5 * x - y, 0.5 * z + x * y / 32.],
+                (7 - i % 7) as f64,
+            )
+        });
+        assert!(suitable(data.into_iter(), data[0]));
+        let plan = Plan::new(data.len(), NonZeroUsize::MIN);
+        let range = |r: Range<usize>| data[r].iter().copied();
+        let anchor = Some(data[0]);
+        let fast =
+            solve::<false, true, _>(range(0..data.len()), plan, range, anchor, Mode::Similarity)?;
+        let full =
+            solve::<false, false, _>(range(0..data.len()), plan, range, anchor, Mode::Similarity)?;
+        close_motion(fast, full);
+        for (p, u, _) in data {
+            close(
+                fast.residual(p, u, Frame::Deformed)?,
+                full.residual(p, u, Frame::Deformed)?,
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn anchored_moments_require_well_resolved_centered_data() -> Result<(), Error> {
+        let cube: [Sample; 8] = std::array::from_fn(|i| {
+            let p = std::array::from_fn(|axis| if i & (1 << axis) == 0 { 0. } else { 2. });
+            (p, [0.; 3], 1.)
+        });
+        assert!(suitable(cube.into_iter(), cube[0]));
+        for factor in [0., 1e-5, 1e-90, 1e90] {
+            let thin = cube.map(|([x, y, z], u, w)| ([x, y, z * factor], u, w));
+            assert!(!suitable(thin.into_iter(), thin[0]));
+        }
+        // 锚点离点群很远，平移后不能从原始二阶矩相减。
+        assert!(!suitable(cube.into_iter(), ([1e12; 3], [0.; 3], 1.)));
+        let plan = Plan::new(cube.len(), NonZeroUsize::MIN);
+        let run = |data: &[Sample; 8]| {
+            let range = |r: Range<usize>| data[r].iter().copied();
+            solve::<false, true, _>(range(0..8), plan, range, None, Mode::Similarity)
+        };
+        let far = cube.map(|([x, y, z], u, w)| ([x + 1e12, y, z], u, w));
+        let motion = run(&far)?;
+        close(
+            motion.residual(far[5].0, [0.; 3], Frame::Deformed)?,
+            [0.; 3],
+        );
+        let flat = cube.map(|([x, y, _], u, w)| ([x, y, 0.], u, w));
+        assert_eq!(run(&flat).err(), Some(Error::Degenerate));
+        Ok(())
     }
 
     #[test]
