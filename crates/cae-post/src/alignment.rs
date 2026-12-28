@@ -546,6 +546,7 @@ struct MomentGroup {
 }
 
 impl MomentGroup {
+    #[inline(always)]
     fn flush(self, raw: &mut Moments, center: &mut [Sum; 3], shift: &mut [Sum; 3]) {
         for i in 0..3 {
             center[i].add_normalized(self.p[i]);
@@ -563,7 +564,7 @@ impl MomentGroup {
 
 #[inline(always)]
 fn means<const FUSED: bool, const PARALLEL: bool>(
-    input: impl Iterator<Item = Sample>,
+    mut input: impl Iterator<Item = Sample>,
     offsets: impl Fn(Sample) -> Sample,
     equal: bool,
 ) -> (Means, Moments) {
@@ -575,73 +576,76 @@ fn means<const FUSED: bool, const PARALLEL: bool>(
     let (mut sx, mut sy) = (0_f64, 0_f64);
     // 并行锚点矩先求八项局部和，再补偿累加。尺度与相消检查仍针对整体。
     let mut magnitude = [[0.; 3]; 2];
-    let mut group = MomentGroup::default();
-    let mut pending = 0;
-    for sample in input {
-        let (p, u, w) = offsets(sample);
-        // 无权重锚点时每项权重均为 1，直接计数，避免重复做补偿加法。
-        if equal {
-            count += 1;
-        } else {
-            total.add_normalized(w);
-        }
-        for i in 0..3 {
-            // 并行路径在归并后检查两侧幅值，若可能溢出会按串行顺序重算。
-            if PARALLEL && FUSED {
-                let x = p[i] * w;
-                let d = u[i] * w;
-                group.p[i] += x;
-                group.u[i] += d;
-                magnitude[0][i] += x.abs();
-                magnitude[1][i] += d.abs();
-            } else if PARALLEL {
-                center[i].add_normalized(p[i] * w);
-                shift[i].add_normalized(u[i] * w);
+
+    // 将整组补偿移出逐点循环。串行和非融合路径仍逐项累加。
+    let width = if FUSED && PARALLEL { 8 } else { 1 };
+    'groups: loop {
+        let mut group = MomentGroup::default();
+        for i in 0..width {
+            let Some(sample) = input.next() else {
+                if FUSED && PARALLEL && i > 0 {
+                    group.flush(&mut raw, &mut center, &mut shift);
+                }
+                break 'groups;
+            };
+            let (p, u, w) = offsets(sample);
+            // 无权重锚点时每项权重均为 1，直接计数，避免重复做补偿加法。
+            if equal {
+                count += 1;
             } else {
-                center[i].add(p[i] * w);
-                shift[i].add(u[i] * w);
+                total.add_normalized(w);
+            }
+            for i in 0..3 {
+                // 并行路径在归并后检查两侧幅值，若可能溢出会按串行顺序重算。
+                if PARALLEL && FUSED {
+                    let x = p[i] * w;
+                    let d = u[i] * w;
+                    group.p[i] += x;
+                    group.u[i] += d;
+                    magnitude[0][i] += x.abs();
+                    magnitude[1][i] += d.abs();
+                } else if PARALLEL {
+                    center[i].add_normalized(p[i] * w);
+                    shift[i].add_normalized(u[i] * w);
+                } else {
+                    center[i].add(p[i] * w);
+                    shift[i].add(u[i] * w);
+                }
+            }
+            if FUSED && PARALLEL {
+                let y: Vector = std::array::from_fn(|i| p[i] + u[i]);
+                group.xx += w * dot(p, p);
+                group.yy += w * dot(y, y);
+                for (row, yi) in group.xy.iter_mut().zip(y) {
+                    for (entry, xi) in row.iter_mut().zip(p) {
+                        *entry += (w * yi) * xi;
+                    }
+                }
+            } else if FUSED {
+                let y: Vector = std::array::from_fn(|i| p[i] + u[i]);
+                raw.spread.add_kahan(w * dot(p, p));
+                raw.deformed_spread.add_kahan(w * dot(y, y));
+                for (row, yi) in raw.covariance.iter_mut().zip(y) {
+                    for (entry, xi) in row.iter_mut().zip(p) {
+                        entry.add_kahan((w * yi) * xi);
+                    }
+                }
+            }
+            // 两侧逐轴同步更新。NaN 不参与比较，样本错误由求解失败后的回查报告。
+            for i in 0..3 {
+                let x = p[i].abs();
+                let y = (p[i] + u[i]).abs();
+                if x > sx {
+                    sx = x;
+                }
+                if y > sy {
+                    sy = y;
+                }
             }
         }
         if FUSED && PARALLEL {
-            let y: Vector = std::array::from_fn(|i| p[i] + u[i]);
-            group.xx += w * dot(p, p);
-            group.yy += w * dot(y, y);
-            for (row, yi) in group.xy.iter_mut().zip(y) {
-                for (entry, xi) in row.iter_mut().zip(p) {
-                    *entry += (w * yi) * xi;
-                }
-            }
-
-            pending += 1;
-            if pending == 8 {
-                group.flush(&mut raw, &mut center, &mut shift);
-                group = MomentGroup::default();
-                pending = 0;
-            }
-        } else if FUSED {
-            let y: Vector = std::array::from_fn(|i| p[i] + u[i]);
-            raw.spread.add_kahan(w * dot(p, p));
-            raw.deformed_spread.add_kahan(w * dot(y, y));
-            for (row, yi) in raw.covariance.iter_mut().zip(y) {
-                for (entry, xi) in row.iter_mut().zip(p) {
-                    entry.add_kahan((w * yi) * xi);
-                }
-            }
+            group.flush(&mut raw, &mut center, &mut shift);
         }
-        // 两侧逐轴同步更新。NaN 不参与比较，样本错误由求解失败后的回查报告。
-        for i in 0..3 {
-            let x = p[i].abs();
-            let y = (p[i] + u[i]).abs();
-            if x > sx {
-                sx = x;
-            }
-            if y > sy {
-                sy = y;
-            }
-        }
-    }
-    if FUSED && PARALLEL && pending > 0 {
-        group.flush(&mut raw, &mut center, &mut shift);
     }
     (
         Means {
